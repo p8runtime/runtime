@@ -305,6 +305,13 @@ impl Isolate {
         self.kept.keep = true;
     }
 
+    /// Let go of the classes kept: code they were linked from is no longer
+    /// what its file has. (One linked from a changed file is never found
+    /// again; this is for the memory.)
+    pub fn forget_classes(&mut self) {
+        self.kept.clear();
+    }
+
     /// The class of `on_demand` named `key`, made the first time any
     /// request wants it: its parent and interfaces first. (Making them all
     /// at startup cost every run ~0.8M instructions.)

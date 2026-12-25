@@ -1296,3 +1296,87 @@ Base::$case = Suit::Spades; Base::$map = Sub::$again = Base::$traitMap = [new Su
         assert_eq!(fetch(serve.port, "/look.php?foo=two").1, b);
     }
 }
+
+/// The class, interface, trait and enum that classes in other files are
+/// made of are edited one at a time while a server runs, 600 times: the
+/// next request runs the new one, whatever its worker kept, and what the
+/// old ones took is given back (two workers, which hold the same code: the
+/// resident memory after the last 500 edits is what it was before them,
+/// within 4 MiB).
+#[test]
+fn an_edited_files_classes_are_the_next_requests() {
+    let filler: String = (0..40).map(|i| format!("public function f{i}($a = [{i}]) {{ return $a[0] + {i}; }} ")).collect();
+    let part = |which: usize, n: usize| match which {
+        0 => ("parent.php", format!("<?php class Root {{ public static $at = {n}; const C = {n}; public $p = {n}; function own() {{ return {n}; }} {filler} }}")),
+        1 => ("face.php", format!("<?php interface Face {{ const F = {n}; }}")),
+        2 => ("trait.php", format!("<?php trait Does {{ public static $t = {n}; function does() {{ return {n}; }} {} }}", filler.replace("function f", "function t"))),
+        _ => ("enum.php", format!("<?php enum Kind: int {{ case One = {n}; const TOP = self::One; }}")),
+    };
+    let load = "<?php spl_autoload_register(function ($c) { require ['Root' => 'parent', 'Face' => 'face', 'Does' => 'trait', 'Kind' => 'enum', 'Child' => 'child', 'Last' => 'last'][$c] . '.php'; });
+$o = new Last; Last::$t++; Child::$at++;
+echo json_encode([$o->own(), Last::C, $o->p, Last::$at, Last::F, $o->does(), Last::$t, $o->kind->value, $o->f1(), $o->t2()]);";
+    let child = "<?php class Child extends Root implements Face { use Does; public $kind = Kind::TOP; }";
+    let mut now = [1; 4];
+    let first: Vec<_> = (0..4).map(|which| part(which, 1)).collect();
+    let mut files: Vec<(&str, &str)> = first.iter().map(|(file, code)| (*file, code.as_str())).collect();
+    files.extend([("index.php", load), ("child.php", child), ("last.php", "<?php final class Last extends Child { }")]);
+    let dir = site("edited_classes", &files);
+    let serve = Serve::start_with(&dir, &["--workers", "2"]);
+    let pid = serve.child.id();
+    let mut warm = 0;
+    for edit in 0..600 {
+        let which = edit % 4;
+        now[which] = edit + 2;
+        let (file, code) = part(which, now[which]);
+        std::fs::write(dir.join(file), code).expect("edited");
+        let [root, face, does, kind] = now;
+        let want = format!("[{root},{root},{root},{},{face},{does},{},{kind},2,4]", root + 1, does + 1);
+        for _ in 0..3 {
+            assert_eq!(fetch(serve.port, "/index.php").1, want, "edit {edit} of {file}");
+        }
+        if edit == 99 {
+            warm = resident_kib(pid);
+        }
+    }
+    let after = resident_kib(pid);
+    eprintln!("resident: {warm} KiB after 100 edits, {after} KiB after 600");
+    assert!(after <= warm + 4096, "resident memory grew from {warm} KiB to {after} KiB over 500 edits");
+}
+
+/// Machine code runs with kept classes: its call sites, resolved anew in
+/// each request, find the classes, methods and properties of this one,
+/// request after request on one worker, though a class now keeps its
+/// number: two versions of a class declared by turns, static properties
+/// and constants of the request's own, and a parent edited under them.
+#[test]
+fn machine_code_runs_with_kept_classes() {
+    let index = "<?php
+define('MODE', $_GET['m']);
+require __DIR__ . '/root.php';
+if (MODE === 'a') { require __DIR__ . '/a.php'; } else { require __DIR__ . '/b.php'; }
+class Leaf extends Mid { public $n = 0; static $made = 0; static $mode = MODE; function step($i) { $this->n += $this->weight($i) + parent::base($i); static::$made++; return $this; } static function make() { return new static; } }
+function drive($count) { $o = Leaf::make(); for ($i = 0; $i < $count; $i++) { $o->step($i); if ($o instanceof Extra) { $o->n += Leaf::EXTRA; } } return [$o->n, Leaf::$made, Leaf::$mode, Mid::$sum, $o->tag(), Leaf::KIND]; }
+Mid::$sum = Mid::$sum + 1;
+echo json_encode(drive(50));";
+    let root = |n: usize| format!("<?php interface Extra {{ const EXTRA = 1000; }} class Root {{ static $sum = 10; const KIND = MODE . {n}; function base($i) {{ return {n}; }} function tag() {{ return static::class . {n}; }} }}");
+    let a = "<?php class Mid extends Root { public $first = 1; function weight($i) { return $i; } }";
+    let b = "<?php class Mid extends Root implements Extra { public $other = 2; public $first = 3; static $sum = 20; function weight($i) { return $this->other * $i; } function tag() { return 'b' . parent::tag(); } }";
+    let dir = site("native_kept", &[("index.php", index), ("root.php", &root(1)), ("a.php", a), ("b.php", b)]);
+    let exe = dir.with_file_name("native-kept-app");
+    native_executable(&dir, &exe);
+    let mut native = serve_native(&exe, &dir, &["--workers", "1"]);
+    let port = native.port;
+    let ask = |mode: &str| fetch(port, &format!("/index.php?m={mode}")).1;
+    for turn in 0..10 {
+        assert_eq!(ask("a"), r#"[1275,50,"a",11,"Leaf1","a1"]"#, "{turn}");
+        assert_eq!(ask("b"), r#"[52500,50,"b",21,"bLeaf1","b1"]"#, "{turn}");
+        assert_eq!(ask("b"), r#"[52500,50,"b",21,"bLeaf1","b1"]"#, "{turn}");
+    }
+    std::fs::write(dir.join("root.php"), root(2)).expect("edited");
+    for turn in 0..3 {
+        assert_eq!(ask("a"), r#"[1325,50,"a",11,"Leaf2","a2"]"#, "{turn}");
+        assert_eq!(ask("b"), r#"[52550,50,"b",21,"bLeaf2","b2"]"#, "{turn}");
+    }
+    let entries = native_entries(&mut native);
+    assert!(entries >= 36 * 50, "{entries}");
+}

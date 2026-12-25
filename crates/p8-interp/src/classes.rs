@@ -290,7 +290,7 @@ impl Context<'_> {
             Some(class) => class,
             None => {
                 let class = self.link(def, &bases)?;
-                self.isolate.kept.add_class(def, &bases, &class);
+                self.isolate.kept.add_class(def, &file, &bases, &class);
                 class
             }
         };
