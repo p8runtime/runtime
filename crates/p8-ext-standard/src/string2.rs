@@ -1103,40 +1103,99 @@ fn natcasesort(_: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
     nat_sort(args, true)
 }
 
+/// php_mblen() in C.UTF-8, the character set PHP starts with (p8's only
+/// one): how long the character `b` starts with is, None when it isn't one.
+/// glibc's rule: up to 6 bytes, the shortest form only, no surrogates.
+fn shell_char_len(b: &[u8]) -> Option<usize> {
+    let (n, first, least) = match *b.first()? {
+        0..0x80 => return Some(1),
+        c @ 0xC2..0xE0 => (2, c & 0x1F, 0x80),
+        c @ 0xE0..0xF0 => (3, c & 0x0F, 0x800),
+        c @ 0xF0..0xF8 => (4, c & 0x07, 0x1_0000),
+        c @ 0xF8..0xFC => (5, c & 0x03, 0x20_0000),
+        c @ 0xFC..0xFE => (6, c & 0x01, 0x400_0000),
+        _ => return None,
+    };
+    let rest = b.get(1..n)?;
+    let code = rest.iter().fold(u32::from(first), |code, c| code << 6 | u32::from(c & 0x3F));
+    (rest.iter().all(|c| c & 0xC0 == 0x80) && code >= least && !(0xD800..0xE000).contains(&code)).then_some(n)
+}
+
+/// php_escape_shell_arg: in single quotes, each ' as '\''. Bytes that aren't
+/// UTF-8 are left out.
 fn escapeshellarg(_: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
+    let arg = str_arg(args, 0);
+    let b = arg.as_bytes();
     let mut out = vec![b'\''];
-    for &c in str_arg(args, 0).as_bytes() {
-        if c == b'\'' {
+    let mut x = 0;
+    while x < b.len() {
+        let Some(n) = shell_char_len(&b[x..]) else {
+            x += 1;
+            continue;
+        };
+        if b[x] == b'\'' {
+            split_digit(&mut out);
             out.extend_from_slice(b"'\\''");
         } else {
-            out.push(c);
+            out.extend_from_slice(&b[x..x + n]);
         }
+        x += n;
     }
+    split_digit(&mut out);
     out.push(b'\'');
     bytes(out)
+}
+
+/// php_escape_shell_split_digit: '' between a character and the digit that
+/// ends `out` after it.
+fn split_digit(out: &mut Vec<u8>) {
+    if let [.., 0x80..=0xFF, digit @ b'0'..=b'9'] = out[..] {
+        out.pop();
+        out.extend_from_slice(&[b'\'', b'\'', digit]);
+    }
 }
 
 fn escapeshellcmd(_: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
     bytes(escape_shell_cmd(str_arg(args, 0).as_bytes()))
 }
 
-/// php_escape_shell_cmd: the shell's metacharacters escaped (mail() uses it too).
+/// php_escape_shell_cmd: the shell's metacharacters escaped (mail() uses it
+/// too), and quotes without a pair. Bytes that aren't UTF-8 are left out.
 pub(crate) fn escape_shell_cmd(b: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for (i, &c) in b.iter().enumerate() {
-        match c {
+    let mut out = Vec::with_capacity(b.len() + b.len() / 8);
+    // The quote that is open.
+    let mut open: Option<u8> = None;
+    let mut x = 0;
+    while x < b.len() {
+        let Some(n) = shell_char_len(&b[x..]) else {
+            x += 1;
+            continue;
+        };
+        let c = b[x];
+        let escape = match c {
+            b'"' | b'\'' if open.is_none() && b[x + 1..].contains(&c) => {
+                open = Some(c);
+                false
+            }
+            b'"' | b'\'' if open == Some(c) => {
+                open = None;
+                false
+            }
+            b'"' | b'\'' => true,
             b'#' | b'&' | b';' | b'`' | b'|' | b'*' | b'?' | b'~' | b'<' | b'>' | b'^' | b'(' | b')' | b'[' | b']' | b'{' | b'}'
-            | b'$' | b'\\' | b',' | b'\x0A' | b'\xFF' => {
-                out.push(b'\\');
-                out.push(c);
-            }
-            // A quote with no pair is escaped.
-            b'"' | b'\'' if b[i + 1..].iter().filter(|&&x| x == c).count() % 2 == 0 && b[..i].iter().filter(|&&x| x == c).count() % 2 == 0 => {
-                out.push(b'\\');
-                out.push(c);
-            }
-            c => out.push(c),
+            | b'$' | b'\\' | b'\n' => true,
+            _ => false,
+        };
+        // php_escape_shell_cmd_sync: an empty pair of quotes between a
+        // character and the backslash or digit after it.
+        if (escape || c.is_ascii_digit()) && out.last().is_some_and(|&l| l >= 0x80) {
+            out.extend_from_slice(&[open.unwrap_or(b'\''); 2]);
         }
+        if escape {
+            out.push(b'\\');
+        }
+        out.extend_from_slice(&b[x..x + n]);
+        x += n;
     }
     out
 }
