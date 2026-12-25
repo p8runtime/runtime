@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 #[global_allocator]
 static ALLOC: rusty_alloc_api::RustyAlloc = rusty_alloc_api::RustyAlloc;
 
-const USAGE: &str = "usage: p8 [--dump] [-l] [--repeat N] [-d name=value]... [--package <file> [--package-check hash|stat|trust]] [-f] <file> [--] [args...]
+const USAGE: &str = "usage: p8 [--dump] [-l] [--repeat N | --again] [-d name=value]... [--package <file> [--package-check hash|stat|trust]] [-f] <file> [--] [args...]
        p8 -v   (p8's version)
        p8 [-d name=value]... -r <code> [--] [args...]
        p8 [-d name=value]... [--] [args...]   (the script on stdin)
@@ -118,7 +118,7 @@ fn main() {
 /// What php's command line asks for: the script run, `-S` served, `-l`
 /// or `--dump`. Returns the exit status.
 fn php(cli: Cli) -> i32 {
-    let Cli { dump, lint, path, code, ini, args, serve, stdio, docroot, repeat, quiet, version, package, check } = cli;
+    let Cli { dump, lint, path, code, ini, args, serve, stdio, docroot, repeat, again, quiet, version, package, check } = cli;
     if version {
         println!("p8 {} (cli), compatible with PHP {}", p8::P8_VERSION, p8::PHP_VERSION);
         return 0;
@@ -209,12 +209,14 @@ fn php(cli: Cli) -> i32 {
         let argv: Vec<String> = std::iter::once(argv0).chain(args).collect();
         // --repeat N: the same script as N requests on this one isolate (a
         // warm server's view): the first one's output goes to stdout, the
-        // others' nowhere; each request's time to stderr.
+        // others' nowhere; each request's time to stderr. --again: two, and
+        // only what the second one prints (it must be what the first did).
+        let shown = if again { 2 } else { 1 };
         let mut status = 0;
         for request in 1..=repeat {
             let started = std::time::Instant::now();
             let mut discard = Discard;
-            let host: &mut dyn p8::Host = if request == 1 { &mut stdout } else { &mut discard };
+            let host: &mut dyn p8::Host = if request == shown { &mut stdout } else { &mut discard };
             let mut context = isolate.new_context(host);
             for (name, value) in &ini {
                 context.set_ini(name, value);
@@ -226,7 +228,7 @@ fn php(cli: Cli) -> i32 {
             };
             status = php_cli::ended(&context, status);
             drop(context);
-            if repeat > 1 {
+            if repeat > 1 && !again {
                 eprintln!("request {request}: {:.3} ms", started.elapsed().as_secs_f64() * 1e3);
             }
         }
@@ -343,6 +345,9 @@ struct Cli {
     docroot: Option<String>,
     /// --repeat N: run the script as N requests on one isolate (1: once).
     repeat: usize,
+    /// --again: run the script as two requests on one isolate, and show
+    /// what the second prints (`php-test --again`).
+    again: bool,
     /// -q: how many times (a quieter -S log).
     quiet: u8,
     /// -v / --version: say which p8 this is and run nothing.
@@ -365,7 +370,7 @@ impl Cli {
         let (mut serve, mut stdio, mut docroot, mut quiet) = (None, None, None, 0);
         let (mut path, mut code, mut dashes) = (None, None, false);
         let mut version = false;
-        let mut repeat = 1;
+        let (mut repeat, mut again) = (1, false);
         let (mut package, mut check) = (None, p8::PackageCheck::Hash);
         while let Some(arg) = args.next_if(|a| a.starts_with('-') && a != "-") {
             match arg.as_str() {
@@ -386,6 +391,7 @@ impl Cli {
                 "-t" => docroot = Some(args.next()?),
                 "-q" => quiet += 1,
                 "--repeat" => repeat = args.next()?.parse().ok().filter(|&n| n > 0)?,
+                "--again" => (repeat, again) = (2, true),
                 // php has no long options of these names.
                 "--package" => package = Some(args.next()?),
                 "--package-check" => {
@@ -413,14 +419,15 @@ impl Cli {
         if stdio.is_some() && serve.is_none() {
             return None;
         }
-        Some(Cli { dump, lint, path, code, ini, args: args.collect(), serve, stdio, docroot, repeat, quiet, version, package, check })
+        Some(Cli { dump, lint, path, code, ini, args: args.collect(), serve, stdio, docroot, repeat, again, quiet, version, package, check })
     }
 }
 
 /// What php calls a script read from stdin (its __FILE__ and $argv[0]).
 const STDIN_NAME: &str = "Standard input code";
 
-/// Where the output of `--repeat`'s later requests goes: nowhere.
+/// Where the output of the requests `--repeat` and `--again` don't show
+/// goes: nowhere.
 struct Discard;
 
 impl p8::Host for Discard {
@@ -457,6 +464,8 @@ mod tests {
         let repeated = Cli::parse(["--repeat", "5", "t.php"].iter().map(|a| a.to_string())).expect("parsed");
         assert_eq!((repeated.repeat, repeated.path.as_deref()), (5, Some("t.php")));
         assert_eq!(Cli::parse(["t.php"].iter().map(|a| a.to_string())).map(|c| c.repeat), Some(1));
+        let again = Cli::parse(["--again", "t.php"].iter().map(|a| a.to_string())).expect("parsed");
+        assert!(again.repeat == 2 && again.again && !repeated.again);
         assert!(Cli::parse(["--repeat", "0", "t.php"].iter().map(|a| a.to_string())).is_none());
         assert!(Cli::parse(["--repeat", "x", "t.php"].iter().map(|a| a.to_string())).is_none());
         let lint = Cli::parse(["-l", "t.php"].iter().map(|a| a.to_string())).expect("parsed");
