@@ -13,7 +13,7 @@
 use p8_runtime::array::{Key, PhpArray};
 use p8_runtime::ext::{ClassSpec, Constant, Ctx, Throw};
 use p8_runtime::object::{
-    CLASS_ABSTRACT, CLASS_ENUM, CLASS_FINAL, CLASS_INTERFACE, CLASS_INTERNAL, CLASS_READONLY, CLASS_TRAIT, Class, Method, Native, Object, Slot, Visibility,
+    CLASS_ABSTRACT, CLASS_ENUM, CLASS_FINAL, CLASS_INTERFACE, CLASS_INTERNAL, CLASS_READONLY, CLASS_TRAIT, Class, Method, Native, Object, Slot, Static, Visibility,
 };
 use p8_runtime::reflect::{Callee, FnInfo, ParamInfo, Subject};
 use p8_runtime::string::PhpStr;
@@ -562,7 +562,7 @@ class_method!(rc_get_properties, |ctx, class, this, args| {
     let mut out = Vec::new();
     for n in &class.property_order {
         let modifiers = match (class.statics.get(n.as_bytes()), instance_property(&class, n.as_bytes())) {
-            (Some((_, vis, _)), _) => vis_bits(*vis) | 16,
+            (Some(s), _) => vis_bits(s.visibility) | 16,
             (None, Some(p)) => vis_bits(p.visibility) | set_bits(p.set_visibility) | if p.readonly { 128 } else { 0 } | if p.is_final { 32 } else { 0 },
             (None, None) => continue,
         };
@@ -635,7 +635,7 @@ class_method!(rc_new_instance_without_constructor, |ctx, class, this, args| {
 class_method!(rc_get_static_property_value, |ctx, class, this, args| {
     let name = text(&arg(args, 0));
     match class.statics.get(name.as_bytes()) {
-        Some((cell, _, _)) => Ok(cell.borrow().deref()),
+        Some(s) => Ok(s.cell.borrow().deref()),
         None if args.len() > 1 => Ok(arg(args, 1)),
         None => Err(fail(ctx, format!("Property {}::${} does not exist", String::from_utf8_lossy(class.name.as_bytes()), name))),
     }
@@ -643,7 +643,7 @@ class_method!(rc_get_static_property_value, |ctx, class, this, args| {
 class_method!(rc_set_static_property_value, |ctx, class, this, args| {
     let name = text(&arg(args, 0));
     match class.statics.get(name.as_bytes()) {
-        Some((cell, _, _)) => {
+        Some(Static { cell, .. }) => {
             let v = arg(args, 1);
             let inner = cell.borrow().clone();
             match inner.as_reference() {
@@ -657,16 +657,22 @@ class_method!(rc_set_static_property_value, |ctx, class, this, args| {
 });
 class_method!(rc_get_static_properties, |ctx, class, this, args| {
     let mut out = PhpArray::new();
-    for (n, (cell, _, _)) in listed_statics(&class) {
-        out.insert(Key::from_string(PhpStr::from(n.as_slice())), cell.borrow().deref());
+    for (n, s) in listed_statics(&class) {
+        let v = s.cell.borrow().deref();
+        if !v.is_undef() {
+            out.insert(Key::from_string(PhpStr::from(n.as_slice())), v);
+        }
     }
     Ok(Value::array(out))
 });
 class_method!(rc_get_default_properties, |ctx, class, this, args| {
     // The statics, then the instance properties, each in declaration order.
     let mut out = PhpArray::new();
-    for (n, (cell, _, _)) in listed_statics(&class) {
-        out.insert(Key::from_string(PhpStr::from(n.as_slice())), cell.borrow().deref());
+    for (n, s) in listed_statics(&class) {
+        let v = s.default();
+        if !v.is_undef() {
+            out.insert(Key::from_string(PhpStr::from(n.as_slice())), v);
+        }
     }
     for n in &class.property_order {
         if let Some(p) = instance_property(&class, n.as_bytes())
@@ -680,8 +686,8 @@ class_method!(rc_get_default_properties, |ctx, class, this, args| {
 
 /// The static properties reflection lists, in declaration order: all but
 /// a parent's private ones.
-fn listed_statics(class: &Class) -> impl Iterator<Item = (&Vec<u8>, &p8_runtime::object::Static)> {
-    class.statics.iter().filter(|(_, (_, vis, declaring))| *vis != Visibility::Private || *declaring == class.lower)
+fn listed_statics(class: &Class) -> impl Iterator<Item = (&Vec<u8>, &Static)> {
+    class.statics.iter().filter(|(_, s)| s.visibility != Visibility::Private || s.declaring == class.lower)
 }
 
 /// The instance property `name` as the class itself sees it (None for a
@@ -1466,7 +1472,7 @@ fn fill_property(o: &Object, class: &Rc<Class>, name: &[u8]) {
         .map(|i| class.properties[i].declaring_name.clone())
         .or_else(|| {
             // A static's declaring class (lowercase): its name as declared.
-            let (_, _, lower) = class.statics.get(name)?;
+            let lower = &class.statics.get(name)?.declaring;
             let mut c = Some(Rc::clone(class));
             while let Some(k) = c {
                 if &k.lower == lower {
@@ -1511,8 +1517,8 @@ fn rpr_get_name(_: &mut dyn Ctx, this: &Rc<Object>, _: &mut [Value]) -> Result<V
 
 fn rpr_get_value(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]) -> Result<Value, Throw> {
     let (class, name, slot) = held_property(ctx, this)?;
-    if let Some((cell, _, _)) = class.statics.get(name.as_bytes()) {
-        return Ok(cell.borrow().deref());
+    if let Some(s) = class.statics.get(name.as_bytes()) {
+        return Ok(s.cell.borrow().deref());
     }
     let Ok(o) = arg(args, 0).into_object() else {
         return Err(ctx.throw("TypeError", "ReflectionProperty::getValue(): Argument #1 ($object) must be provided for instance properties".into()));
@@ -1537,7 +1543,7 @@ fn rpr_get_value(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]) -> Re
 
 fn rpr_set_value(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]) -> Result<Value, Throw> {
     let (class, name, slot) = held_property(ctx, this)?;
-    if let Some((cell, _, _)) = class.statics.get(name.as_bytes()) {
+    if let Some(Static { cell, .. }) = class.statics.get(name.as_bytes()) {
         let v = if args.len() > 1 { arg(args, 1) } else { arg(args, 0) };
         let inner = cell.borrow().clone();
         match inner.as_reference() {
@@ -1689,7 +1695,7 @@ fn lazy_property_target(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &[Value], me
     while let Some(inst) = o.proxy_instance() {
         o = inst;
     }
-    if let Some((_, _, _)) = class.statics.get(name.as_bytes()) {
+    if class.statics.contains_key(name.as_bytes()) {
         return Err(fail(ctx, format!("Can not use {method} on static property {}::${name}", String::from_utf8_lossy(class.name.as_bytes()))));
     }
     let Some(slot) = o.class.slot(name.as_bytes(), Some(&class.lower)) else {
@@ -1752,8 +1758,9 @@ type PropFacts = (Visibility, bool, bool, Option<Value>, Option<TypeDecl>, bool)
 
 fn prop_facts(ctx: &mut dyn Ctx, this: &Object) -> Result<PropFacts, Throw> {
     let (class, name, slot) = held_property(ctx, this)?;
-    if let Some((cell, vis, _)) = class.statics.get(name.as_bytes()) {
-        return Ok((*vis, true, false, Some(cell.borrow().deref()), None, true));
+    if let Some(s) = class.statics.get(name.as_bytes()) {
+        let default = s.default();
+        return Ok((s.visibility, true, false, (!default.is_undef()).then_some(default), None, true));
     }
     Ok(match slot {
         Some(i) => {
@@ -1781,7 +1788,7 @@ prop_flag!(rpr_is_protected, |v, st, ro, def, ty, declared| Ok(Value::bool(v == 
 prop_flag!(rpr_is_static, |v, st, ro, def, ty, declared| Ok(Value::bool(st)));
 prop_flag!(rpr_is_readonly, |v, st, ro, def, ty, declared| Ok(Value::bool(ro)));
 prop_flag!(rpr_is_default, |v, st, ro, def, ty, declared| Ok(Value::bool(declared)));
-prop_flag!(rpr_has_default_value, |v, st, ro, def, ty, declared| Ok(Value::bool(declared && (def.is_some() || ty.is_none()))));
+prop_flag!(rpr_has_default_value, |v, st, ro, def, ty, declared| Ok(Value::bool(declared && (def.is_some() || !st && ty.is_none()))));
 prop_flag!(rpr_get_default_value, |v, st, ro, def, ty, declared| Ok(def.unwrap_or(Value::NULL)));
 fn rpr_get_type(ctx: &mut dyn Ctx, this: &Rc<Object>, _: &mut [Value]) -> Result<Value, Throw> {
     let (_, _, _, _, ty, _) = prop_facts(ctx, this)?;

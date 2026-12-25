@@ -874,8 +874,8 @@ impl Context<'_> {
         if self.carry.is_none() {
             p8_runtime::gc::empty_all(&self.ids, &self.resource_ids);
             for class in self.classes.values() {
-                for (cell, _, _) in class.statics.values() {
-                    drop(cell.replace(Value::NULL));
+                for s in class.statics.values() {
+                    drop(s.cell.replace(Value::NULL));
                 }
             }
         }
