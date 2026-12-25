@@ -1129,8 +1129,8 @@ echo session_id(); session_destroy();";
     }
 }
 
-/// parse_str() and mb_parse_str() take a name of any depth on a worker's
-/// stack, and leave out what PHP leaves out; the other worker answers.
+/// parse_str() and mb_parse_str() leave out the names that PHP leaves out,
+/// in a request too.
 #[test]
 fn parse_str_reads_names_within_the_requests_limits() {
     let names = r#"<?php
