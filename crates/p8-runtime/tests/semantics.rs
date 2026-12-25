@@ -2,7 +2,8 @@
 //! compared with <=>, == and ===, and each value converted to bool, int,
 //! float and string, must match tests/fixtures/semantics.txt (written by
 //! crates/p8-runtime/tests/gen_semantics.php under PHP 8.6; the values are
-//! the same as 8.4's).
+//! the same as 8.4's). Two arrays have to be walked, which takes a request:
+//! crates/php-cli/tests/scripts/compare_matrix.php has them.
 
 use p8_runtime::array::{Key, PhpArray};
 use p8_runtime::string::PhpStr;
@@ -92,12 +93,20 @@ fn matches_php_8_6() {
             "cmp" => {
                 let a = &values[parts[1].parse::<usize>().unwrap()];
                 let b = &values[parts[2].parse::<usize>().unwrap()];
-                let cmp = match a.compare(b) {
+                let (Some(cmp), Some(equal), Some(identical)) =
+                    (a.compare_in_place(b), a.equal_in_place(b), a.identical_in_place(b))
+                else {
+                    if !(a.is_array() && b.is_array()) {
+                        failures.push(format!("{line} | left undecided"));
+                    }
+                    continue;
+                };
+                let cmp = match cmp {
                     Some(Ordering::Less) => -1,
                     Some(Ordering::Equal) => 0,
                     Some(Ordering::Greater) | None => 1,
                 };
-                let got = (cmp, a.loose_eq(b) as i32, a.identical(b) as i32);
+                let got = (cmp, equal as i32, identical as i32);
                 let want = (
                     parts[3].parse::<i32>().unwrap(),
                     parts[4].parse::<i32>().unwrap(),
