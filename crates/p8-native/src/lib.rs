@@ -86,6 +86,7 @@ use p8_native_abi::{self as abi, exit, help, image, op, tag};
 use p8_runtime::value::Value;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::mem::{self, offset_of};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 // The executable's allocator: p8's (see php-cli).
@@ -137,9 +138,14 @@ const _: () = {
     assert!(mem::size_of::<NativeFn>() == 8);
 };
 
-/// The executable's native functions, and how they ran.
+/// The executable's native functions.
 pub struct Code {
     functions: &'static [NativeFn],
+}
+
+/// How the native functions ran, on every worker together.
+#[derive(Default)]
+struct Counts {
     /// Native functions entered.
     entries: AtomicU64,
     /// Frames handed back at a return.
@@ -155,13 +161,24 @@ pub struct Code {
     lefts: AtomicU64,
 }
 
+/// There only with `--native-counts`: counting is a write to memory all
+/// the workers share, at each entry, exit and help.
+static COUNTS: OnceLock<Counts> = OnceLock::new();
+
+/// Count one more, if anyone asked.
+fn count(which: fn(&Counts) -> &AtomicU64) {
+    if let Some(counts) = COUNTS.get() {
+        which(counts).fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 impl NativeCode for Code {
     fn run(&self, id: u32, frame: &mut NativeFrame<'_, '_>) -> Exit {
         let Some(&f) = self.functions.get(id as usize) else {
             // Not one of ours: the interpreter runs the function.
             return Exit::At(0);
         };
-        self.entries.fetch_add(1, Ordering::Relaxed);
+        count(|c| &c.entries);
         let interrupt: *const AtomicU64 = frame.interrupt();
         let mut ctx = Ctx { regs: std::ptr::null_mut(), interrupt, frame: std::ptr::from_mut(frame).cast() };
         // (Taken after `frame` went into `ctx`: nothing touches the frame
@@ -172,12 +189,11 @@ impl NativeCode for Code {
         // above), of the declared signature; `ctx` lives across the call.
         let r = unsafe { f(&mut ctx) };
         let (reason, pc) = (r >> 32, r as u32);
-        let counter = match reason {
-            exit::RETURN => &self.returns,
-            exit::LEFT => &self.lefts,
-            _ => &self.guards,
-        };
-        counter.fetch_add(1, Ordering::Relaxed);
+        count(match reason {
+            exit::RETURN => |c| &c.returns,
+            exit::LEFT => |c| &c.lefts,
+            _ => |c| &c.guards,
+        });
         if reason == exit::LEFT { Exit::Left } else { Exit::At(pc) }
     }
 }
@@ -219,14 +235,9 @@ pub unsafe extern "C" fn p8n_help(ctx: *mut Ctx, what: u32, pc: u32) -> u64 {
         Help::Next(next) => help::NEXT << 32 | u64::from(next),
         Help::Left => help::LEFT << 32,
     };
-    if let Some(code) = CODE.get() {
-        code.helps.fetch_add(1, Ordering::Relaxed);
-    }
+    count(|c| &c.helps);
     code
 }
-
-/// The process's native code, for the helper's count.
-static CODE: std::sync::OnceLock<&'static Code> = std::sync::OnceLock::new();
 
 /// A value's two words, as native code reads them.
 fn words(v: &Value) -> [u64; 2] {
@@ -293,25 +304,23 @@ pub unsafe extern "C" fn p8_native_main(argc: c_int, argv: *const *const c_char,
             s.to_string_lossy().into_owned()
         })
         .collect();
-    let counts = args.first().is_some_and(|a| a == "--native-counts");
-    if counts {
+    if args.first().is_some_and(|a| a == "--native-counts") {
         args.remove(0);
+        COUNTS.get_or_init(Counts::default);
     }
-    let zero = || AtomicU64::new(0);
-    let code: &'static Code = Box::leak(Box::new(Code { functions, entries: zero(), returns: zero(), guards: zero(), helps: zero(), lefts: zero() }));
-    let _ = CODE.set(code);
+    let code: &'static Code = Box::leak(Box::new(Code { functions }));
     let native = php_cli::native::Embedded { code, keys: keys.iter().map(|k| (k[0], k[1])).collect(), package: package.to_vec(), engine: image.engine };
     let status = php_cli::native::run(args, native);
-    if counts {
+    if let Some(counts) = COUNTS.get() {
         let n = |c: &AtomicU64| c.load(Ordering::Relaxed);
         eprintln!(
             "p8 native: {} functions, {} entries, {} returns, {} handed back at a guard, {} left, {} instructions run by the interpreter",
             functions.len(),
-            n(&code.entries),
-            n(&code.returns),
-            n(&code.guards),
-            n(&code.lefts),
-            n(&code.helps)
+            n(&counts.entries),
+            n(&counts.returns),
+            n(&counts.guards),
+            n(&counts.lefts),
+            n(&counts.helps)
         );
     }
     status
