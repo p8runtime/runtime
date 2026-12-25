@@ -205,7 +205,7 @@ impl PhptExecutor {
         // Every run loads Core: an empty answer means the probe did not
         // finish (a loaded machine), and would skip every --EXTENSIONS-- test.
         for _ in 0..3 {
-            let out = self.run_section(&PhptTest::default(), &probe, code.as_bytes(), Stderr::Merged)?;
+            let out = self.run_section(&PhptTest::default(), &probe, code.as_bytes(), Section::File)?;
             if out.ended == Ended::Normally && !trim(&out.text).is_empty() {
                 self.loaded_extensions = String::from_utf8_lossy(&out.text).lines().map(str::to_string).collect();
                 return Ok(());
@@ -253,7 +253,7 @@ impl PhptExecutor {
         let mut xfail = test.sections.xfail.clone();
         if let Some(code) = &test.sections.skipif {
             let path = sibling(&base, "skip.php");
-            let out = match self.run_section(test, &path, code, Stderr::Merged) {
+            let out = match self.run_section(test, &path, code, Section::Skipif) {
                 Ok(out) => out,
                 Err(error) => return TestResult::Error { error },
             };
@@ -271,13 +271,13 @@ impl PhptExecutor {
         }
 
         let path = sibling(&base, "php");
-        let result = match self.run_section(test, &path, &test.sections.file, Stderr::Merged) {
+        let result = match self.run_section(test, &path, &test.sections.file, Section::File) {
             Ok(out) => judge(test, xfail, out),
             Err(e) => TestResult::Error { error: e },
         };
 
         if let Some(code) = &test.sections.clean {
-            let out = self.run_section(test, &sibling(&base, "clean.php"), code, Stderr::Dropped);
+            let out = self.run_section(test, &sibling(&base, "clean.php"), code, Section::Clean);
             if matches!(result, TestResult::Passed)
                 && let Some(error) = clean_error(out)
             {
@@ -288,36 +288,45 @@ impl PhptExecutor {
     }
 
     /// Write `code` to `path`, run it, delete it.
-    fn run_section(&self, test: &PhptTest, path: &Path, code: &[u8], stderr: Stderr) -> Result<Output, String> {
+    fn run_section(&self, test: &PhptTest, path: &Path, code: &[u8], section: Section) -> Result<Output, String> {
         std::fs::write(path, code).map_err(|e| format!("write {}: {}", path.display(), e))?;
-        let out = self.spawn(test, path, stderr);
+        let out = self.spawn(test, path, section);
         let _ = std::fs::remove_file(path);
         out
     }
 
-    fn spawn(&self, test: &PhptTest, path: &Path, stderr: Stderr) -> Result<Output, String> {
+    fn spawn(&self, test: &PhptTest, path: &Path, section: Section) -> Result<Output, String> {
         let (mut reader, writer) = std::io::pipe().map_err(|e| e.to_string())?;
         let mut cmd = Command::new(&self.php);
         // Its own process group, so everything it starts can be watched and killed.
         cmd.process_group(0);
         let dir = path.parent().map(|d| d.as_os_str().as_bytes()).unwrap_or_default();
-        let defaults = RUN_TESTS_INI.iter().map(|(k, v)| (k.as_bytes(), v.as_bytes()));
-        let section = test.sections.ini.iter().map(|(k, v)| (k.as_slice(), v.as_slice()));
-        for (name, value) in defaults.chain(section) {
+        let bytes = |(k, v): &(&'static str, &'static str)| (k.as_bytes(), v.as_bytes());
+        let mut settings: Vec<(&[u8], &[u8])> = RUN_TESTS_INI.iter().map(bytes).collect();
+        match section {
+            Section::File => settings.extend(test.sections.ini.iter().map(|(k, v)| (k.as_slice(), v.as_slice()))),
+            Section::Skipif => settings.push((b"display_startup_errors", b"0")),
+            Section::Clean => {}
+        }
+        for (name, value) in settings {
             let setting = [name, b"=", &replace(value, b"{PWD}", dir)].concat();
             cmd.arg("-d").arg(std::ffi::OsString::from_vec(setting));
         }
         cmd.arg(path).stdin(Stdio::null());
-        match stderr {
-            Stderr::Merged => cmd.stderr(writer.try_clone().map_err(|e| e.to_string())?),
-            Stderr::Dropped => cmd.stderr(Stdio::null()),
+        // The test's stderr goes into its output, in order, as a terminal shows them.
+        match section {
+            Section::File => cmd.stderr(writer.try_clone().map_err(|e| e.to_string())?),
+            Section::Skipif | Section::Clean => cmd.stderr(Stdio::null()),
         };
         cmd.stdout(writer);
         if let Some(dir) = path.parent() {
             cmd.current_dir(dir);
         }
-        if let Some(args) = &test.sections.args {
+        if let Some(args) = test.sections.args.as_ref().filter(|_| section == Section::File) {
             cmd.args(args.split(u8::is_ascii_whitespace).filter(|a| !a.is_empty()).map(OsStr::from_bytes));
+        }
+        if section == Section::Skipif {
+            cmd.env("TEST_PHP_EVALUATING_SKIPIF", "1");
         }
         // As run-tests.php does: tests that start PHP again find it here.
         let php = self.php.to_string_lossy();
@@ -406,12 +415,13 @@ impl PhptExecutor {
     }
 }
 
-/// Where a section's stderr goes: into its output, in order, as a terminal
-/// would show it, or nowhere (run-tests.php does not read --CLEAN--'s).
-#[derive(Clone, Copy)]
-enum Stderr {
-    Merged,
-    Dropped,
+/// Which section's script a run is. As in run-tests.php, only the test's own
+/// code gets its --INI-- and --ARGS--, and only its stderr is read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    File,
+    Skipif,
+    Clean,
 }
 
 fn judge(test: &PhptTest, xfail: Option<String>, out: Output) -> TestResult {

@@ -95,6 +95,20 @@ fn a_skipif_answer_is_read_as_run_tests_reads_it() {
 }
 
 #[test]
+fn only_the_code_gets_the_ini_and_args_and_has_its_stderr_read() {
+    let report = "echo \"${settings##* } $# ${TEST_PHP_EVALUATING_SKIPIF-unset}\"; echo err >&2";
+    let ini_and_args = "--INI--\nx.y=1\n--ARGS--\na b\n";
+    passes("section-file", format!("{ini_and_args}--FILE--\n{report}\n--EXPECT--\nx.y=1 2 unset\nerr\n").as_bytes());
+    let skipif = format!("{ini_and_args}--SKIPIF--\necho \"skip $({report})\"\n--FILE--\n:\n--EXPECT--\n");
+    match run("section-skipif", skipif.as_bytes()) {
+        TestResult::Skipped { reason } => assert_eq!(reason, "display_startup_errors=0 0 1"),
+        other => panic!("{other:?}"),
+    }
+    let clean = format!("{ini_and_args}--FILE--\n:\n--CLEAN--\n{report}\n--EXPECT--\n");
+    errs("section-clean", clean.as_bytes(), "--CLEAN--: date.timezone=UTC 0 unset\n");
+}
+
+#[test]
 fn a_skipif_can_say_the_test_is_expected_to_fail() {
     let result = run("skipif-xfail", b"--SKIPIF--\necho xfail not yet\n--FILE--\necho 2\n--EXPECT--\n1\n");
     assert!(matches!(&result, TestResult::ExpectedFailure { reason } if reason == "not yet"), "{result:?}");
