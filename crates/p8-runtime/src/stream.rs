@@ -348,7 +348,9 @@ impl Stream {
         while out.len() < max {
             let want = (max - out.len()).min(65536);
             let more = self.fill(want);
-            if more.len() < want && self.short_read_is_end() || more.is_empty() {
+            // (A socket or a pipe with nothing more yet is not at its end:
+            // `fill` marks theirs.)
+            if more.len() < want && self.short_read_is_end() {
                 self.eof = true;
             }
             if more.is_empty() {
@@ -410,7 +412,8 @@ impl Stream {
         }
     }
 
-    /// Everything left.
+    /// Everything left (on a socket or a pipe that does not block, what is
+    /// there: its end is when `fill` finds it).
     pub fn read_all(&mut self) -> Vec<u8> {
         let mut out = std::mem::take(&mut self.buffer);
         loop {
@@ -420,7 +423,9 @@ impl Stream {
             }
             out.extend(more);
         }
-        self.eof = true;
+        if self.short_read_is_end() {
+            self.eof = true;
+        }
         out
     }
 

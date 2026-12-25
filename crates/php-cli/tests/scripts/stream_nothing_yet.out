@@ -1,0 +1,95 @@
+pipe, length, quiet: "" eof false
+pipe, length, quiet again: "" eof false
+pipe, length, data: "data\n" eof false
+pipe, length, quiet after: "" eof false
+pipe, length, to the end: "0123456789abc\n" eof true
+pipe, length, closed: "" eof true
+pipe, no length, quiet: "" eof false
+pipe, no length, quiet again: "" eof false
+pipe, no length, data: "data\n" eof false
+pipe, no length, quiet after: "" eof false
+pipe, no length, to the end: "0123456789abc\n" eof true
+pipe, no length, closed: "" eof true
+pipe, negative, quiet: "" eof false
+pipe, negative, quiet again: "" eof false
+pipe, negative, data: "data\n" eof false
+pipe, negative, quiet after: "" eof false
+pipe, negative, to the end: "0123456789abc\n" eof true
+pipe, negative, closed: "" eof true
+pipe, copy, quiet: "" eof false
+pipe, copy, quiet again: "" eof false
+pipe, copy, data: "data\n" eof false
+pipe, copy, quiet after: "" eof false
+pipe, copy, to the end: "0123456789abc\n" eof true
+pipe, copy, closed: "" eof true
+pipe, copy length, quiet: "" eof false
+pipe, copy length, quiet again: "" eof false
+pipe, copy length, data: "data\n" eof false
+pipe, copy length, quiet after: "" eof false
+pipe, copy length, to the end: "0123456789abc\n" eof true
+pipe, copy length, closed: "" eof true
+pipe, fread, quiet: "" eof false
+pipe, fread, quiet again: "" eof false
+pipe, fread, data: "data\n" eof false
+pipe, fread, quiet after: "" eof false
+pipe, fread, to the end: "0123456789abc\n" eof true
+pipe, fread, closed: "" eof true
+pipe, fgets, quiet: "" eof false
+pipe, fgets, quiet again: "" eof false
+pipe, fgets, data: "data\n" eof false
+pipe, fgets, quiet after: "" eof false
+pipe, fgets, to the end: "0123456789abc\n" eof true
+pipe, fgets, closed: "" eof true
+socket, length, quiet: "" eof false
+socket, length, quiet again: "" eof false
+socket, length, data: "data\n" eof false
+socket, length, quiet after: "" eof false
+socket, length, to the end: "0123456789abc\n" eof true
+socket, length, closed: "" eof true
+socket, no length, quiet: "" eof false
+socket, no length, quiet again: "" eof false
+socket, no length, data: "data\n" eof false
+socket, no length, quiet after: "" eof false
+socket, no length, to the end: "0123456789abc\n" eof true
+socket, no length, closed: "" eof true
+socket, negative, quiet: "" eof false
+socket, negative, quiet again: "" eof false
+socket, negative, data: "data\n" eof false
+socket, negative, quiet after: "" eof false
+socket, negative, to the end: "0123456789abc\n" eof true
+socket, negative, closed: "" eof true
+socket, copy, quiet: "" eof false
+socket, copy, quiet again: "" eof false
+socket, copy, data: "data\n" eof false
+socket, copy, quiet after: "" eof false
+socket, copy, to the end: "0123456789abc\n" eof true
+socket, copy, closed: "" eof true
+socket, copy length, quiet: "" eof false
+socket, copy length, quiet again: "" eof false
+socket, copy length, data: "data\n" eof false
+socket, copy length, quiet after: "" eof false
+socket, copy length, to the end: "0123456789abc\n" eof true
+socket, copy length, closed: "" eof true
+socket, fread, quiet: "" eof false
+socket, fread, quiet again: "" eof false
+socket, fread, data: "data\n" eof false
+socket, fread, quiet after: "" eof false
+socket, fread, to the end: "0123456789abc\n" eof true
+socket, fread, closed: "" eof true
+socket, fgets, quiet: "" eof false
+socket, fgets, quiet again: "" eof false
+socket, fgets, data: "data\n" eof false
+socket, fgets, quiet after: "" eof false
+socket, fgets, to the end: "0123456789abc\n" eof true
+socket, fgets, closed: "" eof true
+blocking pipe, 4: "abcd" eof false
+blocking pipe, 0: "" eof false
+blocking pipe, 10: "efgh" eof true
+blocking pipe, exactly: "abcdef" eof false
+then: "" eof true
+timeout, length: "part" eof false
+timeout, length, then: "more" eof true
+timeout, no length: "part" eof false
+timeout, no length, then: "more" eof true
+timeout, copy: "part" eof false
+timeout, copy, then: "more" eof true
