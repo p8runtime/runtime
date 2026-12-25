@@ -1,0 +1,15 @@
+[load A1]private of A1
+[load B1]private of B1
+[load C1]private of C1
+private of A1
+[load Nope]2: Class "Nope" not found
+NULL
+2: Class "not a class" not found
+NULL
+[load Bad]from the autoloader
+[load D1]array(2) {
+  [0]=>
+  string(13) "private of D1"
+  [1]=>
+  string(6) "Holder"
+}
