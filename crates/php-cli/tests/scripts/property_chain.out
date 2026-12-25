@@ -103,6 +103,16 @@ reference changed: ["changed","changed"]
 ghost: [init lazy]["lazy","lazy","lazy"]
 proxy: [proxy lazy]["lazy","lazy","lazy"]
 lazy holder: [init holder]["in lazy","in lazy"]
+a holder, newLazyGhost: [newLazyGhost]["from the initializer","from the initializer","from the initializer","from the initializer"]
+set before: ["set raw","set raw","set raw"]
+then initialized: [newLazyGhost]["from the initializer","from the initializer","from the initializer","holder"]
+skipped: [Attempt to read property "c" on null, line 61][Attempt to read property "c" on null, line 36][null,null]
+reset: [reset]["reset","reset"]
+a holder, newLazyProxy: [newLazyProxy]["from the factory","from the factory","from the factory","from the factory"]
+set before: ["set raw","set raw","set raw"]
+then initialized: [newLazyProxy]["from the factory","from the factory","from the factory","holder"]
+skipped: [Attempt to read property "c" on null, line 61][Attempt to read property "c" on null, line 36][null,null]
+reset: [reset]["reset","reset"]
 destroyed after the read: [make][gone temporary]"temporary"
 destroyed after the read: [make][gone temporary]"temporary"
 destroyed after the read: [make][gone temporary]"temporary"
@@ -110,6 +120,30 @@ a holder made for it: [read]"fresh"
 a holder made for it: [read]"fresh"
 a holder made for it: [read]"fresh"
 a destructor at the write: [swap][swap][swap]["before","swapped 0","swapped 0","swapped 1","swapped 1","swapped 2"]
+into its own variable: [last mine][read]"mine"
+into it by reference: [last referred][read]"referred"
+destroyed at the read: [last only here][read]"only here"
+thrown at the read: [last thrown]Error from the destructor, line 208
+written at the end: [last kept][read]"written"
+through a reference: [last in a reference][slot][read]["in a reference",null]
+into its own variable: [last mine][read]"mine"
+into it by reference: [last referred][read]"referred"
+destroyed at the read: [last only here][read]"only here"
+thrown at the read: [last thrown]Error from the destructor, line 208
+written at the end: [last kept][read]"written"
+through a reference: [last in a reference][slot][read]["in a reference",null]
+into its own variable: [last mine][read]"mine"
+into it by reference: [last referred][read]"referred"
+destroyed at the read: [last only here][read]"only here"
+thrown at the read: [last thrown]Error from the destructor, line 208
+written at the end: [last kept][read]"written"
+through a reference: [last in a reference][slot][read]["in a reference",null]
+held by a temporary: [last late][after]7
+thrown from a temporary: [last late]Error from the destructor, line 208
+held by a temporary: [last late][after]7
+thrown from a temporary: [last late]Error from the destructor, line 208
+held by a temporary: [last late][after]7
+thrown from a temporary: [last late]Error from the destructor, line 208
 a copy: [[1,2,3],[1,2]]
 branches: "leaf+leaf+leaf+leaf+leaf+leaf+leaf+leaf-leaf-"
 a generator: ["firstholder","secondholder","thirdholder"]

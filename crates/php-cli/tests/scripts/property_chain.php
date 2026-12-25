@@ -142,6 +142,28 @@ foreach (["ghost" => $lazy, "proxy" => $proxy] as $label => $make) {
 $o = (new ReflectionClass(Holder::class))->newLazyGhost(function ($o) { echo "[init holder]"; $o->__construct(new Leaf("in lazy")); });
 show("lazy holder", fn() => [chain($o), chain($o)]);
 
+// The same for a holder: lazy, initialized, and with a property that was
+// set, or left as declared, without initializing it.
+$class = new ReflectionClass(Holder::class);
+foreach (["newLazyGhost", "newLazyProxy"] as $make) {
+    $init = function ($o) use ($make) {
+        echo "[$make]";
+        if ($make === "newLazyProxy") { return new Holder(new Leaf("from the factory")); }
+        $o->__construct(new Leaf("from the initializer"));
+    };
+    $o = $class->$make($init);
+    show("a holder, $make", fn() => [chain($o), chain($o), $o->chain(), $o->own()]);
+    $o = $class->$make($init);
+    $class->getProperty("b")->setRawValueWithoutLazyInitialization($o, new Leaf("set raw"));
+    show("set before", fn() => [chain($o), $o->chain(), chain($o)]);
+    show("then initialized", fn() => [$o->own(), chain($o), $o->chain(), $o->self()]);
+    $o = $class->$make($init);
+    $class->getProperty("b")->skipLazyInitialization($o);
+    show("skipped", fn() => [chain($o), $o->chain()]);
+    $class->resetAsLazyGhost($h = new Holder(new Leaf("before the reset")), function ($o) { echo "[reset]"; $o->__construct(new Leaf("reset")); });
+    show("reset", fn() => [chain($h), $h->chain()]);
+}
+
 // The object between them goes: its last handle is the read's own, or a
 // destructor changes what is read next.
 class Maker {
@@ -170,6 +192,52 @@ function swapped($holder) {
     return $got;
 }
 show("a destructor at the write", fn() => swapped(new Holder(new Leaf("before"))));
+
+// The object between them, or the one read last, goes at the read or right
+// after: its destructor prints, writes the property being read, or throws.
+class Last {
+    public $n = "n";
+    public function __construct(public $c, public $does = null) {}
+    public function __destruct() { echo "[last {$this->c}]"; if ($this->does) { ($this->does)(); } }
+}
+class Bare { public $b; }
+function own_variable($o) { $o = $o->b->c; echo "[read]"; return $o; }
+function own_reference(&$o) { $o = $o->b->c; echo "[read]"; return $o; }
+function middle_made($make, $c) { $x = $make($c)->b->c; echo "[read]"; return $x; }
+$made = function ($c, $does = null) { $h = new Bare; $h->b = new Last($c, $does); return $h; };
+$throws = function () { throw new Error("from the destructor"); };
+for ($i = 0; $i < 3; $i++) {
+    show("into its own variable", fn() => own_variable($made("mine")));
+    show("into it by reference", function () use ($made) { $h = $made("referred"); return own_reference($h); });
+    show("destroyed at the read", fn() => middle_made($made, "only here"));
+    show("thrown at the read", fn() => middle_made(fn($c) => $made($c, $throws), "thrown"));
+    $kept = $made("kept", function () use (&$kept) { $kept->b = new Leaf("written"); });
+    show("written at the end", function () use ($kept) { $kept->b = $kept->b->c; $x = $kept->b->c; echo "[read]"; return $x; });
+    $slot = new Last("in a reference", fn() => print("[slot]"));
+    $o = new Bare;
+    $o->b = &$slot;
+    show("through a reference", function () use ($o, &$slot) { $x = $o->b->c; $slot = null; echo "[read]"; return [$x, $o->b?->c]; });
+}
+// A function with too many temporaries for each to be freed where it is
+// last read keeps what one held until it is written again: here the object
+// `$got` was, by the next read of two.
+function many($o, $last, $plain, $n) {
+    $got = max(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33,
+        34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, $n);
+    $o->b = $last;
+    $last = null;
+    $got = $o->b->c;
+    $got = null;
+    $o->b = $plain;
+    $n = $o->b->n;
+    echo "[after]";
+    return $n;
+}
+for ($i = 0; $i < 3; $i++) {
+    foreach (["held by a temporary" => null, "thrown from a temporary" => $throws] as $label => $does) {
+        show($label, function () use ($does) { return many(new Holder(null), new Leaf(new Last("late", $does)), new Leaf, 1); });
+    }
+}
 
 // A copy read out is the reader's own.
 $o = new Holder(new Leaf([1, 2]));
