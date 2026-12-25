@@ -1,13 +1,44 @@
 #![forbid(unsafe_code)] // memory safety is the point of p8; see SECURITY.md
 //! What p8 shares with the executables it builds (`p8 compile --native`,
 //! whose runtime is the `p8-native` crate's library): the extensions it
-//! loads (a package is used only by an engine with the same ones), the
-//! terminal host, the deep stack, and the native option itself
-//! ([`native`]).
+//! loads (a package is used only by an engine with the same ones), how
+//! OPcache starts, the terminal host, the web server ([`server`]), the deep
+//! stack, and the native option itself ([`native`]).
 
 use std::io::Write;
 
+mod http;
+mod mime_types;
 pub mod native;
+mod pool;
+pub mod server;
+mod status_phrases;
+
+/// `opcache.file_cache=<dir>`: keep compiled files in that directory, for
+/// the runs after this one (off unless set, as in PHP). It is OPcache's,
+/// so it takes effect only when OPcache starts: in the CLI (`cli`) that
+/// needs opcache.enable_cli=1 too, as in PHP 8.6.
+pub fn file_cache(platform: p8::Platform, ini: &[(String, String)], cli: bool) -> p8::Platform {
+    let value = |name: &str| ini.iter().rev().find(|(n, _)| n == name).map(|(_, v)| v.trim().to_string()).or_else(|| platform.ini_default(name));
+    if !p8::OpcacheSettings::from_ini(cli, &value).started() {
+        return platform;
+    }
+    let read_only = value("opcache.file_cache_read_only").is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "on" | "yes" | "true"));
+    match value("opcache.file_cache") {
+        Some(dir) if !dir.is_empty() && read_only => platform.read_only_file_cache(dir),
+        Some(dir) if !dir.is_empty() => platform.file_cache(dir),
+        _ => platform,
+    }
+}
+
+/// Zend OPcache over the kept files, started as PHP starts it from these
+/// settings (`-d`, else the built-in defaults): the CLI (`cli`) needs
+/// opcache.enable_cli as well as opcache.enable; php -S does not.
+pub fn opcache(platform: p8::Platform, ini: &[(String, String)], cli: bool) -> p8::Platform {
+    let value = |name: &str| ini.iter().rev().find(|(n, _)| n == name).map(|(_, v)| v.clone()).or_else(|| platform.ini_default(name));
+    let settings = p8::OpcacheSettings::from_ini(cli, &value);
+    platform.opcache(settings)
+}
 
 /// The extensions p8 loads (`server`: with what the built-in web server
 /// adds). A WASI build has no sockets, so it is a PHP built without

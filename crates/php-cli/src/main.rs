@@ -31,12 +31,6 @@ use std::path::{Path, PathBuf};
 #[global_allocator]
 static ALLOC: rusty_alloc_api::RustyAlloc = rusty_alloc_api::RustyAlloc;
 
-mod http;
-mod mime_types;
-mod pool;
-mod server;
-mod status_phrases;
-
 const USAGE: &str = "usage: p8 [--dump] [-l] [--repeat N] [-d name=value]... [--package <file> [--package-check hash|stat|trust]] [-f] <file> [--] [args...]
        p8 -v   (p8's version)
        p8 [-d name=value]... -r <code> [--] [args...]
@@ -48,33 +42,7 @@ const USAGE: &str = "usage: p8 [--dump] [-l] [--repeat N] [-d name=value]... [--
        p8 serve [dir] [--listen <addr>:<port>] [--workers N] [-d name=value]...   (dir, default the current directory, served over HTTP from dir/.p8/package; default 127.0.0.1:8000, two workers per core)";
 
 // (Shared with the native executables `p8 compile --native` builds.)
-use php_cli::{Stdout, extensions, on_deep_stack};
-
-/// `opcache.file_cache=<dir>`: keep compiled files in that directory, for
-/// the runs after this one (off unless set, as in PHP). It is OPcache's,
-/// so it takes effect only when OPcache starts: in the CLI (`cli`) that
-/// needs opcache.enable_cli=1 too, as in PHP 8.6.
-fn file_cache(platform: p8::Platform, ini: &[(String, String)], cli: bool) -> p8::Platform {
-    let value = |name: &str| ini.iter().rev().find(|(n, _)| n == name).map(|(_, v)| v.trim().to_string()).or_else(|| platform.ini_default(name));
-    if !p8::OpcacheSettings::from_ini(cli, &value).started() {
-        return platform;
-    }
-    let read_only = value("opcache.file_cache_read_only").is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "on" | "yes" | "true"));
-    match value("opcache.file_cache") {
-        Some(dir) if !dir.is_empty() && read_only => platform.read_only_file_cache(dir),
-        Some(dir) if !dir.is_empty() => platform.file_cache(dir),
-        _ => platform,
-    }
-}
-
-/// Zend OPcache over the kept files, started as PHP starts it from these
-/// settings (`-d`, else the built-in defaults): the CLI (`cli`) needs
-/// opcache.enable_cli as well as opcache.enable; php -S does not.
-fn opcache(platform: p8::Platform, ini: &[(String, String)], cli: bool) -> p8::Platform {
-    let value = |name: &str| ini.iter().rev().find(|(n, _)| n == name).map(|(_, v)| v.clone()).or_else(|| platform.ini_default(name));
-    let settings = p8::OpcacheSettings::from_ini(cli, &value);
-    platform.opcache(settings)
-}
+use php_cli::{Stdout, extensions, file_cache, on_deep_stack, opcache, server};
 
 /// The package a run takes compiled files from: the one `--package` names,
 /// else the one appended to this executable (`--bake`), if any. One that
