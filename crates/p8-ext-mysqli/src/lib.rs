@@ -585,9 +585,8 @@ fn get_charset(ctx: &mut dyn Ctx, this: &Rc<Object>, _: &mut [Value], _: &str) -
 
 fn escape(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value], _: &str) -> R {
     let l = connected(ctx, this)?;
-    let nr = l.conn.borrow().as_ref().expect("connected").charset;
-    let cs = p8_mysqlnd::charset_by_nr(nr).or_else(|| p8_mysqlnd::charset("utf8mb4")).expect("a known charset");
-    Ok(Value::str(PhpStr::new(p8_mysqlnd::escape(&cs, str_arg(args, 0).as_bytes()))))
+    let escaped = l.conn.borrow().as_ref().expect("connected").escape(str_arg(args, 0).as_bytes());
+    Ok(Value::str(PhpStr::new(escaped)))
 }
 
 fn errno(ctx: &mut dyn Ctx, this: &Rc<Object>, _: &mut [Value], _: &str) -> R {
