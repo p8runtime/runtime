@@ -713,10 +713,13 @@ pub(crate) enum Pair {
 /// `$o->a->b` by the two names' entries: `cached_prop` for the first, and
 /// for the second on the object found, which is looked at in its slot, not
 /// copied out. (That slot is empty meanwhile, so an object that is its own
-/// property, `$o->self->self`, is not found there: `First`.)
+/// property, `$o->self->self`, is not found there: `First`.) Whether `$o`
+/// is lazy need not be asked: the slots its initializer or its instance
+/// answers for are empty (`make_lazy`, `lazy_init_proxy`), and one with a
+/// value (set without initializing it) is read as it is.
 #[inline(always)]
 pub(crate) fn cached_pair<'a>(first: PropSite, then: PropSite, o: &Rc<p8_runtime::object::Object>, scope: impl Fn() -> Option<&'a Rc<Class>>) -> Option<Pair> {
-    if first.class != Rc::as_ptr(&o.class) as usize || o.lazy.get() != 0 {
+    if first.class != Rc::as_ptr(&o.class) as usize {
         return None;
     }
     if first.scope != 0 {

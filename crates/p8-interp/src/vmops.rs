@@ -606,15 +606,19 @@ pub(crate) fn fetch_prop<S: spec::FetchProp>(hx: Hx, args::FetchProp { dst, obj,
 
 /// `$a->b->c` (FETCH_PROP_PAIR): both reads when their entries answer, the
 /// object between them neither copied nor released, and past the second
-/// read (and the Free of `tmp`, which stays undefined). Only while neither
-/// register holds memory: a value either read would release may have a
-/// destructor, which runs between the two. Anything else is the first read
-/// alone, as `fetch_prop` does it, and the loop goes on with the second.
+/// read (and the Free of `tmp`, which stays undefined). Only while `tmp`
+/// holds no memory: one of a function with too many temporaries to be freed
+/// where they are last read (`frees_temps`) keeps its value until this
+/// write, whose destructor runs before the second read. (`dst`, when it is
+/// another register, holds none: only `live.rs` puts the Free of `tmp`
+/// there, in a function whose temporaries are all freed where they die.)
+/// Anything else is the first read alone, as `fetch_prop` does it, and the
+/// loop goes on with the second.
 #[inline(always)]
 pub(crate) fn fetch_prop_pair<S: spec::FetchPropPair>(hx: Hx, args::FetchPropPair { dst, obj, tmp, site, then }: args::FetchPropPair) -> Ctl {
     let this = S::Obj::ID == THIS;
     let found = match (hx.clo.props.get(site as usize), hx.clo.props.get(then as usize)) {
-        (Some(first), Some(second)) if hx.w[r(tmp)].is_plain() && hx.w[r(dst)].is_plain() => match if this { hx.top.this.as_ref() } else { hx.w[r(obj)].as_object() } {
+        (Some(first), Some(second)) if hx.w[r(tmp)].is_plain() => match if this { hx.top.this.as_ref() } else { hx.w[r(obj)].as_object() } {
             Some(o) => cached_pair(first.get(), second.get(), o, || hx.top.scope.as_ref()),
             None => None,
         },
@@ -622,7 +626,8 @@ pub(crate) fn fetch_prop_pair<S: spec::FetchPropPair>(hx: Hx, args::FetchPropPai
     };
     let released = match found {
         Some(Pair::Both(v)) => {
-            // (Both registers are plain: neither store releases anything.)
+            // (Both registers are plain, as above: nothing is released.)
+            debug_assert!(hx.w[r(dst)].is_plain());
             let _ = put(&mut hx.w[r(dst)], v);
             if dst == tmp {
                 return Ctl::Past(2);

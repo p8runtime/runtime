@@ -220,22 +220,27 @@ for ($i = 0; $i < 3; $i++) {
 }
 // A function with too many temporaries for each to be freed where it is
 // last read keeps what one held until it is written again: here the object
-// `$got` was, by the next read of two.
-function many($o, $last, $plain, $n) {
-    $got = max(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33,
+// the test read, whose last handle that is, until the next read of two.
+function many($o, $plain, $n) {
+    $n = max(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33,
         34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, $n);
-    $o->b = $last;
-    $last = null;
-    $got = $o->b->c;
-    $got = null;
-    $o->b = $plain;
+    if ($o->b->c) {
+        $o = $plain;
+    }
     $n = $o->b->n;
     echo "[after]";
     return $n;
 }
 for ($i = 0; $i < 3; $i++) {
     foreach (["held by a temporary" => null, "thrown from a temporary" => $throws] as $label => $does) {
-        show($label, function () use ($does) { return many(new Holder(null), new Leaf(new Last("late", $does)), new Leaf, 1); });
+        show($label, function () use ($does) {
+            $plain = new Bare;
+            $plain->b = new Leaf;
+            $o = new Bare;
+            $o->b = new Leaf(new Last("late", $does));
+            $o = [$o];
+            return many(array_pop($o), $plain, 1);
+        });
     }
 }
 
