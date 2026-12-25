@@ -572,11 +572,17 @@ fn array_keys(ctx: &mut dyn Ctx, args: &[Value]) -> Result<Value, Fault> {
             let mut keys = Vec::with_capacity(if filter.is_none() { a.len() } else { 0 });
             match filter {
                 None => keys.extend(a.iter().map(|(k, _)| k.to_value())),
-                Some((needle, strict)) => for (k, v) in a.iter() {
-                    if array::matches(ctx, needle, v, strict)? {
-                        keys.push(k.to_value());
+                Some((needle, strict)) => {
+                    let mut failed = None;
+                    for (k, v) in a.iter() {
+                        if array::matches(ctx, needle, v, strict, &mut failed) {
+                            if let Some(fault) = failed {
+                                return Err(fault);
+                            }
+                            keys.push(k.to_value());
+                        }
                     }
-                },
+                }
             }
             Value::array(PhpArray::from_list(keys))
         }

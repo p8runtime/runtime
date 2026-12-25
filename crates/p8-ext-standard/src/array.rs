@@ -165,36 +165,39 @@ fn array_key_exists(ctx: &mut dyn Ctx, args: &[Value]) -> Result<Value, Fault> {
 
 /// Whether an element `v` is what in_array() and the like look for. (Both
 /// look through a reference themselves: the needle and the elements are
-/// compared in place.)
-#[inline]
-pub(crate) fn matches(ctx: &mut dyn Ctx, needle: &Value, v: &Value, strict: bool) -> Result<bool, Fault> {
+/// compared in place.) True too when comparing them threw, which is then in
+/// `failed`: the search ends there. (Not a Result for each element: that
+/// cost in_array() 40 instructions an element.)
+#[inline(always)]
+pub(crate) fn matches(ctx: &mut dyn Ctx, needle: &Value, v: &Value, strict: bool, failed: &mut Option<Fault>) -> bool {
     let same = if strict { needle.identical_in_place(v) } else { needle.equal_in_place(v) };
-    match same {
-        Some(same) => Ok(same),
-        None => if strict { compare::identical(ctx, needle, v) } else { compare::equal(ctx, needle, v) }.or_fault(ctx),
-    }
+    same.unwrap_or_else(|| walked(ctx, needle, v, strict, failed))
+}
+
+#[cold]
+#[inline(never)]
+fn walked(ctx: &mut dyn Ctx, needle: &Value, v: &Value, strict: bool, failed: &mut Option<Fault>) -> bool {
+    let same = if strict { compare::identical(ctx, needle, v) } else { compare::equal(ctx, needle, v) };
+    same.or_fault(ctx).unwrap_or_else(|fault| {
+        *failed = Some(fault);
+        true
+    })
 }
 
 fn in_array(ctx: &mut dyn Ctx, args: &[Value]) -> Result<Value, Fault> {
     let (needle, strict) = (lent::at(args, 0), lent::bool(args, 2));
     let Some(a) = lent::array(args, 1) else { return Ok(Value::FALSE) };
-    for v in a.values() {
-        if matches(ctx, needle, v, strict)? {
-            return Ok(Value::TRUE);
-        }
-    }
-    Ok(Value::FALSE)
+    let mut failed = None;
+    let found = a.values().any(|v| matches(ctx, needle, v, strict, &mut failed));
+    failed.map_or(Ok(Value::bool(found)), Err)
 }
 
 fn array_search(ctx: &mut dyn Ctx, args: &[Value]) -> Result<Value, Fault> {
     let (needle, strict) = (lent::at(args, 0), lent::bool(args, 2));
     let Some(a) = lent::array(args, 1) else { return Ok(Value::FALSE) };
-    for (k, v) in a.iter() {
-        if matches(ctx, needle, v, strict)? {
-            return Ok(k.to_value());
-        }
-    }
-    Ok(Value::FALSE)
+    let mut failed = None;
+    let found = a.iter().find(|(_, v)| matches(ctx, needle, v, strict, &mut failed));
+    failed.map_or(Ok(found.map_or(Value::FALSE, |(k, _)| k.to_value())), Err)
 }
 
 /// array_slice($array, $offset, $length = null, $preserve_keys = false):
