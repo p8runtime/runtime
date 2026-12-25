@@ -332,7 +332,7 @@ fn open_builtin(ctx: &mut dyn Ctx, func: &str, p: String, mode: &str) -> Result<
     }
     let lower = p.to_ascii_lowercase();
     if lower.starts_with("http://") && !mode.starts_with(['w', 'a', 'x', 'c']) {
-        return Ok(http_get(ctx, func, &p).map(|body| Stream::new(Target::Memory(body), &p, mode)));
+        return Ok(http_get(ctx, func, &p)?.map(|body| Stream::new(Target::Memory(body), &p, mode)));
     }
     if let Some(rest) = lower.strip_prefix("php://") {
         let target = match rest.split('/').next().unwrap_or("") {
@@ -743,7 +743,7 @@ fn read_builtin(ctx: &mut dyn Ctx, func: &str, p: String, max: Option<usize>) ->
         return crate::zlib::open_gz(ctx, func, gz, "r")?.map(|mut s| s.rest(ctx, max)).transpose();
     }
     if p.to_ascii_lowercase().starts_with("http://") {
-        return Ok(http_get(ctx, func, &p));
+        return http_get(ctx, func, &p);
     }
     if let Some((scheme, _)) = p.split_once("://")
         && let Some(open_wrapper) = p8_runtime::stream::wrapper(&scheme.to_ascii_lowercase())
@@ -1931,9 +1931,9 @@ fn stream_get_meta_data(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, 
 /// The http:// wrapper, for reading: a GET over a plain connection (no
 /// redirects, no TLS). The body, with `$http_response_header` set in the
 /// calling code; None after PHP's warning.
-fn http_get(ctx: &mut dyn Ctx, func: &str, url: &str) -> Option<Vec<u8>> {
+fn http_get(ctx: &mut dyn Ctx, func: &str, url: &str) -> Result<Option<Vec<u8>>, Throw> {
     use std::io::{Read, Write};
-    let rest = url.get(7..)?;
+    let Some(rest) = url.get(7..) else { return Ok(None) };
     let (hostport, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
@@ -1958,40 +1958,60 @@ fn http_get(ctx: &mut dyn Ctx, func: &str, url: &str) -> Option<Vec<u8>> {
         Ok(s) => s,
         Err(e) => {
             ctx.warn(&format!("{func}({url}): Failed to open stream: {}", os_error(&e)));
-            return None;
+            return Ok(None);
         }
     };
     let _ = sock.set_read_timeout(Some(timeout));
     let request = format!("GET {path} HTTP/1.1\r\nHost: {hostport}\r\nConnection: close\r\n\r\n");
     let mut raw = Vec::new();
-    if sock.write_all(request.as_bytes()).is_err() || sock.read_to_end(&mut raw).is_err() && raw.is_empty() {
+    let mut failed = sock.write_all(request.as_bytes()).is_err();
+    let mut piece = vec![0; 1 << 16];
+    while !failed {
+        match sock.read(&mut piece) {
+            Ok(0) => break,
+            Ok(n) => {
+                room::more(ctx, &mut raw, n, room::Kind::MustSucceed)?;
+                raw.extend_from_slice(&piece[..n]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            // (What came before it is the answer.)
+            Err(_) => {
+                failed = raw.is_empty();
+                break;
+            }
+        }
+    }
+    if failed {
         ctx.warn(&format!("{func}({url}): Failed to open stream: Connection reset by peer"));
-        return None;
+        return Ok(None);
     }
     let split = raw.windows(4).position(|w| w == b"\r\n\r\n").map_or(raw.len(), |i| i + 4);
     let head = String::from_utf8_lossy(&raw[..split.saturating_sub(4).min(raw.len())]).into_owned();
-    let mut body = raw[split.min(raw.len())..].to_vec();
+    // (In place: the body has the one buffer that was asked for.)
+    raw.drain(..split.min(raw.len()));
+    let mut body = raw;
     let lines: Vec<&str> = head.split("\r\n").collect();
     let status = lines.first().copied().unwrap_or("");
     let code: i64 = status.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
     if lines.iter().any(|l| l.to_ascii_lowercase().replace(' ', "") == "transfer-encoding:chunked") {
-        let mut out = Vec::new();
-        let mut rest = body.as_slice();
-        while let Some(eol) = rest.windows(2).position(|w| w == b"\r\n") {
-            let size = usize::from_str_radix(String::from_utf8_lossy(&rest[..eol]).split(';').next().unwrap_or("0").trim(), 16).unwrap_or(0);
-            if size == 0 || rest.len() < eol + 2 + size {
+        let (mut at, mut len) = (0, 0);
+        while let Some(eol) = body.get(at..).and_then(|rest| rest.windows(2).position(|w| w == b"\r\n")) {
+            let size = usize::from_str_radix(String::from_utf8_lossy(&body[at..at + eol]).split(';').next().unwrap_or("0").trim(), 16).unwrap_or(0);
+            let from = at + eol + 2;
+            if size == 0 || body.len() - from < size {
                 break;
             }
-            out.extend_from_slice(&rest[eol + 2..eol + 2 + size]);
-            rest = rest.get(eol + 2 + size + 2..).unwrap_or(&[]);
+            body.copy_within(from..from + size, len);
+            len += size;
+            at = from + size + 2;
         }
-        body = out;
+        body.truncate(len);
     }
     let header_lines: Vec<Value> = lines.iter().map(|l| Value::str(PhpStr::from(*l))).collect();
     ctx.set_local(b"http_response_header", Value::array(PhpArray::from_list(header_lines)));
     if code >= 400 {
         ctx.warn(&format!("{func}({url}): Failed to open stream: HTTP request failed! {status}\n"));
-        return None;
+        return Ok(None);
     }
-    Some(body)
+    Ok(Some(body))
 }

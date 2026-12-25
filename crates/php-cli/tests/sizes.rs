@@ -167,3 +167,42 @@ fn a_concatenation_past_the_limits_ends_the_script() {
     let grown = "(function () { $s = str_repeat('a', 3 << 20); for ($i = 0; $i < 100000; $i++) { $s .= 'xy'; } $t = $s . 'b' . 1 . 'c'; $u = \"$s-$t\"; $o = [$s]; $o[0] .= 'z'; return [strlen($s), strlen($t), strlen($u), md5($u . $o[0])]; })()";
     assert_eq!(text(&run("concat_grown", grown, "128M").stdout), "[3345728,3345731,6691460,\"6ca61327939a4706f0323995acc5bb00\"] [shutdown]");
 }
+
+/// A body another server sends, read by the http:// wrapper and by curl:
+/// one past the limits ends the script, others come out as they were sent.
+#[test]
+fn a_body_past_the_memory_limit_ends_the_script() {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("address").port();
+    std::thread::spawn(move || {
+        for sock in listener.incoming() {
+            let mut sock = sock.expect("a connection");
+            let mut lines = BufReader::new(sock.try_clone().expect("clone")).lines();
+            let first = lines.next().expect("a request").expect("its line");
+            while lines.next().is_some_and(|l| l.is_ok_and(|l| !l.is_empty())) {}
+            // (A client that has had enough hangs up: no error here.)
+            if first.contains("/chunks") {
+                let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n3\r\none\r\n8;x=y\r\n\r\ntwo\r\n!\r\n0\r\n\r\n");
+            } else {
+                let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+                let piece = vec![b'x'; 1 << 20];
+                for _ in 0..200 {
+                    if sock.write_all(&piece).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let curl = |path: &str| format!("(function () {{ $c = curl_init('http://127.0.0.1:{port}/{path}'); curl_setopt($c, CURLOPT_RETURNTRANSFER, true); return curl_exec($c); }})()");
+    let plain = |path: &str| format!("file_get_contents('http://127.0.0.1:{port}/{path}')");
+    for (name, code) in [("http", plain("big")), ("http_stream", format!("stream_get_contents(fopen('http://127.0.0.1:{port}/big', 'r'))")), ("curl", curl("big"))] {
+        let out = run(name, &code, "128M");
+        let got = text(&out.stdout);
+        assert!(got.starts_with(&format!("\nFatal error: {ALLOWED}")) && got.ends_with(" [shutdown]"), "{name}: {}{}", &got[..got.len().min(300)], text(&out.stderr));
+    }
+    for (name, code) in [("http_chunks", plain("chunks")), ("curl_chunks", curl("chunks"))] {
+        assert_eq!(text(&run(name, &code, "128M").stdout), "\"one\\r\\ntwo\\r\\n!\" [shutdown]", "{name}");
+    }
+}
