@@ -458,12 +458,12 @@ mod tests {
         let (r, ..) = run("strlen", vec![Value::array(PhpArray::default())]);
         assert_eq!(r, Err(("TypeError", "strlen(): Argument #1 ($string) must be of type string, array given".into())));
         let (r, args, _) = run("strlen", vec![Value::int(123)]);
-        assert_eq!((r, args[0].identical(&s("123"))), (Ok(()), true));
+        assert_eq!((r, args[0].identical_in_place(&s("123"))), (Ok(()), Some(true)));
         let (r, args, diags) = run("strlen", vec![Value::NULL]);
-        assert_eq!((r, args[0].identical(&s(""))), (Ok(()), true));
+        assert_eq!((r, args[0].identical_in_place(&s(""))), (Ok(()), Some(true)));
         assert_eq!(diags, ["strlen(): Passing null to parameter #1 ($string) of type string is deprecated"]);
         let (r, args, diags) = run("str_repeat", vec![s("a"), Value::float(2.5)]);
-        assert_eq!((r, args[1].identical(&Value::int(2))), (Ok(()), true));
+        assert_eq!((r, args[1].identical_in_place(&Value::int(2))), (Ok(()), Some(true)));
         assert_eq!(diags, ["Implicit conversion from float 2.5 to int loses precision"]);
         let (r, ..) = run("str_repeat", vec![s("a"), s("x")]);
         assert_eq!(r, Err(("TypeError", "str_repeat(): Argument #2 ($times) must be of type int, string given".into())));
