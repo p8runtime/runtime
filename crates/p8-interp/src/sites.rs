@@ -1161,7 +1161,8 @@ impl Context<'_> {
     /// hook's `parent::$p::get()` site: that one is `static_call_ops`'s
     /// every time.
     pub(crate) fn remember_static_user(&self, clo: &Closure, method: usize, target: &Rc<Class>, m: &crate::classes::MethodFrame) {
-        if m.trampoline.is_some() || m.closure.is_some() || clo.code.sites[method].display.as_bytes().first() == Some(&b'$') {
+        let of_trait = target.flags & p8_runtime::object::CLASS_TRAIT != 0;
+        if m.trampoline.is_some() || m.closure.is_some() || of_trait || clo.code.sites[method].display.as_bytes().first() == Some(&b'$') {
             return;
         }
         let (Some(declaring), crate::classes::Code::User(code)) = (&m.scope, &m.func) else { return };
@@ -1265,7 +1266,8 @@ impl Context<'_> {
     /// method for this target class and scope (not a __call/__callStatic
     /// trampoline).
     pub(crate) fn remember_static(&self, site: &RefCell<Option<MethodSite>>, target: &Rc<p8_runtime::object::Class>, m: &crate::classes::MethodFrame) {
-        if m.trampoline.is_some() || m.closure.is_some() {
+        // (A trait's own is reported on each call: trait_static_deprecated.)
+        if m.trampoline.is_some() || m.closure.is_some() || target.flags & p8_runtime::object::CLASS_TRAIT != 0 {
             return;
         }
         let Some(declaring) = &m.scope else { return };

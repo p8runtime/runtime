@@ -408,6 +408,9 @@ pub(crate) fn declare_spec(
             );
         }
     }
+    if class.methods.values().any(|m| m.deprecation.is_some()) {
+        class.flags |= p8_runtime::object::CLASS_DEPRECATED_METHODS;
+    }
 }
 
 /// What calling builtin method `class::method` raises if PHP declares it
