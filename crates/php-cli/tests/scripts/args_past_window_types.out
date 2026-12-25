@@ -1,0 +1,164 @@
+int(5)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(5)
+}
+c254(): Argument #255 ($last) must be of type (A&B)|C, string given
+float(5)
+int(5)
+string(1) "5"
+int(7)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(7)
+}
+c254(): Argument #255 ($last) must be of type (A&B)|C, int given
+float(7)
+int(7)
+string(1) "7"
+w254(): Argument #255 ($last) must be of type int, array given
+v254(): Argument #256 must be of type int, array given
+c254(): Argument #255 ($last) must be of type (A&B)|C, array given
+K254::m(): Argument #255 ($last) must be of type float, array given
+g254(): Argument #255 ($last) must be of type int, array given
+t254(): Argument #255 ($last) must be of type ?string, array given
+w254(): Argument #255 ($last) must be of type int, C given
+v254(): Argument #256 must be of type int, C given
+string(1) "C"
+K254::m(): Argument #255 ($last) must be of type float, C given
+g254(): Argument #255 ($last) must be of type int, C given
+t254(): Argument #255 ($last) must be of type ?string, C given
+w254(): Argument #255 ($last) must be of type int, D given
+v254(): Argument #256 must be of type int, D given
+c254(): Argument #255 ($last) must be of type (A&B)|C, D given
+K254::m(): Argument #255 ($last) must be of type float, D given
+g254(): Argument #255 ($last) must be of type int, D given
+t254(): Argument #255 ($last) must be of type ?string, D given
+int(4)
+int(5)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(5)
+}
+c255(): Argument #256 ($last) must be of type (A&B)|C, string given
+float(5)
+int(5)
+string(1) "5"
+int(7)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(7)
+}
+c255(): Argument #256 ($last) must be of type (A&B)|C, int given
+float(7)
+int(7)
+string(1) "7"
+w255(): Argument #256 ($last) must be of type int, array given
+v255(): Argument #257 must be of type int, array given
+c255(): Argument #256 ($last) must be of type (A&B)|C, array given
+K255::m(): Argument #256 ($last) must be of type float, array given
+g255(): Argument #256 ($last) must be of type int, array given
+t255(): Argument #256 ($last) must be of type ?string, array given
+w255(): Argument #256 ($last) must be of type int, C given
+v255(): Argument #257 must be of type int, C given
+string(1) "C"
+K255::m(): Argument #256 ($last) must be of type float, C given
+g255(): Argument #256 ($last) must be of type int, C given
+t255(): Argument #256 ($last) must be of type ?string, C given
+w255(): Argument #256 ($last) must be of type int, D given
+v255(): Argument #257 must be of type int, D given
+c255(): Argument #256 ($last) must be of type (A&B)|C, D given
+K255::m(): Argument #256 ($last) must be of type float, D given
+g255(): Argument #256 ($last) must be of type int, D given
+t255(): Argument #256 ($last) must be of type ?string, D given
+int(4)
+int(5)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(5)
+}
+c256(): Argument #257 ($last) must be of type (A&B)|C, string given
+float(5)
+int(5)
+string(1) "5"
+int(7)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(7)
+}
+c256(): Argument #257 ($last) must be of type (A&B)|C, int given
+float(7)
+int(7)
+string(1) "7"
+w256(): Argument #257 ($last) must be of type int, array given
+v256(): Argument #258 must be of type int, array given
+c256(): Argument #257 ($last) must be of type (A&B)|C, array given
+K256::m(): Argument #257 ($last) must be of type float, array given
+g256(): Argument #257 ($last) must be of type int, array given
+t256(): Argument #257 ($last) must be of type ?string, array given
+w256(): Argument #257 ($last) must be of type int, C given
+v256(): Argument #258 must be of type int, C given
+string(1) "C"
+K256::m(): Argument #257 ($last) must be of type float, C given
+g256(): Argument #257 ($last) must be of type int, C given
+t256(): Argument #257 ($last) must be of type ?string, C given
+w256(): Argument #257 ($last) must be of type int, D given
+v256(): Argument #258 must be of type int, D given
+c256(): Argument #257 ($last) must be of type (A&B)|C, D given
+K256::m(): Argument #257 ($last) must be of type float, D given
+g256(): Argument #257 ($last) must be of type int, D given
+t256(): Argument #257 ($last) must be of type ?string, D given
+int(4)
+int(5)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(5)
+}
+c300(): Argument #301 ($last) must be of type (A&B)|C, string given
+float(5)
+int(5)
+string(1) "5"
+int(7)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(7)
+}
+c300(): Argument #301 ($last) must be of type (A&B)|C, int given
+float(7)
+int(7)
+string(1) "7"
+w300(): Argument #301 ($last) must be of type int, array given
+v300(): Argument #302 must be of type int, array given
+c300(): Argument #301 ($last) must be of type (A&B)|C, array given
+K300::m(): Argument #301 ($last) must be of type float, array given
+g300(): Argument #301 ($last) must be of type int, array given
+t300(): Argument #301 ($last) must be of type ?string, array given
+w300(): Argument #301 ($last) must be of type int, C given
+v300(): Argument #302 must be of type int, C given
+string(1) "C"
+K300::m(): Argument #301 ($last) must be of type float, C given
+g300(): Argument #301 ($last) must be of type int, C given
+t300(): Argument #301 ($last) must be of type ?string, C given
+w300(): Argument #301 ($last) must be of type int, D given
+v300(): Argument #302 must be of type int, D given
+c300(): Argument #301 ($last) must be of type (A&B)|C, D given
+K300::m(): Argument #301 ($last) must be of type float, D given
+g300(): Argument #301 ($last) must be of type int, D given
+t300(): Argument #301 ($last) must be of type ?string, D given
+int(4)

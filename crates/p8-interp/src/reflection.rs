@@ -258,31 +258,31 @@ fn info_of(ctx: &mut dyn Ctx, o: &Object) -> Result<FnInfo, Throw> {
 // ---------------------------------------------------------------------------
 // Types
 
-/// The atoms of a type (class names, then builtin names in PHP's order),
-/// without null; and whether null is allowed.
-fn atoms(t: &TypeDecl) -> (Vec<String>, bool) {
+/// The builtin names of a type, in PHP's order, without null; and whether
+/// null is allowed.
+fn builtin_atoms(t: &TypeDecl) -> (Vec<&'static str>, bool) {
     use p8_runtime::types::*;
-    let mut out: Vec<String> = t.written.iter().map(|c| String::from_utf8_lossy(c.as_bytes()).into_owned()).collect();
+    let mut out = Vec::new();
     if t.mask & T_MIXED != 0 {
-        return (vec!["mixed".into()], true);
+        return (vec!["mixed"], true);
     }
     for (bit, name) in [(T_STATIC, "static"), (T_CALLABLE, "callable"), (T_OBJECT, "object"), (T_ARRAY, "array"), (T_STRING, "string"), (T_INT, "int"), (T_FLOAT, "float")] {
         if t.mask & bit != 0 {
-            out.push(name.into());
+            out.push(name);
         }
     }
     if t.mask & T_BOOL != 0 || t.mask & (T_TRUE | T_FALSE) == T_TRUE | T_FALSE {
-        out.push("bool".into());
+        out.push("bool");
     } else if t.mask & T_FALSE != 0 {
-        out.push("false".into());
+        out.push("false");
     } else if t.mask & T_TRUE != 0 {
-        out.push("true".into());
+        out.push("true");
     }
     if t.mask & T_VOID != 0 {
-        out.push("void".into());
+        out.push("void");
     }
     if t.mask & T_NEVER != 0 {
-        out.push("never".into());
+        out.push("never");
     }
     (out, t.mask & T_NULL != 0)
 }
@@ -302,26 +302,37 @@ fn is_builtin(name: &str) -> bool {
     )
 }
 
+/// The ReflectionIntersectionType of `classes`.
+fn intersection_type(ctx: &mut dyn Ctx, classes: &[String]) -> Value {
+    let o = make(ctx, b"ReflectionIntersectionType");
+    let types: Vec<Value> = classes.iter().map(|class| named_type(ctx, class, false, false)).collect();
+    set(&o, "\0types", list(types));
+    set(&o, "\0shown", s(classes.join("&").as_bytes()));
+    Value::object(o)
+}
+
 /// A ReflectionType for a declared type (None: untyped).
 fn type_value(ctx: &mut dyn Ctx, t: &Option<TypeDecl>) -> Value {
     let Some(t) = t else { return Value::NULL };
-    let (atoms, null) = atoms(t);
-    if t.intersection {
-        let o = make(ctx, b"ReflectionIntersectionType");
-        let types: Vec<Value> = atoms.iter().map(|a| named_type(ctx, a, false, false)).collect();
-        set(&o, "\0types", list(types));
-        set(&o, "\0shown", s(t.shown().as_bytes()));
-        return Value::object(o);
-    }
-    if atoms.len() == 1 {
-        let name = &atoms[0];
-        return named_type(ctx, name, null || name == "mixed", is_builtin(name));
-    }
-    if atoms.is_empty() {
-        return named_type(ctx, "null", true, true);
+    let (builtins, null) = builtin_atoms(t);
+    let names: Vec<String> = t.written.iter().map(|c| String::from_utf8_lossy(c.as_bytes()).into_owned()).collect();
+    let members: Vec<&[String]> = t.members(&names).collect();
+    match (members.as_slice(), builtins.as_slice()) {
+        ([classes], []) if classes.len() > 1 && !null => return intersection_type(ctx, classes),
+        ([[class]], []) => return named_type(ctx, class, null, false),
+        ([], [name]) => return named_type(ctx, name, null || *name == "mixed", is_builtin(name)),
+        ([], []) => return named_type(ctx, "null", true, true),
+        _ => {}
     }
     let o = make(ctx, b"ReflectionUnionType");
-    let mut types: Vec<Value> = atoms.iter().map(|a| named_type(ctx, a, false, is_builtin(a))).collect();
+    let mut types = Vec::new();
+    for member in members {
+        types.push(match member {
+            [class] => named_type(ctx, class, false, false),
+            classes => intersection_type(ctx, classes),
+        });
+    }
+    types.extend(builtins.iter().map(|name| named_type(ctx, name, false, is_builtin(name))));
     if null {
         types.push(named_type(ctx, "null", true, true));
     }

@@ -45,7 +45,8 @@ pub struct Closure {
     /// type's `plain_tags` and an undefined value (an argument not
     /// passed, its default's to fill), every tag when it has no type.
     /// Empty when no parameter has a type; None when a variadic one has
-    /// (each of its list's elements is checked).
+    /// (each of its list's elements is checked) or when there are more
+    /// parameters than the window holds.
     pub(crate) arg_tags: Option<Box<[u16]>>,
     /// The tags (`Value::tag_bit`) of the values the return type takes as
     /// they are (its `plain_tags`): the loop's VerifyReturn arm passes
@@ -238,7 +239,7 @@ impl Closure {
         } else {
             Box::default()
         };
-        let arg_tags = if code.params.iter().any(|p| p.variadic && p.ty.is_some()) {
+        let arg_tags = if code.params.len() > crate::fast::WINDOW || code.params.iter().any(|p| p.variadic && p.ty.is_some()) {
             None
         } else if code.params.iter().any(|p| p.ty.is_some()) {
             Some(code.params.iter().map(|p| p.ty.as_ref().map_or(u16::MAX, |t| t.plain_tags() | Value::tags_of(Kind::Undef))).collect())

@@ -22,8 +22,10 @@ pub struct TypeDecl {
     pub lower: Vec<Text>,
     /// The class names as written (`self` stays `self`), for messages.
     pub written: Vec<Text>,
-    /// `A&B`: the classes all apply (else any one does).
-    pub intersection: bool,
+    /// How many of `classes`, in order, each member of the type names, when
+    /// one is an intersection: `C|(A&B)` is [1, 2]. The classes past them
+    /// (all of them, when there is none) are members alone.
+    pub groups: Vec<u16>,
 }
 
 /// What a check found.
@@ -36,9 +38,35 @@ pub enum Verdict {
 }
 
 impl TypeDecl {
-    pub fn new(mask: u32, classes: Vec<Text>, written: Vec<Text>, intersection: bool) -> TypeDecl {
+    pub fn new(mask: u32, classes: Vec<Text>, written: Vec<Text>, groups: Vec<u16>) -> TypeDecl {
         let lower = classes.iter().map(|c| Text::from(c.as_bytes().to_ascii_lowercase().as_slice())).collect();
-        TypeDecl { mask, classes, lower, written, intersection }
+        TypeDecl { mask, classes, lower, written, groups }
+    }
+
+    /// The type's members that name classes, each the part of `names` (one
+    /// per class, in order) that is its own: one class, or an
+    /// intersection's.
+    pub fn members<'a, T>(&'a self, names: &'a [T]) -> impl Iterator<Item = &'a [T]> {
+        let (mut rest, mut sizes) = (names, self.groups.iter());
+        std::iter::from_fn(move || {
+            let n = sizes.next().map_or(1, |&n| usize::from(n)).min(rest.len());
+            let (member, after) = rest.split_at(n);
+            rest = after;
+            (n > 0).then_some(member)
+        })
+    }
+
+    /// Whether the type is one intersection and nothing else (`A&B`).
+    pub fn is_intersection(&self) -> bool {
+        self.mask == 0 && self.groups.first().is_some_and(|&n| usize::from(n) == self.classes.len())
+    }
+
+    /// Whether an object is of a class this type names, `is_a` telling for
+    /// one (lowercased) name: any member, all the classes of an
+    /// intersection.
+    #[inline]
+    fn names_class_of(&self, is_a: impl Fn(&Text) -> bool) -> bool {
+        if self.groups.is_empty() { self.lower.iter().any(is_a) } else { self.members(&self.lower).any(|all| all.iter().all(&is_a)) }
     }
 
     /// As PHP prints it for a property (`self` as written).
@@ -53,11 +81,15 @@ impl TypeDecl {
 
     fn render(&self, classes: &[Text]) -> String {
         let names: Vec<String> = classes.iter().map(|c| String::from_utf8_lossy(c.as_bytes()).into_owned()).collect();
-        if self.intersection {
-            let joined = names.join("&");
-            return p8_stubs::type_to_string(self.mask, &[joined.as_str()]);
-        }
-        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        self.render_names(&names)
+    }
+
+    /// The type with `names` (one per class, in order) as its classes'
+    /// names: an intersection beside other members in parentheses.
+    pub fn render_names(&self, names: &[String]) -> String {
+        let alone = self.is_intersection();
+        let members: Vec<String> = self.members(names).map(|all| if all.len() > 1 && !alone { format!("({})", all.join("&")) } else { all.join("&") }).collect();
+        let refs: Vec<&str> = members.iter().map(String::as_str).collect();
         p8_stubs::type_to_string(self.mask, &refs)
     }
 
@@ -111,11 +143,7 @@ impl TypeDecl {
     pub fn quick_object(&self, o: &Object) -> bool {
         self.takes_whole(Kind::Object)
             || (self.mask & T_CALLABLE != 0 && o.class.lower.as_slice() == b"closure")
-            || if self.intersection {
-                !self.lower.is_empty() && self.lower.iter().all(|c| o.class.is_a(c.as_bytes()))
-            } else {
-                self.lower.iter().any(|c| o.class.is_a(c.as_bytes()))
-            }
+            || self.names_class_of(|c| o.class.is_a(c.as_bytes()))
     }
 
     /// What a property of this type holds once its compound assignment's
@@ -169,10 +197,7 @@ impl TypeDecl {
                 let o = v.as_object().expect("an object");
                 self.mask & T_OBJECT != 0
                     || self.mask & T_STATIC != 0 && static_ok(o)
-                    || !self.classes.is_empty() && {
-                        let hit = |c: &Text| is_a(o, c.as_bytes());
-                        if self.intersection { self.lower.iter().all(hit) } else { self.lower.iter().any(hit) }
-                    }
+                    || self.names_class_of(|c| is_a(o, c.as_bytes()))
             }
             Kind::Ref => false,
         };
