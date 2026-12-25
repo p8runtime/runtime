@@ -61,5 +61,29 @@ is a pull request with that change, tagged `results-<commit>` once merged.
 - `php-test` spawns the engine once per test, as php-src's runner does, so
   one test can't crash or stall the others. Each test has a timeout and caps
   on memory and processes (`-j` at most half the cores).
+- As in `run-tests.php`, scripts run in the root of the php-src checkout, not
+  in the test's folder, and `--SKIPIF--` and `--CLEAN--` do not get the
+  test's `--INI--` and `--ARGS--`.
 - Tests write into the php-src checkout, so `--suite` resets it
   (`git checkout -- . && git clean -fd`) before and after a run.
+
+## What counts as a pass
+
+The output has to be what the test expects, compared as bytes the way
+`run-tests.php` compares them. The exit status is not looked at: a PHP fatal
+error is judged by what it printed. The run also has to be whole:
+
+- A run that a signal ends (or that exits with 129 to 159, a shell's way to
+  say so) gets `Termsig=N` added to its output, as in `run-tests.php`, and
+  passes only when the expectation names `Termsig=`. `run-tests.php` also lets
+  one pass when the expectation ends in `%A`; `php-test` allows that only for
+  the kill PHP 8.6 announces itself ("Hard memory limit of N bytes exhausted").
+- A run that panics (exit status 101), times out, goes over a cap or prints
+  more than 16 MB fails, whatever it printed.
+- A `--SKIPIF--` that prints anything but an answer (`skip`, `xfail`, `info`,
+  `warn`, `xleak`, `flaky`, `nocache`), or does not finish, makes the test an
+  error; so does a `--CLEAN--` that prints something. `run-tests.php` reports
+  these as BORK.
+
+`run-tests.php` runs a failed test again when it looks flaky (it uses
+`sleep()`, `microtime()`, and so on). `php-test` never does.
