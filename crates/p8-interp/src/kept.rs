@@ -9,7 +9,7 @@
 //!
 //! It is all let go, never a part (a method's index is its place in the
 //! table), and only between requests: when a file was compiled again
-//! (`Isolate::forget_classes`), and past the limits below. The next
+//! (`Isolate::forget_code`), and past the limits below. The next
 //! request then links what it needs, as every request does without this.
 
 use std::collections::hash_map::Entry;

@@ -305,11 +305,12 @@ impl Isolate {
         self.kept.keep = true;
     }
 
-    /// Let go of the classes kept: code they were linked from is no longer
-    /// what its file has. (One linked from a changed file is never found
-    /// again; this is for the memory.)
-    pub fn forget_classes(&mut self) {
+    /// Let go of what was made of the code run so far (the classes kept,
+    /// the literals): some of it is no longer what its file has. (Nothing
+    /// of a changed file is ever found again; this is for the memory.)
+    pub fn forget_code(&mut self) {
         self.kept.clear();
+        self.thawed.borrow_mut().clear();
     }
 
     /// The class of `on_demand` named `key`, made the first time any

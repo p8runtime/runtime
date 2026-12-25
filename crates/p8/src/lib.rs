@@ -681,7 +681,7 @@ pub enum ErrorKind {
 pub struct Isolate {
     inner: p8_interp::Isolate,
     compiler: Arc<Compiler>,
-    /// `Compiler::let_go` when it last let go of its classes.
+    /// `Compiler::let_go` when it last did too.
     let_go: usize,
 }
 
@@ -714,7 +714,7 @@ impl Isolate {
         let let_go = self.compiler.let_go.load(Ordering::Relaxed);
         if self.let_go != let_go {
             self.let_go = let_go;
-            self.inner.forget_classes();
+            self.inner.forget_code();
         }
         let mut inner = self.inner.new_context(host);
         inner.set_loader(Rc::new(Load(Arc::clone(&self.compiler))));
