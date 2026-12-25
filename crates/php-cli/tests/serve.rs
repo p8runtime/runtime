@@ -130,6 +130,24 @@ impl Serve {
         }
     }
 
+    /// Ask the server to stop, as a service manager does.
+    fn terminate(&self) {
+        let killed = Command::new("kill").args(["-TERM", &self.child.id().to_string()]).status().expect("kill");
+        assert!(killed.success());
+    }
+
+    /// The exit status of a server that is stopping (within 20 s).
+    fn exit_code(&mut self) -> Option<i32> {
+        let started = Instant::now();
+        loop {
+            if let Some(status) = self.child.try_wait().expect("wait") {
+                return status.code();
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "the server did not stop: {:?}", self.log());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// The lines that are not the date-stamped server log (what p8 says
     /// about the package).
     fn notes(&self) -> Vec<String> {
@@ -352,19 +370,10 @@ fn sigterm_lets_requests_in_progress_finish() {
     let slow = std::thread::spawn(move || fetch(port, "/slow.php"));
     serve.wait_for("Accepted", 1);
     std::thread::sleep(Duration::from_millis(300));
-    let killed = Command::new("kill").args(["-TERM", &serve.child.id().to_string()]).status().expect("kill");
-    assert!(killed.success());
+    serve.terminate();
     let (head, body, _) = slow.join().expect("the slow request");
     assert!(head.starts_with("HTTP/1.1 200 OK\r\n") && body == "slow", "{head}{body}");
-    let started = Instant::now();
-    let status = loop {
-        if let Some(status) = serve.child.try_wait().expect("wait") {
-            break status;
-        }
-        assert!(started.elapsed() < Duration::from_secs(20), "the server did not stop: {:?}", serve.log());
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    assert_eq!(status.code(), Some(0), "{:?}", serve.log());
+    assert_eq!(serve.exit_code(), Some(0), "{:?}", serve.log());
     serve.wait_for("p8 stopped", 1);
     assert!(TcpStream::connect(("127.0.0.1", port)).is_err(), "nothing listens after it stopped");
 }
@@ -914,6 +923,178 @@ $_SERVER['handed'] = $o; $_GET['all'] = ['in' => [$o]]; $other = new Node; $othe
     let serve = Serve::spawn(command);
     for _ in 0..3 {
         assert_eq!(fetch(serve.port, "/page.php").1, "from the router same y same");
+    }
+}
+
+/// A native executable's workers free the objects each request leaves too.
+#[test]
+fn a_native_worker_frees_the_objects_each_request_leaves() {
+    let page = "<?php class N { public $me; public $pad; public $cb; }
+function cycle($i) { $o = new N; $o->me = $o; $o->pad = [$i]; $o->cb = function () use ($o) { return $this ?? $o; }; return $i; }
+function leave($n) { $s = 0; for ($i = 0; $i < $n; $i++) { $s = $s + cycle($i); } return $s; }
+echo leave(6000);";
+    let dir = site("native_leaves", &[("index.php", page)]);
+    let exe = dir.with_file_name("native-leaves-app");
+    native_executable(&dir, &exe);
+    let mut native = serve_native(&exe, &dir, &["--workers", "1"]);
+    let port = native.port;
+    let request = |n: usize| (0..n).for_each(|_| assert_eq!(fetch(port, "/").1, "17997000"));
+    request(5);
+    let warm = resident_kib(native.child.id());
+    request(30);
+    let after = resident_kib(native.child.id());
+    assert!(after <= warm + 8192, "resident memory grew from {warm} KiB to {after} KiB over 30 requests");
+    assert!(native_entries(&mut native) >= 35, "{:?}", native.log());
+}
+
+/// `p8 compile <dir> --native <exe> --serve`, with the runtime library the
+/// gates build beside p8.
+fn native_executable(dir: &Path, exe: &Path) {
+    let host = Path::new(env!("CARGO_BIN_EXE_p8")).with_file_name("libp8_native.a");
+    assert!(host.is_file(), "{} is missing: build it with `cargo build --release --locked -p p8-native`", host.display());
+    let path = |p: &Path| p.to_str().expect("utf-8").to_string();
+    let out = run(env!("CARGO_BIN_EXE_p8"), &["compile", &path(dir), "--native", &path(exe), "--serve", "--native-host", &path(&host)]);
+    assert!(out.status.success() && exe.is_file(), "{}{}", text(&out.stdout), text(&out.stderr));
+}
+
+/// `<exe> serve <dir>` of a native executable, on a free port, which says
+/// when it stops how much machine code ran.
+fn serve_native(exe: &Path, dir: &Path, extra: &[&str]) -> Serve {
+    let mut command = Command::new(exe);
+    command.args(["--native-counts", "serve", dir.to_str().expect("utf-8"), "--listen", "127.0.0.1:0"]).args(extra);
+    Serve::spawn(command)
+}
+
+/// Stop a native server: how many times its machine code was entered.
+fn native_entries(serve: &mut Serve) -> u64 {
+    serve.terminate();
+    assert_eq!(serve.exit_code(), Some(0), "{:?}", serve.log());
+    let line = &serve.wait_for("p8 native: ", 1)[0];
+    line.split(", ").find_map(|part| part.strip_suffix(" entries")).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("no count in {line:?}"))
+}
+
+/// A native executable's `serve` is `p8 serve`: every byte of its answers
+/// but the date is the same (pages, a posted form's page, errors, a
+/// redirect, files, hidden files, nothing there), request after request,
+/// compiling nothing, with the pages' functions run as machine code. What
+/// one request leaves (statics, globals, classes) no other sees.
+#[test]
+fn a_native_executable_serves_what_p8_serve_does() {
+    let lib = "<?php
+class Counter { public static $n = 0; static function up() { return ++self::$n; } }
+function seen() { static $calls = 0; return ++$calls; }
+function total($n) { $s = 0; for ($i = 0; $i < $n; $i++) { $s = $s + $i; } return $s; }
+function page($title) { return \"<h1>\" . htmlspecialchars($title) . '</h1>' . total(1000) . ' ' . Counter::up() . ' ' . seen() . ' ' . (isset($GLOBALS['left']) ? 'left' : 'clean'); }
+function fails($x) { if ($x) { throw new RuntimeException('no ' . $x); } return $x; }
+function away() { header('Location: /elsewhere', true, 303); exit; }
+";
+    let files = [
+        ("lib.php", lib),
+        ("index.php", "<?php require __DIR__ . '/lib.php'; echo page($_GET['t'] ?? '<home>'), $_SERVER['PATH_INFO'] ?? ''; $left = 1;"),
+        ("fails.php", "<?php require __DIR__ . '/lib.php'; try { fails('a'); } catch (RuntimeException $e) { echo $e->getMessage(); } fails('b');"),
+        ("away.php", "<?php require __DIR__ . '/lib.php'; away();"),
+        ("style.css", "body { color: red }"),
+        (".env", "secret"),
+    ];
+    let dir = site("native", &files);
+    let exe = dir.with_file_name("native-app");
+    native_executable(&dir, &exe);
+    let plain = Serve::start(&dir);
+    let mut native = serve_native(&exe, &dir, &[]);
+    let answer = |port: u16, path: &str| {
+        let response = text(&raw(port, path));
+        response.lines().filter(|l| !l.starts_with("Date: ")).collect::<Vec<_>>().join("\n")
+    };
+    let paths = ["/", "/?t=a%26b", "/deep/path", "/fails.php", "/away.php", "/style.css", "/.env", "/.p8/package", "/lib.php", "/none.txt"];
+    for path in paths.iter().chain(&paths) {
+        assert_eq!(answer(native.port, path), answer(plain.port, path), "{path}");
+    }
+    assert!(answer(native.port, "/").ends_with("<h1>&lt;home&gt;</h1>499500 1 1 clean"), "{}", answer(native.port, "/"));
+    assert!(answer(native.port, "/fails.php").contains("Uncaught RuntimeException: no b"));
+    assert_eq!(status(native.port, "/.env").0, 404);
+    let ran = native.wait_for(" files compiled from source", 1);
+    assert!(ran.iter().all(|line| line.contains(" - 0 files compiled from source")), "{ran:?}");
+    assert!(native_entries(&mut native) >= 20, "{:?}", native.log());
+}
+
+/// Many requests at once on a native executable's workers, which share its
+/// machine code: each gets its own answer.
+#[test]
+fn a_native_executables_workers_share_its_code() {
+    let page = "<?php function work($n) { $s = 0; for ($i = 0; $i < 20000; $i++) { $s = ($s * 31 + $i + $n) % 1000003; } return $s; }
+function text($n) { $t = ''; for ($i = 0; $i < 200; $i++) { $t .= $n . ','; } return md5($t); }
+echo work((int) $_GET['n']), ' ', text($_GET['n']);";
+    let dir = site("native_workers", &[("index.php", page)]);
+    let exe = dir.with_file_name("native-workers-app");
+    native_executable(&dir, &exe);
+    let plain = Serve::start(&dir);
+    let mut native = serve_native(&exe, &dir, &["--workers", "4"]);
+    let want: Vec<String> = (0..8).map(|n| fetch(plain.port, &format!("/?n={n}")).1).collect();
+    let port = native.port;
+    let threads: Vec<_> = (0..8).map(|n| std::thread::spawn(move || (0..10).map(|_| fetch(port, &format!("/?n={n}")).1).collect::<Vec<_>>())).collect();
+    for (thread, want) in threads.into_iter().zip(&want) {
+        assert!(thread.join().expect("a client").iter().all(|got| got == want));
+    }
+    assert!(native_entries(&mut native) >= 160, "{:?}", native.log());
+}
+
+/// What ends a request inside machine code ends that request only, on a
+/// native executable's one worker: past max_execution_time, past the hard
+/// limit in a runaway recursion (under the default limit and a small one:
+/// nothing is sent, the worker is replaced), an exit().
+#[test]
+fn a_request_that_dies_in_machine_code_leaves_its_worker_serving() {
+    let files = [
+        ("loop.php", "<?php function spin() { $i = 0; while (true) { $i = $i + 1; } } echo 'looping '; spin();"),
+        ("forever.php", "<?php function forever($n) { return forever($n + 1) + 1; } echo forever(0);"),
+        ("hard.php", PAST_HARD),
+        ("small.php", SMALL),
+        ("exit.php", "<?php function leave($n) { if ($n) { return leave($n - 1); } echo 'bye'; exit(3); } leave(5);"),
+    ];
+    let dir = site("native_dies", &files);
+    let exe = dir.with_file_name("native-dies-app");
+    native_executable(&dir, &exe);
+    let mut native = serve_native(&exe, &dir, &["--workers", "1", "-d", "max_execution_time=2"]);
+    let port = native.port;
+    let small = || assert_eq!(fetch(port, "/small.php").1, "small 100");
+    let started = Instant::now();
+    assert!(fetch(port, "/loop.php").1.contains("Maximum execution time of 2 seconds exceeded"));
+    assert!(started.elapsed() < Duration::from_secs(10));
+    small();
+    for dies in ["/forever.php", "/hard.php"] {
+        assert!(raw(port, dies).is_empty(), "{dies}");
+        native.wait_for(&format!("GET {dies} - past the hard memory limit"), 1);
+        small();
+    }
+    assert_eq!(fetch(port, "/exit.php").1, "bye");
+    small();
+    assert!(native_entries(&mut native) >= 400, "{:?}", native.log());
+}
+
+/// A file edited after `p8 compile` is served with its new code (never
+/// machine code); the executable itself, inside the served folder, is not
+/// served, nor is a link to it; and without `serve` it says how it is run.
+#[test]
+fn a_native_server_runs_edited_files_and_does_not_serve_itself() {
+    let dir = site("native_edited", &[("index.php", "<?php function f() { return 'old'; } echo f();"), ("notes.txt", "notes")]);
+    let exe = dir.join("app");
+    native_executable(&dir, &exe);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("app", dir.join("link")).expect("link");
+    let mut native = serve_native(&exe, &dir, &[]);
+    assert_eq!(native.get("/index.php").0, "old");
+    for path in ["/app", "/link", "/./app"] {
+        assert_eq!(status(native.port, path).0, 404, "{path}");
+    }
+    assert_eq!(status(native.port, "/notes.txt"), (200, "notes".to_string()));
+    std::fs::write(dir.join("index.php"), "<?php function f() { return 'new'; } echo f();").expect("edit");
+    let (body, line) = native.get("/index.php");
+    assert_eq!((body.as_str(), compiled(&line)), ("new", 1));
+    assert_eq!(native_entries(&mut native), 1);
+    for wrong in [&["index.php"][..], &["serve", "--workers", "0"], &[]] {
+        let out = run(exe.to_str().expect("utf-8"), wrong);
+        assert_eq!(out.status.code(), Some(64), "{wrong:?}");
+        assert!(text(&out.stderr).starts_with("usage: <this executable> serve [dir]"), "{}", text(&out.stderr));
     }
 }
 
