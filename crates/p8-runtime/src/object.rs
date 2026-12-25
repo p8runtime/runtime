@@ -292,6 +292,34 @@ pub enum Native {
     Static(NativeStatic),
 }
 
+/// The class of what unserialize() reads of a class that isn't there
+/// (ext/standard/incomplete_class.c): what it holds is kept, not used.
+pub const INCOMPLETE_CLASS: &[u8] = b"__php_incomplete_class";
+
+/// The property that has the name of the class an object of
+/// [`INCOMPLETE_CLASS`] was serialized as (MAGIC_MEMBER).
+pub const INCOMPLETE_NAME: &str = "__PHP_Incomplete_Class_Name";
+
+/// That name, of an object of [`INCOMPLETE_CLASS`].
+pub fn incomplete_name(o: &Object) -> Option<PhpStr> {
+    o.dynamic().get(&crate::array::Key::from_string(PhpStr::from(INCOMPLETE_NAME))).map(Value::deref).filter(Value::is_str).and_then(|v| v.to_php_string())
+}
+
+/// What PHP says of `tried` ("access a property", "modify a property",
+/// "call a method") on an object of [`INCOMPLETE_CLASS`]. None: `o` is
+/// not one.
+pub fn incomplete(o: &Object, tried: &str) -> Option<String> {
+    if o.class.lower != INCOMPLETE_CLASS {
+        return None;
+    }
+    let name = incomplete_name(o);
+    let name = name.as_ref().map(|n| String::from_utf8_lossy(n.as_bytes()));
+    Some(format!(
+        "The script tried to {tried} on an incomplete object. Please ensure that the class definition \"{}\" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition",
+        name.as_deref().unwrap_or("unknown")
+    ))
+}
+
 /// A class's methods by lowercase name, in declaration order (inherited
 /// ones first): PHP reports and lists them in that order. A subclass's
 /// table shares its parent's entries (zend_duplicate_function: the same

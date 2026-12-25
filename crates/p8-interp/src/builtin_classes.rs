@@ -198,7 +198,8 @@ pub(crate) fn build(names: &Rc<SymbolCache>) -> Table {
     let mut c = Classes { table: &mut table, symbols: names };
     // #[AllowDynamicProperties], which its subclasses inherit.
     declare(&mut c, "stdClass", p8_runtime::object::CLASS_ALLOW_DYNAMIC, None, &[], Vec::new(), &[]);
-    declare(&mut c, "__PHP_Incomplete_Class", p8_runtime::object::CLASS_FINAL, None, &[], Vec::new(), &[]);
+    // (No property access of it is answered from a cache.)
+    declare(&mut c, "__PHP_Incomplete_Class", p8_runtime::object::CLASS_FINAL | p8_runtime::object::CLASS_MAGIC_PROPS, None, &[], Vec::new(), &[]);
     // The builtin attribute classes without state (Attribute and Deprecated: reflection.rs).
     for name in ["ReturnTypeWillChange", "AllowDynamicProperties", "SensitiveParameter", "Override"] {
         declare(&mut c, name, p8_runtime::object::CLASS_FINAL, None, &[], Vec::new(), &[]);

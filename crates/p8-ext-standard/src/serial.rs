@@ -218,7 +218,10 @@ impl<'c> Writer<'c> {
             return Ok(());
         }
         self.objects.push((ptr, self.count));
-        let name = o.class.name.as_bytes().to_vec();
+        // An incomplete object: under the name it came with, which is no
+        // property of it then (PHP_SET_CLASS_ATTRIBUTES).
+        let came_as = if o.class.lower == p8_runtime::object::INCOMPLETE_CLASS { p8_runtime::object::incomplete_name(o) } else { None };
+        let name = came_as.as_ref().unwrap_or(&o.class.name).as_bytes().to_vec();
         if o.class.flags & CLASS_ENUM != 0 {
             let case = o.class.read(o, b"name", &o.class.lower).to_php_string().unwrap_or_else(PhpStr::empty);
             let body = [name.as_slice(), b":", case.as_bytes()].concat();
@@ -277,6 +280,9 @@ impl<'c> Writer<'c> {
                 Key::Int(i) => i.to_string().into_bytes(),
                 Key::Str(s) => s.as_bytes().to_vec(),
             };
+            if came_as.is_some() && k == p8_runtime::object::INCOMPLETE_NAME.as_bytes() {
+                continue;
+            }
             all.push((k, v.clone()));
         }
         let props: Vec<(Vec<u8>, Value)> = match only {

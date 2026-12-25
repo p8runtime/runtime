@@ -1019,10 +1019,9 @@ impl Context<'_> {
             {
                 return self.method_lookup(&Value::object(inner), key, display, call);
             }
-            return Err(self.throw(
-                "Error",
-                format!("Call to undefined method {}::{}()", text(&class.name), String::from_utf8_lossy(display)),
-            ));
+            let message = p8_runtime::object::incomplete(&object, "call a method")
+                .unwrap_or_else(|| format!("Call to undefined method {}::{}()", text(&class.name), String::from_utf8_lossy(display)));
+            return Err(self.throw("Error", message));
         };
         let declaring = declaring.unwrap_or_else(|| self.declaring(&class, &method.declaring));
         if !visible {
@@ -1221,6 +1220,7 @@ impl Context<'_> {
                     }
                 }
             }
+            None if self.incomplete_read(&object) => Ok(Value::NULL),
             None => {
                 let key = Key::from_string(name.clone());
                 let found = object.dynamic().get(&key).map(Value::deref);
@@ -1294,6 +1294,7 @@ impl Context<'_> {
             }
             None if name.as_bytes().first() == Some(&0) => Err(self.throw("Error", "Cannot access property starting with \"\\0\"")),
             None => {
+                self.incomplete_write(&object)?;
                 let key = Key::from_string(name.clone());
                 if !object.dynamic().contains_key(&key) {
                     if object.class.lower != b"stdclass" && object.class.flags & p8_runtime::object::CLASS_ALLOW_DYNAMIC == 0 {
@@ -1329,6 +1330,7 @@ impl Context<'_> {
             }
             Some((slot, _)) => object.slots()[slot].set(Value::reference(cell)),
             None => {
+                self.incomplete_write(&object)?;
                 // Made as a write makes it (its deprecation, a mangled
                 // name's error) when it is not there; one that is keeps its
                 // place, and a reference it holds is let go, not written
@@ -1350,6 +1352,7 @@ impl Context<'_> {
             // A mangled name ("\0A\0p") is no property's (zend_bad_property_name).
             None if name.as_bytes().first() == Some(&0) => return Err(self.throw("Error", "Cannot access property starting with \"\\0\"")),
             None => {
+                self.incomplete_write(&object)?;
                 let key = Key::from_string(name.clone());
                 // One that holds a reference (`$o->b = &$o->a`, unserialize's
                 // `R:`) is written through it, as a declared slot's
@@ -1466,7 +1469,36 @@ impl Context<'_> {
     /// (`$o->p += 1`): what fetch_prop gives, without its warnings for a
     /// missing property becoming errors.
     pub(crate) fn read_for_update(&mut self, target: &Value, name: &Value) -> Result<Value, Throw> {
+        if let Some(o) = target.as_object() {
+            self.incomplete_write(o)?;
+        }
         self.fetch_prop(target, name, false)
+    }
+
+    /// Whether `o` is an incomplete object, whose properties are not read:
+    /// PHP's warning, in the name of the running function.
+    fn incomplete_read(&mut self, o: &Object) -> bool {
+        let Some(message) = p8_runtime::object::incomplete(o, "access a property") else { return false };
+        let running = match self.frames.last() {
+            Some(f) if f.func.code.name.as_bytes() != b"{main}" => {
+                let name = text_of(&f.func.code.name);
+                match f.scope.as_ref().filter(|_| f.func.code.class.is_some() || name.starts_with("{closure")) {
+                    Some(class) => format!("{}::{name}", text(&class.name)),
+                    None => name,
+                }
+            }
+            _ => "main".into(),
+        };
+        self.warn(format!("{running}(): {message}"));
+        true
+    }
+
+    /// The error for a write to an incomplete object's property.
+    fn incomplete_write(&self, o: &Object) -> Result<(), Throw> {
+        match p8_runtime::object::incomplete(o, "modify a property") {
+            Some(message) => Err(self.throw("Error", message)),
+            None => Ok(()),
+        }
     }
 
     /// `$obj->name[k1]..[kn] (op)= val`: the property's value is taken
@@ -1497,6 +1529,9 @@ impl Context<'_> {
             return Err(self.set_visibility_error(prop, "indirectly modify"));
         }
         let slot = slot.map(|(i, _)| i);
+        if slot.is_none() {
+            self.incomplete_write(&object)?;
+        }
         self.update_slot_dim(&object, slot, &pname, keys, append, val, op)
     }
 
@@ -1561,6 +1596,7 @@ impl Context<'_> {
         };
         Ok(match slot {
             Some((i, _)) => !object.slots()[i].peek(|v| v.deref().is_null_or_undef()),
+            None if self.incomplete_read(&object) => false,
             None => object.dynamic().get(&Key::from_string(name)).is_some_and(|v| !v.deref().is_null()),
         })
     }
@@ -1586,6 +1622,7 @@ impl Context<'_> {
                 object.slots()[i].set(Value::UNDEF);
             }
             None => {
+                self.incomplete_write(&object)?;
                 object.dynamic_mut().remove(&Key::from_string(name));
             }
         }

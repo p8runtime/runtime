@@ -1,0 +1,135 @@
+-- get
+
+Warning: {closure:Standard input code:4}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in Standard input code on line 4
+NULL
+-- get missing
+
+Warning: {closure:Standard input code:5}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in Standard input code on line 5
+NULL
+-- isset
+
+Warning: {closure:Standard input code:6}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in Standard input code on line 6
+bool(false)
+-- empty
+
+Warning: {closure:Standard input code:7}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in Standard input code on line 7
+bool(true)
+-- ??
+
+Warning: {closure:Standard input code:8}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in Standard input code on line 8
+string(7) "default"
+-- ?->
+
+Warning: {closure:Standard input code:9}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in Standard input code on line 9
+NULL
+-- set
+Error: The script tried to modify a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- unset
+Error: The script tried to modify a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- op
+Error: The script tried to modify a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- ++
+Error: The script tried to modify a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- ref
+Error: The script tried to modify a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- dim get
+
+Warning: {closure:Standard input code:15}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in Standard input code on line 15
+
+Warning: Trying to access array offset on null in Standard input code on line 15
+NULL
+-- dim set
+Error: The script tried to modify a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- call
+Error: The script tried to call a method on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- static
+Error: Undefined constant __PHP_Incomplete_Class::X
+-- closure
+Error: Object of type __PHP_Incomplete_Class is not callable
+-- dynamic
+
+Warning: {closure:Standard input code:20}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in Standard input code on line 20
+NULL
+-- property_exists
+
+Warning: property_exists(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in Standard input code on line 21
+bool(false)
+-- is_object
+bool(true)
+-- get_class
+string(22) "__PHP_Incomplete_Class"
+-- cast
+array(3) {
+  ["__PHP_Incomplete_Class_Name"]=>
+  string(3) "Abc"
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  array(1) {
+    [0]=>
+    int(5)
+  }
+}
+-- get_object_vars
+array(3) {
+  ["__PHP_Incomplete_Class_Name"]=>
+  string(3) "Abc"
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  array(1) {
+    [0]=>
+    int(5)
+  }
+}
+-- foreach
+__PHP_Incomplete_Class_Name
+a
+b
+NULL
+-- var_dump
+object(__PHP_Incomplete_Class)#1 (3) {
+  ["__PHP_Incomplete_Class_Name"]=>
+  string(3) "Abc"
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  array(1) {
+    [0]=>
+    int(5)
+  }
+}
+-- serialize
+string(48) "O:3:"Abc":2:{s:1:"a";i:1;s:1:"b";a:1:{i:0;i:5;}}"
+-- clone
+string(48) "O:3:"Abc":2:{s:1:"a";i:1;s:1:"b";a:1:{i:0;i:5;}}"
+-- json
+string(51) "{"__PHP_Incomplete_Class_Name":"Abc","a":1,"b":[5]}"
+-- compare
+bool(true)
+-- new get
+
+Warning: {closure:Standard input code:33}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "unknown" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in Standard input code on line 33
+NULL
+-- new set
+Error: The script tried to modify a property on an incomplete object. Please ensure that the class definition "unknown" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- new
+string(34) "O:22:"__PHP_Incomplete_Class":0:{}"
+-- new call
+Error: The script tried to call a method on an incomplete object. Please ensure that the class definition "unknown" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- named
+object(__PHP_Incomplete_Class)#4 (1) {
+  ["__PHP_Incomplete_Class_Name"]=>
+  string(3) "zzz"
+}
+string(14) "O:3:"zzz":0:{}"
+-- nested get
+
+Warning: {closure:Standard input code:39}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in Standard input code on line 39
+NULL
+-- nested set
+Error: The script tried to modify a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- method_exists
+Error: The script tried to call a method on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- extract
+int(1)

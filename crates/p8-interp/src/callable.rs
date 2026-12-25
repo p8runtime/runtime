@@ -1675,6 +1675,9 @@ impl Context<'_> {
         // __call / __callStatic answer what is not there, or not visible.
         let magic = |c: &Class, object: bool| c.method(if object { b"__call" } else { b"__callstatic" }).is_some();
         let Some(m) = found else {
+            if let Some(message) = object.as_ref().and_then(|o| p8_runtime::object::incomplete(o, "call a method")) {
+                return Err(self.throw("Error", message));
+            }
             let this_fits = || self.frames.last().and_then(|f| f.this.as_ref()).is_some_and(|t| t.class.is_a(&class.lower));
             let via = if object.is_some() { magic(&class, true) } else { magic(&class, false) || (magic(&class, true) && this_fits()) };
             return Ok(if via { None } else { Some(format!("class {} does not have a method \"{}\"", text(class.name.as_bytes()), text(method))) });
