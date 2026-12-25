@@ -798,8 +798,9 @@ impl Context<'_> {
             post_max_size: number(&self.inner, "post_max_size", 8 << 20),
             upload_max_filesize: number(&self.inner, "upload_max_filesize", 2 << 20),
             max_file_uploads: number(&self.inner, "max_file_uploads", 20),
-            max_input_vars: number(&self.inner, "max_input_vars", 1000),
-            max_input_nesting_level: number(&self.inner, "max_input_nesting_level", 64),
+            input: p8_runtime::input::Limits::of(&self.inner),
+            separators: p8_runtime::input::separators(&self.inner),
+            display_errors: p8_runtime::input::displays_errors(&self.inner),
             max_multipart_body_parts: number(&self.inner, "max_multipart_body_parts", -1),
             file_uploads: ini(&self.inner, "file_uploads").is_none_or(|v| ini_bool(&v)),
             upload_tmp_dir: ini(&self.inner, "upload_tmp_dir").filter(|d| !d.is_empty()).map(PathBuf::from),
@@ -813,14 +814,13 @@ impl Context<'_> {
         self.uploads = parsed.uploads;
 
         // $_SERVER: the host's variables, the authentication ones, the time, argv.
-        let mut warnings = Vec::new();
         let mut server = PhpArray::new();
         for (name, value, known) in &request.server {
             let value = Value::str(PhpStr::from(value.as_slice()));
             if *known {
                 server.insert(Key::Str(PhpStr::from(name.as_slice())), value);
             } else {
-                request::register_variable(&mut server, name, value, false, limits.max_input_nesting_level, &mut warnings);
+                let _ = p8_runtime::input::register_variable(&mut server, name, value, false, limits.input.nesting);
             }
         }
         if let Some(auth) = header("authorization") {
