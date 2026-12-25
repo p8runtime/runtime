@@ -745,7 +745,7 @@ pub(crate) fn cached_pair<'a>(first: PropSite, then: PropSite, o: &Rc<p8_runtime
 }
 
 /// A copy of the value a property's reference holds (`cached_prop`'s rare
-/// case,out of line: the borrow's checks stay out of every arm).
+/// case, out of line: the borrow's checks stay out of every arm).
 #[inline(never)]
 fn ref_copy(cell: &RefCell<Value>) -> Value {
     cell.borrow().clone()
