@@ -2013,7 +2013,7 @@ impl Context<'_> {
                     };
                     return Err(Throw::Exit(status));
                 }
-                Instr::DeclareClass { class } => return self.declare_class_ops(clo, at, class),
+                Instr::DeclareClass { class } => return self.declare_class_ops(regs, clo, at, class),
                 Instr::DeclareFunction { func: i } => return self.declare_function_ops(clo, at, i),
                 Instr::MakeClosure { dst, func: i, is_static } => {
                     let object = self.make_closure(&func.lambdas[i as usize], is_static);
@@ -4338,10 +4338,21 @@ impl Context<'_> {
     /// A class declared where its code runs (the DeclareClass at `at`:
     /// declaration `class` of the running code). `step` runs it, and the
     /// loop's DeclareClass arm, with none of `step`'s dispatch.
+    ///
+    /// The registers are lent: the autoloaders of what the class names run
+    /// right there, once each, and the declaration goes on where it was.
     #[inline(never)]
-    pub(crate) fn declare_class_ops(&mut self, clo: &Closure, at: usize, class: u16) -> Result<Next, Throw> {
+    pub(crate) fn declare_class_ops(&mut self, regs: &mut Vec<Value>, clo: &Closure, at: usize, class: u16) -> Result<Next, Throw> {
         let def = Arc::clone(&clo.code.decls[class as usize]);
-        self.declare_class(&def)?;
+        // Their frames show the line of the declaration.
+        if let Some(top) = self.frames.last_mut() {
+            top.pc = at as u32 + 1;
+        }
+        self.isolate.regs = std::mem::take(regs);
+        let declared = self.declare_class(&def);
+        *regs = std::mem::take(&mut self.isolate.regs);
+        self.pc = at + 1;
+        declared?;
         Ok(Next::Go(at + 1))
     }
 
@@ -6965,7 +6976,7 @@ impl Ctx for Context<'_> {
 
     fn class_alias(&mut self, class: Rc<Class>, alias: &[u8]) -> bool {
         let key = self.intern(alias);
-        if self.classes.contains_key(&key) {
+        if self.classes.contains_key(&key) || self.being_linked(key) {
             return false;
         }
         let lower = alias.strip_prefix(b"\\").unwrap_or(alias).to_ascii_lowercase();

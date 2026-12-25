@@ -47,6 +47,11 @@ impl Context<'_> {
             if let Some(c) = self.builtin_on_demand(key) {
                 return Ok(Some(c));
             }
+            // Declared and not linked yet: there is none, and no
+            // autoloader is asked (zend_lookup_class_ex).
+            if self.being_linked(key) {
+                return Ok(None);
+            }
         }
         // Each lookup asks the autoloaders, as PHP's do, except while they
         // are running for this class (no recursion) and in the retry of
@@ -82,37 +87,20 @@ impl Context<'_> {
     }
 
     /// A builtin class declared when first wanted (Reflection, the
-    /// extensions' classes): its parent and interfaces first. Building
-    /// them all at startup cost every run ~0.8M instructions.
+    /// extensions' classes), its parent and interfaces with it. The class
+    /// is the isolate's (`Isolate::builtin`); this request's table has it
+    /// from here on.
     pub(crate) fn builtin_on_demand(&mut self, key: Sym) -> Option<Rc<Class>> {
         let spec: &'static p8_runtime::ext::ClassSpec = self.isolate.on_demand.get(&key)?;
+        let class = self.isolate.builtin(key)?;
         for dep in spec.parent.iter().chain(spec.interfaces.iter()) {
             let dep = self.sym_of(dep.as_bytes())?;
             if !self.classes.contains_key(&dep) {
                 self.builtin_on_demand(dep)?;
             }
         }
-        let make_data = self
-            .isolate
-            .registry
-            .data_maker(spec.name)
-            .or_else(|| (spec.name == "Fiber").then_some(crate::fiber::make_fiber as p8_runtime::object::MakeData))
-            .or_else(|| crate::reflection::data_maker(spec.name));
-        let dtor = self.isolate.registry.native_dtor(spec.name).or_else(|| (spec.name == "Fiber").then_some(crate::fiber::destroy as p8_runtime::object::NativeMethod));
-        let hooks = self.isolate.registry.class_hooks(spec.name);
-        crate::builtin_classes::declare_spec(&mut crate::builtin_classes::Classes { table: &mut self.classes, symbols: &self.isolate.names }, spec, make_data, dtor);
-        if let Some(h) = hooks
-            && let Some(c) = self.classes.get_mut(&key)
-            && let Some(c) = Rc::get_mut(c)
-        {
-            c.get_properties = h.get_properties;
-            c.cast_bool = h.cast_bool;
-            c.cast_string = h.cast_string;
-            c.cast_int = h.cast_int;
-            c.clone_data = h.clone_data;
-            c.forward_calls = h.forward_calls;
-        }
-        self.classes.get(&key).cloned()
+        self.classes.insert(key, Rc::clone(&class));
+        Some(class)
     }
 
     /// The class `name` if declared, after the autoloaders had their go

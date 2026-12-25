@@ -219,6 +219,9 @@ pub struct Isolate {
     /// The builtin classes declared when first wanted (reflection's, the
     /// extensions'), by name.
     pub(crate) on_demand: HashMap<Sym, &'static p8_runtime::ext::ClassSpec>,
+    /// `builtin_classes` and those of `on_demand` made so far (`builtin`),
+    /// for every request to come. Empty until the first is wanted.
+    pub(crate) made: builtin_classes::Table,
     /// The symbols of classes the engine makes objects of itself.
     pub(crate) known: Known,
     /// The names this isolate looked up, by the bytes given (found with no
@@ -273,6 +276,7 @@ impl Isolate {
             interrupt: Arc::new(AtomicU64::new(NO_INTERRUPT)),
             builtin_classes: builtin_classes::build(&names),
             on_demand: builtin_classes::on_demand(&registry),
+            made: builtin_classes::Table::default(),
             known: {
                 let s = registry.symbols();
                 Known { closure: s.intern(b"closure"), generator: s.intern(b"generator"), stdclass: s.intern(b"stdclass"), error: s.intern(b"error"), fiber: s.intern(b"fiber") }
@@ -288,6 +292,59 @@ impl Isolate {
             native: None,
             registry,
         }
+    }
+
+    /// The class of `on_demand` named `key`, made the first time any
+    /// request wants it: its parent and interfaces first. (Making them all
+    /// at startup cost every run ~0.8M instructions.)
+    ///
+    /// It is made of the isolate's own classes only, never a request's: a
+    /// request may have given a name it extends to a class of its own.
+    /// Nothing in it changes once made: it has no static properties, its
+    /// constants and defaults are values a write copies, and what a
+    /// request adds to an object of it is the object's.
+    pub(crate) fn builtin(&mut self, key: Sym) -> Option<Rc<Class>> {
+        if self.made.is_empty() {
+            self.made = self.builtin_classes.clone();
+        }
+        if let Some(class) = self.made.get(&key) {
+            return Some(Rc::clone(class));
+        }
+        let spec: &'static p8_runtime::ext::ClassSpec = self.on_demand.get(&key)?;
+        for dep in spec.parent.iter().chain(spec.interfaces.iter()) {
+            let dep = self.names.find_lower(dep.as_bytes())?;
+            self.builtin(dep)?;
+        }
+        let make_data = self
+            .registry
+            .data_maker(spec.name)
+            .or_else(|| (spec.name == "Fiber").then_some(crate::fiber::make_fiber as p8_runtime::object::MakeData))
+            .or_else(|| crate::reflection::data_maker(spec.name));
+        let dtor = self.registry.native_dtor(spec.name).or_else(|| (spec.name == "Fiber").then_some(crate::fiber::destroy as p8_runtime::object::NativeMethod));
+        builtin_classes::declare_spec(&mut builtin_classes::Classes { table: &mut self.made, symbols: &self.names }, spec, make_data, dtor);
+        let class = self.made.get_mut(&key)?;
+        debug_assert!(class.statics.is_empty(), "{}: a built-in class kept between requests has no state", spec.name);
+        if let Some(h) = self.registry.class_hooks(spec.name)
+            && let Some(c) = Rc::get_mut(class)
+        {
+            c.get_properties = h.get_properties;
+            c.cast_bool = h.cast_bool;
+            c.cast_string = h.cast_string;
+            c.cast_int = h.cast_int;
+            c.clone_data = h.clone_data;
+            c.forward_calls = h.forward_calls;
+        }
+        Some(Rc::clone(class))
+    }
+
+    /// Every built-in class, made as a request would get it, and how many
+    /// static properties it has: None for one that cannot be made. (For
+    /// the test that none has any, which `builtin` relies on.)
+    pub fn built_in_statics(&mut self) -> Vec<(String, Option<usize>)> {
+        let wanted: Vec<(Sym, &str)> = self.on_demand.iter().map(|(key, spec)| (*key, spec.name)).collect();
+        let mut all: Vec<_> = wanted.into_iter().map(|(key, name)| (name.to_string(), self.builtin(key).map(|c| c.statics.len()))).collect();
+        all.extend(self.builtin_classes.values().map(|c| (String::from_utf8_lossy(c.name.as_bytes()).into_owned(), Some(c.statics.len()))));
+        all
     }
 
     /// A constant of compiled code as a value: a string or an array made
@@ -381,6 +438,7 @@ impl Isolate {
             class_origins: HashMap::default(),
             defs_by_name: HashMap::default(),
             declared_order: Vec::new(),
+            linking: Vec::new(),
             binding_file: None,
             loader: None,
             included: p8_runtime::fast::HashSet::default(),
@@ -515,6 +573,11 @@ pub struct Context<'i> {
     /// The classes the script declared, in order, each by the name it is
     /// listed by (an alias by its lowercase name): get_declared_classes().
     pub(crate) declared_order: Vec<(PhpStr, Rc<Class>)>,
+    /// The classes whose parent, traits and interfaces are being looked up
+    /// (each one's autoloader may declare more), and the file of each.
+    /// They have their names already and are not to be found by them, as
+    /// PHP's class table holds a class not linked yet.
+    pub(crate) linking: Vec<(Arc<ClassDef>, Rc<str>)>,
     pub(crate) binding_file: Option<Rc<str>>,
     /// Compiles the files `include` runs (the embedder's compiler).
     pub(crate) loader: Option<Rc<dyn Loader>>,
