@@ -349,9 +349,53 @@ pub struct Constant {
     pub init: Option<Thunk>,
 }
 
-/// A static property: its cell (shared with subclasses that don't
-/// redeclare it), its visibility, and the declaring class (lowercase).
-pub type Static = (Rc<RefCell<Value>>, Visibility, Vec<u8>);
+/// A static property.
+#[derive(Debug, Clone)]
+pub struct Static {
+    /// What it holds, shared with the subclasses that don't redeclare it.
+    pub cell: Rc<RefCell<Value>>,
+    pub visibility: Visibility,
+    /// The declaring class, lowercase.
+    pub declaring: Vec<u8>,
+    pub default: StaticDefault,
+}
+
+/// What a static property was declared with, whatever it holds by now
+/// (zend's default_static_members_table).
+#[derive(Debug, Clone)]
+pub enum StaticDefault {
+    /// UNDEF: a typed one declared with nothing.
+    Is(Value),
+    /// What its code gives, once it ran (`Class::static_inits`).
+    Code(Rc<std::cell::OnceCell<Value>>),
+}
+
+impl Static {
+    /// A new one of class `declaring`, holding `default` (what its code
+    /// `init` gives comes later).
+    pub fn new(default: Value, init: bool, visibility: Visibility, declaring: Vec<u8>) -> Static {
+        let cell = Rc::new(RefCell::new(default.clone()));
+        let default = if init { StaticDefault::Code(Rc::default()) } else { StaticDefault::Is(default) };
+        Static { cell, visibility, declaring, default }
+    }
+
+    /// The declared value: UNDEF for none (or code that has not run).
+    pub fn default(&self) -> Value {
+        match &self.default {
+            StaticDefault::Is(v) => v.clone(),
+            StaticDefault::Code(v) => v.get().cloned().unwrap_or(Value::UNDEF),
+        }
+    }
+
+    /// Its declared value came out as `v`: it holds that now.
+    pub fn initialize(&self, v: Value) {
+        if let StaticDefault::Code(default) = &self.default {
+            // (A class's code runs once: the first value stays.)
+            let _ = default.set(v.clone());
+        }
+        *self.cell.borrow_mut() = v;
+    }
+}
 
 /// A class's number: no two classes of the process ever have the same
 /// one, so a number that was kept (a call site's cache) can only ever

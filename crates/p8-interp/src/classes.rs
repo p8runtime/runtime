@@ -362,7 +362,8 @@ impl Context<'_> {
         let mut properties: Vec<Property> = parent.as_ref().map(|p| p.properties.clone()).unwrap_or_default();
         // Statics in PHP's order: the class's own as declared, then the
         // parent's it does not redeclare (added below), then its traits'.
-        let mut statics: p8_runtime::fast::IndexMap<Vec<u8>, p8_runtime::object::Static> = Default::default();
+        use p8_runtime::object::Static;
+        let mut statics: p8_runtime::fast::IndexMap<Vec<u8>, Static> = Default::default();
         let mut static_inits = Vec::new();
         for p in &def.properties {
             let pname = p.name.as_bytes().to_vec();
@@ -371,10 +372,10 @@ impl Context<'_> {
             let default = p.default.as_ref().map_or(Value::UNDEF, |d| self.isolate.thaw(d, true));
             let init = p.code.as_ref().map(|c| Thunk(Rc::new(Arc::clone(c))));
             if p.is_static {
+                statics.insert(pname.clone(), Static::new(default, init.is_some(), p.visibility, lower.clone()));
                 if let Some(t) = init {
-                    static_inits.push((pname.clone(), t));
+                    static_inits.push((pname, t));
                 }
-                statics.insert(pname, (Rc::new(RefCell::new(default)), p.visibility, lower.clone()));
                 continue;
             }
             let prop = Property {
@@ -537,14 +538,15 @@ impl Context<'_> {
                     properties.push(p);
                 }
             }
-            for (k, (cell, visibility, _)) in &t.statics {
-                let fresh = Rc::new(RefCell::new(cell.borrow().clone()));
-                if !statics.contains_key(k)
-                    && let Some((_, init)) = t.static_inits.iter().find(|(n, _)| n == k)
-                {
-                    static_inits.push((k.clone(), init.clone()));
+            // Its static properties start as the trait declares them,
+            // whatever the trait's own hold by now.
+            for (k, s) in &t.statics {
+                if statics.contains_key(k) {
+                    continue;
                 }
-                statics.entry(k.clone()).or_insert((fresh, *visibility, lower.clone()));
+                let init = t.static_inits.iter().find(|(n, _)| n == k);
+                statics.insert(k.clone(), Static::new(s.default(), init.is_some(), s.visibility, lower.clone()));
+                static_inits.extend(init.cloned());
             }
             // A trait's constants are the using class's own (declared by
             // it: its private ones are its to use, and reflection says so).
@@ -1817,8 +1819,8 @@ impl Context<'_> {
         }
         for (name, thunk) in &class.static_inits {
             let v = self.run_thunk(regs, thunk, Rc::clone(class))?;
-            if let Some((cell, _, _)) = class.statics.get(name) {
-                *cell.borrow_mut() = v;
+            if let Some(s) = class.statics.get(name) {
+                s.initialize(v);
             }
         }
         let mut defaults = Vec::new();
@@ -2045,9 +2047,9 @@ impl Context<'_> {
     pub(crate) fn isset_static(&mut self, func: &Function, class: u16, name: &Value, w: &[Value]) -> Result<bool, Throw> {
         let class = self.class_of(func, class, w)?;
         let Some(name) = name.to_str_view() else { return Ok(false) };
-        let Some((cell, visibility, declaring)) = class.statics.get(name.as_bytes()) else { return Ok(false) };
-        let declaring = self.class_named(declaring).cloned().unwrap_or_else(|| Rc::clone(&class));
-        Ok(visible(*visibility, &declaring, self.scope().0.as_deref()) && !cell.borrow().deref().is_null_or_undef())
+        let Some(s) = class.statics.get(name.as_bytes()) else { return Ok(false) };
+        let declaring = self.class_named(&s.declaring).cloned().unwrap_or_else(|| Rc::clone(&class));
+        Ok(visible(s.visibility, &declaring, self.scope().0.as_deref()) && !s.cell.borrow().deref().is_null_or_undef())
     }
 
     /// The cell of static property `C::$name`.
@@ -2056,15 +2058,15 @@ impl Context<'_> {
         let name = name_view(name);
         p8_runtime::counts::bump(p8_runtime::counts::Count::MemberLookup);
         match class.statics.get(name.as_bytes()) {
-            Some((cell, visibility, declaring)) => {
-                let declaring = self.declaring(&class, declaring);
-                if !visible(*visibility, &declaring, self.scope().0.as_deref()) {
+            Some(s) => {
+                let declaring = self.declaring(&class, &s.declaring);
+                if !visible(s.visibility, &declaring, self.scope().0.as_deref()) {
                     return Err(self.throw(
                         "Error",
-                        format!("Cannot access {} property {}::${}", visibility.word(), text(&class.name), text(&name)),
+                        format!("Cannot access {} property {}::${}", s.visibility.word(), text(&class.name), text(&name)),
                     ));
                 }
-                Ok(Rc::clone(cell))
+                Ok(Rc::clone(&s.cell))
             }
             None => Err(self.throw("Error", format!("Access to undeclared static property {}::${}", text(&class.name), text(&name)))),
         }
@@ -2262,7 +2264,7 @@ pub(crate) fn property_order(mut own: Vec<PhpStr>, parent: Option<&Class>, trait
 /// Whether `class` itself declares property `name` private.
 fn declared_private(class: &Class, name: &[u8]) -> bool {
     match class.statics.get(name) {
-        Some((_, visibility, declaring)) => *visibility == Visibility::Private && *declaring == class.lower,
+        Some(s) => s.visibility == Visibility::Private && s.declaring == class.lower,
         None => class.slots.get(name).is_some_and(|slots| {
             slots.iter().all(|&i| class.properties[i].visibility == Visibility::Private && class.properties[i].declaring == class.lower)
         }),

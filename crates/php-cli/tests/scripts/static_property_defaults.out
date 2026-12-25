@@ -1,0 +1,15 @@
+[5,[1,2,5],5,9,5,5] [7,[1,2,7],7,9,7,7] [1,[1,2],4,null,null,"h"]
+[8,[1,2,5],5,9,5,5] [7,[1,2,7],7,9,7,7] [6,[1,2,6],6,9,6,6]
+[1,[1,2],4,null,null,"h"] [1,[1,2],4,null,null,"h"]
+[4,[1,2,4],4,9,4,4] [4,[1,2,4],4,9,4,4]
+{"a":1,"list":[1,2],"code":4,"typed":null,"none":null}
+{"own":"own","a":1,"list":[1,2],"code":4,"typed":null,"none":null}
+{"own":"own","a":1,"list":[1,2],"code":4,"typed":null,"none":null}
+{"own":"changed","a":4,"list":[1,2,4],"code":4,"typed":9,"none":4}
+a 1 true 4
+list [1,2] true [1,2,4]
+code 4 true 4
+typed null true 9
+none null true 4
+own "own" true "changed"
+{"unset":null,"x":1} {"x":1} bool(false)
