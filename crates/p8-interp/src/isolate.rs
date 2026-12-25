@@ -337,6 +337,16 @@ impl Isolate {
         Some(Rc::clone(class))
     }
 
+    /// Every built-in class, made as a request would get it, and how many
+    /// static properties it has: None for one that cannot be made. (For
+    /// the test that none has any, which `builtin` relies on.)
+    pub fn built_in_statics(&mut self) -> Vec<(String, Option<usize>)> {
+        let wanted: Vec<(Sym, &str)> = self.on_demand.iter().map(|(key, spec)| (*key, spec.name)).collect();
+        let mut all: Vec<_> = wanted.into_iter().map(|(key, name)| (name.to_string(), self.builtin(key).map(|c| c.statics.len()))).collect();
+        all.extend(self.builtin_classes.values().map(|c| (String::from_utf8_lossy(c.name.as_bytes()).into_owned(), Some(c.statics.len()))));
+        all
+    }
+
     /// A constant of compiled code as a value: a string or an array made
     /// once for the isolate (see `thawed`), anything else as it is. A
     /// string of `program` code (a file's, not eval()'s) is the

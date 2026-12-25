@@ -956,6 +956,21 @@ echo session_id(); session_destroy();";
     }
 }
 
+/// No built-in class of any extension p8 loads has a static property: a
+/// worker keeps these classes from request to request, and what one
+/// request wrote to a static property the next would read.
+#[test]
+fn no_built_in_class_has_a_static_property() {
+    let mut isolate = p8::Platform::new(&php_cli::extensions(true)).new_isolate();
+    let classes = isolate.built_in_statics();
+    // (Always there, reflection's, two extensions', an enum: all are gone over.)
+    for name in ["Closure", "ReflectionMethod", "DOMDocument", "PDO", "RoundingMode"] {
+        assert!(classes.iter().any(|(n, _)| n == name), "{name} is not among {}", classes.len());
+    }
+    let wrong: Vec<_> = classes.iter().filter(|(_, statics)| *statics != Some(0)).collect();
+    assert!(wrong.is_empty(), "static properties (None: the class cannot be made): {wrong:?}");
+}
+
 /// The built-in classes a request made (reflection's, the extensions':
 /// made when first wanted) are its worker's from then on, and no request
 /// can change what a later one sees of them: not by giving a name they
