@@ -272,9 +272,9 @@ fn ord(o: Option<Ordering>) -> Ordering {
 }
 
 /// The comparison a sort flag stands for (collator_get_compare_function).
-fn compare_values(c: &CollatorBorrowed, flags: i64, a: &Value, b2: &Value) -> Ordering {
+fn compare_values(ctx: &mut dyn Ctx, c: &CollatorBorrowed, flags: i64, a: &Value, b2: &Value) -> Result<Ordering, Throw> {
     let as_str = |v: &Value| v.to_php_string().map(|s| String::from_utf8_lossy(s.as_bytes()).into_owned()).unwrap_or_default();
-    match flags {
+    Ok(match flags {
         SORT_NUMERIC => {
             let n = |v: &Value| match v.as_str() {
                 Some(s) => p8_runtime::numeric::leading_numeric(s.as_bytes()).map(|(n, _)| match n {
@@ -290,12 +290,12 @@ fn compare_values(c: &CollatorBorrowed, flags: i64, a: &Value, b2: &Value) -> Or
             let numeric = |v: &Value| v.as_str().is_some_and(|s| p8_runtime::numeric::numeric_string(s.as_bytes()).is_some());
             match (a.is_str(), b2.is_str()) {
                 (true, true) if !numeric(a) || !numeric(b2) => c.compare(&as_str(a), &as_str(b2)),
-                (true, true) => ord(a.compare(b2)),
+                (true, true) => ord(p8_runtime::compare::order(ctx, a, b2)?),
                 // a string against a non-string: the string's numeric value, else as strings
-                _ => ord(a.compare(b2)),
+                _ => ord(p8_runtime::compare::order(ctx, a, b2)?),
             }
         }
-    }
+    })
 }
 
 fn sort_impl(ctx: &mut dyn Ctx, args: &mut [Value], keep_keys: bool) -> R {
@@ -316,7 +316,7 @@ fn sort_impl(ctx: &mut dyn Ctx, args: &mut [Value], keep_keys: bool) -> R {
             return Ok(Value::FALSE);
         }
     }
-    p8_runtime::sort::zend_sort(&mut entries, &mut |x: &(Key, Value), y: &(Key, Value)| compare_values(&c, flags, &x.1.deref(), &y.1.deref()));
+    p8_runtime::sort::sorted(ctx, &mut entries, |ctx, x, y| compare_values(ctx, &c, flags, &x.1.deref(), &y.1.deref()))?;
     let mut out = PhpArray::new();
     for (k, v) in entries {
         if keep_keys {

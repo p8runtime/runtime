@@ -465,7 +465,7 @@ fn backed_case(ctx: &mut dyn Ctx, args: &[Value]) -> Result<(Rc<Class>, Value, O
     let v = args.first().map(Value::deref).unwrap_or(Value::NULL);
     let int = class.enum_backing.as_ref().is_some_and(|t| t.as_bytes() == b"int");
     let v = if int { Value::int(v.to_int()) } else { Value::str(v.to_php_string().unwrap_or_else(PhpStr::empty)) };
-    let found = class.enum_cases.iter().find(|n| class.constants.get(n.as_bytes()).is_some_and(|c| c.value.identical(&v))).cloned();
+    let found = class.enum_cases.iter().find(|n| class.constants.get(n.as_bytes()).is_some_and(|c| c.value.identical_in_place(&v) == Some(true))).cloned();
     let case = found.map(|n| ctx.enum_case(&class, n.as_bytes()));
     Ok((class, v, case))
 }

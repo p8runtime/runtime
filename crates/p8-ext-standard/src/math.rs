@@ -4,6 +4,7 @@
 //! Reference: $PHP_SRC_PATH/ext/standard/math.c
 
 use crate::arg;
+use p8_runtime::compare;
 use p8_runtime::ext::{Builtin, ClassSpec, Constant, Ctx, Fault, FastBuiltin, Throw};
 use p8_runtime::lent;
 use p8_runtime::object::CLASS_ENUM;
@@ -230,7 +231,7 @@ fn pow(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
 }
 
 /// max/min: of one array's values, or of the arguments themselves.
-fn extreme(ctx: &dyn Ctx, func: &str, args: &[Value], want: Ordering) -> Result<Value, Throw> {
+fn extreme(ctx: &mut dyn Ctx, func: &str, args: &[Value], want: Ordering) -> Result<Value, Throw> {
     let first = arg(args, 0);
     let values: Vec<Value> = match (args.len(), first.as_array()) {
         (1, Some(a)) => {
@@ -247,7 +248,7 @@ fn extreme(ctx: &dyn Ctx, func: &str, args: &[Value], want: Ordering) -> Result<
     let mut best = values[0].clone();
     for v in &values[1..] {
         // PHP keeps the first of equal values: only a strict win replaces it.
-        if v.compare(&best) == Some(want) {
+        if compare::order(ctx, v, &best)? == Some(want) {
             best = v.clone();
         }
     }

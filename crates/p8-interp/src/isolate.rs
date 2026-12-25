@@ -518,6 +518,7 @@ impl Isolate {
             result_reg: 0,
             header_throw: None,
             fault: None,
+            again_lent: false,
             deferred_write: None,
             fibers: Vec::new(),
             fiber_suspended: None,
@@ -741,6 +742,9 @@ pub struct Context<'i> {
     /// What a builtin on the borrowed ABI raised (`Ctx::fault`), until
     /// its call takes it when the builtin returns `Err(Fault)`.
     pub(crate) fault: Option<Throw>,
+    /// The Throw there says only that the frameless call is to be made
+    /// again with the registers lent (`Ctx::run_again_lent`).
+    pub(crate) again_lent: bool,
     /// A write held back until the error handler has run (`$undef op= v`).
     pub(crate) deferred_write: Option<(usize, Value)>,
     /// The fibers running, innermost last.

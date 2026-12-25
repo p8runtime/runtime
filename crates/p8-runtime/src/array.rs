@@ -8,7 +8,6 @@ use crate::string::{PhpStr, StrHead};
 use crate::value::{Kind, Value};
 use crate::number::dval_to_lval;
 use std::cell::RefCell;
-use std::cmp::Ordering;
 
 /// Freed array buffers of the two sizes most arrays have (8 and 16
 /// entries), kept for the next array on this thread (an isolate's): a new
@@ -1407,29 +1406,6 @@ impl PhpArray {
 
     pub fn values(&self) -> impl Iterator<Item = &Value> {
         self.iter().map(|(_, v)| v)
-    }
-
-    /// `===`: the same pairs in the same order, identical values.
-    pub fn identical(&self, other: &PhpArray) -> bool {
-        self.len() == other.len()
-            && self.iter().zip(other.iter()).all(|((ka, va), (kb, vb))| ka == kb && va.identical(vb))
-    }
-
-    /// zend_compare_arrays: by count, then by the left's keys in order;
-    /// None when a key of the left is missing on the right.
-    pub fn compare(&self, other: &PhpArray) -> Option<Ordering> {
-        match self.len().cmp(&other.len()) {
-            Ordering::Equal => {}
-            unequal => return Some(unequal),
-        }
-        for (key, value) in self.iter() {
-            let theirs = other.get(&key)?;
-            match value.compare(theirs)? {
-                Ordering::Equal => {}
-                unequal => return Some(unequal),
-            }
-        }
-        Some(Ordering::Equal)
     }
 }
 

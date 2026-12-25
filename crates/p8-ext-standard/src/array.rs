@@ -7,7 +7,8 @@
 
 use crate::arg;
 use p8_runtime::array::{Key, PhpArray};
-use p8_runtime::ext::{Builtin, ClassSpec, Constant, Ctx, Fault, FastBuiltin, Throw};
+use p8_runtime::compare;
+use p8_runtime::ext::{Builtin, ClassSpec, Constant, Ctx, Fault, FastBuiltin, OrFault, Throw};
 use p8_runtime::lent;
 use p8_runtime::object::CLASS_ENUM;
 use p8_runtime::room;
@@ -162,22 +163,41 @@ fn array_key_exists(ctx: &mut dyn Ctx, args: &[Value]) -> Result<Value, Fault> {
     Ok(Value::bool(key_of(&key.deref()).is_some_and(|k| a.contains_key(&k))))
 }
 
-pub(crate) fn matches(needle: &Value, v: &Value, strict: bool) -> bool {
-    if strict { needle.identical(v) } else { needle.loose_eq(v) }
+/// Whether an element `v` is what in_array() and the like look for. (Both
+/// look through a reference themselves: the needle and the elements are
+/// compared in place.) True too when comparing them threw, which is then in
+/// `failed`: the search ends there. (Not a Result for each element: that
+/// cost in_array() 40 instructions an element.)
+#[inline(always)]
+pub(crate) fn matches(ctx: &mut dyn Ctx, needle: &Value, v: &Value, strict: bool, failed: &mut Option<Fault>) -> bool {
+    let same = if strict { needle.identical_in_place(v) } else { needle.equal_in_place(v) };
+    same.unwrap_or_else(|| walked(ctx, needle, v, strict, failed))
 }
 
-// (`identical` and `loose_eq` look through a reference themselves: the
-// needle and the elements are compared in place.)
-fn in_array(_: &mut dyn Ctx, args: &[Value]) -> Result<Value, Fault> {
-    let (needle, strict) = (lent::at(args, 0), lent::bool(args, 2));
-    let Some(a) = lent::array(args, 1) else { return Ok(Value::FALSE) };
-    Ok(Value::bool(a.values().any(|v| matches(needle, v, strict))))
+#[cold]
+#[inline(never)]
+fn walked(ctx: &mut dyn Ctx, needle: &Value, v: &Value, strict: bool, failed: &mut Option<Fault>) -> bool {
+    let same = if strict { compare::identical(ctx, needle, v) } else { compare::equal(ctx, needle, v) };
+    same.or_fault(ctx).unwrap_or_else(|fault| {
+        *failed = Some(fault);
+        true
+    })
 }
 
-fn array_search(_: &mut dyn Ctx, args: &[Value]) -> Result<Value, Fault> {
+fn in_array(ctx: &mut dyn Ctx, args: &[Value]) -> Result<Value, Fault> {
     let (needle, strict) = (lent::at(args, 0), lent::bool(args, 2));
     let Some(a) = lent::array(args, 1) else { return Ok(Value::FALSE) };
-    Ok(a.iter().find(|(_, v)| matches(needle, v, strict)).map_or(Value::FALSE, |(k, _)| k.to_value()))
+    let mut failed = None;
+    let found = a.values().any(|v| matches(ctx, needle, v, strict, &mut failed));
+    failed.map_or(Ok(Value::bool(found)), Err)
+}
+
+fn array_search(ctx: &mut dyn Ctx, args: &[Value]) -> Result<Value, Fault> {
+    let (needle, strict) = (lent::at(args, 0), lent::bool(args, 2));
+    let Some(a) = lent::array(args, 1) else { return Ok(Value::FALSE) };
+    let mut failed = None;
+    let found = a.iter().find(|(_, v)| matches(ctx, needle, v, strict, &mut failed));
+    failed.map_or(Ok(found.map_or(Value::FALSE, |(k, _)| k.to_value())), Err)
 }
 
 /// array_slice($array, $offset, $length = null, $preserve_keys = false):
@@ -244,7 +264,7 @@ fn array_flip(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
 /// for SORT_STRING one pass with a set of the values' strings; for the
 /// other flags the entries sorted (ties by position), each run of equal
 /// ones kept as its first. The first of equal entries stays, keys kept.
-fn array_unique(_: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
+fn array_unique(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
     let flags = if args.len() > 1 { arg(args, 1).to_int() } else { 2 };
     let input = arr(args, 0);
     let mut out = PhpArray::new();
@@ -272,14 +292,13 @@ fn array_unique(_: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
         }
         return array(out);
     }
-    let cmp = order(flags);
     let mut entries: Vec<(usize, Value)> = input.iter().enumerate().map(|(i, (_, v))| (i, v.deref())).collect();
-    p8_runtime::sort::zend_sort(&mut entries, &mut |x, y| cmp(&x.1, &y.1).then(x.0.cmp(&y.0)));
+    p8_runtime::sort::sorted(ctx, &mut entries, |ctx, x, y| Ok(order(ctx, flags, &x.1, &y.1)?.then(x.0.cmp(&y.0))))?;
     let mut keep = vec![false; entries.len()];
     let mut last: Option<&(usize, Value)> = None;
     for e in &entries {
         match last {
-            Some(l) if cmp(&l.1, &e.1) == Ordering::Equal => {
+            Some(l) if order(ctx, flags, &l.1, &e.1)? == Ordering::Equal => {
                 // A duplicate: the earlier of the two stays.
                 if l.0 > e.0 {
                     keep[l.0] = false;
@@ -614,25 +633,25 @@ fn array_unshift(_: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
 
 /// How sort() and friends compare two values for `$flags`: SORT_REGULAR
 /// (PHP 8's comparison), SORT_NUMERIC, SORT_STRING, with SORT_FLAG_CASE.
-fn order(flags: i64) -> impl Fn(&Value, &Value) -> Ordering {
-    move |a, b| match flags & !8 {
+fn order(ctx: &mut dyn Ctx, flags: i64, a: &Value, b: &Value) -> Result<Ordering, Throw> {
+    Ok(match flags & !8 {
         1 => a.to_float().partial_cmp(&b.to_float()).unwrap_or(Ordering::Equal),
         2 | 5 => {
             let (x, y) = (text(a), text(b));
             if flags & 8 != 0 { x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase()) } else { x.cmp(&y) }
         }
         6 => crate::string2::natural(&text(a), &text(b), flags & 8 != 0),
-        _ => regular(&a.deref(), &b.deref()),
-    }
+        _ => regular(ctx, a, b)?,
+    })
 }
 
 /// SORT_REGULAR's order (php_array_data_compare_unstable_i): zend_compare,
 /// where values that do not compare are 1 (ZEND_UNCOMPARABLE), except
 /// that enum cases group by identity and go after other values, so that
 /// array_unique finds equal cases next to each other (GH-9775).
-fn regular(a: &Value, b: &Value) -> Ordering {
+fn regular(ctx: &mut dyn Ctx, a: &Value, b: &Value) -> Result<Ordering, Throw> {
     use p8_runtime::object::CLASS_ENUM;
-    match a.compare(b) {
+    Ok(match compare::order(ctx, a, b)? {
         Some(o) => o,
         None => match (a.as_object(), b.as_object()) {
             (Some(x), Some(y)) if y.class.flags & CLASS_ENUM != 0 && x.class.flags & CLASS_ENUM != 0 => {
@@ -641,7 +660,7 @@ fn regular(a: &Value, b: &Value) -> Ordering {
             (_, Some(y)) if y.class.flags & CLASS_ENUM != 0 => Ordering::Less,
             _ => Ordering::Greater,
         },
-    }
+    })
 }
 
 /// array_multisort(array &$array, mixed $array_sort_order = SORT_ASC,
@@ -694,18 +713,18 @@ fn array_multisort(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw
     if size == 0 {
         return Ok(Value::TRUE);
     }
-    let orders: Vec<_> = arrays.iter().map(|(_, desc, flags)| (*desc, order(*flags))).collect();
+    let orders: Vec<_> = arrays.iter().map(|(_, desc, flags)| (*desc, *flags)).collect();
     let mut rows: Vec<usize> = (0..size).collect();
     // Stable: equal rows keep their order (PHP's fallback on position).
-    p8_runtime::sort::zend_sort(&mut rows, &mut |&x, &y| {
-        for (c, (desc, cmp)) in orders.iter().enumerate() {
-            let o = cmp(&columns[c][x].1, &columns[c][y].1);
+    p8_runtime::sort::sorted(ctx, &mut rows, |ctx, &x, &y| {
+        for (c, (desc, flags)) in orders.iter().enumerate() {
+            let o = order(ctx, *flags, &columns[c][x].1, &columns[c][y].1)?;
             if o != Ordering::Equal {
-                return if *desc { o.reverse() } else { o };
+                return Ok(if *desc { o.reverse() } else { o });
             }
         }
-        x.cmp(&y)
-    });
+        Ok(x.cmp(&y))
+    })?;
     for (c, (i, _, _)) in arrays.iter().enumerate() {
         // String keys stay; integer keys are renumbered.
         let mut out = PhpArray::new();
@@ -731,23 +750,24 @@ fn key_value(k: &Key) -> Value {
 
 /// Sort the by-reference array: by value or by key, ascending or not,
 /// keeping keys or renumbering. PHP's sort is stable.
-fn sort_with(args: &[Value], by_key: bool, reverse: bool, keep_keys: bool) -> Result<Value, Throw> {
+fn sort_with(ctx: &mut dyn Ctx, args: &[Value], by_key: bool, reverse: bool, keep_keys: bool) -> Result<Value, Throw> {
     let flags = if args.len() > 1 { arg(args, 1).to_int() } else { 0 };
-    let cmp = order(flags);
+    // (position, key, value): zend_sort, ties broken on the position. (The
+    // array itself is not held meanwhile: a `__toString()` may look at it.)
+    let entries = with_array(args, |a| a.iter().enumerate().map(|(i, (k, v))| (i, k, v.clone())).collect::<Vec<(usize, Key, Value)>>());
+    let Some(mut entries) = entries else { return Ok(Value::FALSE) };
+    p8_runtime::sort::sorted(ctx, &mut entries, |ctx, x, y| {
+        let o = match (&x.1, &y.1) {
+            // Two integer keys compare as integers under every flag
+            // (php_array_key_compare_*: no float, so PHP_INT_MAX - 1
+            // stays below PHP_INT_MAX).
+            (Key::Int(p), Key::Int(q)) if by_key && flags & !8 == 1 => p.cmp(q),
+            _ if by_key => order(ctx, flags, &key_value(&x.1), &key_value(&y.1))?,
+            _ => order(ctx, flags, &x.2, &y.2)?,
+        };
+        Ok((if reverse { o.reverse() } else { o }).then(x.0.cmp(&y.0)))
+    })?;
     let done = with_array(args, |a| {
-        // (position, key, value): zend_sort, ties broken on the position.
-        let mut entries: Vec<(usize, Key, Value)> = a.iter().enumerate().map(|(i, (k, v))| (i, k, v.clone())).collect();
-        p8_runtime::sort::zend_sort(&mut entries, &mut |x, y| {
-            let o = match (&x.1, &y.1) {
-                // Two integer keys compare as integers under every flag
-                // (php_array_key_compare_*: no float, so PHP_INT_MAX - 1
-                // stays below PHP_INT_MAX).
-                (Key::Int(p), Key::Int(q)) if by_key && flags & !8 == 1 => p.cmp(q),
-                _ if by_key => cmp(&key_value(&x.1), &key_value(&y.1)),
-                _ => cmp(&x.2, &y.2),
-            };
-            (if reverse { o.reverse() } else { o }).then(x.0.cmp(&y.0))
-        });
         let entries: Vec<(Key, Value)> = entries.into_iter().map(|(_, k, v)| (k, v)).collect();
         *a = if keep_keys {
             let mut out = PhpArray::new();
@@ -762,26 +782,26 @@ fn sort_with(args: &[Value], by_key: bool, reverse: bool, keep_keys: bool) -> Re
     Ok(Value::bool(done.is_some()))
 }
 
-fn sort(_: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
-    sort_with(args, false, false, false)
+fn sort(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
+    sort_with(ctx, args, false, false, false)
 }
 
-fn rsort(_: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
-    sort_with(args, false, true, false)
+fn rsort(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
+    sort_with(ctx, args, false, true, false)
 }
 
-fn asort(_: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
-    sort_with(args, false, false, true)
+fn asort(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
+    sort_with(ctx, args, false, false, true)
 }
 
-fn arsort(_: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
-    sort_with(args, false, true, true)
+fn arsort(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
+    sort_with(ctx, args, false, true, true)
 }
 
-fn ksort(_: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
-    sort_with(args, true, false, true)
+fn ksort(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
+    sort_with(ctx, args, true, false, true)
 }
 
-fn krsort(_: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
-    sort_with(args, true, true, true)
+fn krsort(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
+    sort_with(ctx, args, true, true, true)
 }

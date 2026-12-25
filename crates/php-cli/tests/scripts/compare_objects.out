@@ -1,0 +1,160 @@
+P, int 1: [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] true false false false true false true 0
+int 1, P: [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] true false false false true false true 0
+P, int 5: [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] false true false true true false false -1
+int 5, P: [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] false true false false false true true 1
+P, float 1.5: [8 Object of class P could not be converted to float] [8 Object of class P could not be converted to float] [8 Object of class P could not be converted to float] [8 Object of class P could not be converted to float] [8 Object of class P could not be converted to float] [8 Object of class P could not be converted to float] [8 Object of class P could not be converted to float] false true false true true false false -1
+float 1.5, P: [8 Object of class P could not be converted to float] [8 Object of class P could not be converted to float] [8 Object of class P could not be converted to float] [8 Object of class P could not be converted to float] [8 Object of class P could not be converted to float] [8 Object of class P could not be converted to float] [8 Object of class P could not be converted to float] false true false false false true true 1
+P, NAN: [8 Object of class P could not be converted to float] [8 Object of class P could not be converted to float] [8 Object of class P could not be converted to float] [8 Object of class P could not be converted to float] [8 Object of class P could not be converted to float] [8 Object of class P could not be converted to float] [8 Object of class P could not be converted to float] false true false false false false false 1
+NAN, P: [8 Object of class P could not be converted to float] [8 Object of class P could not be converted to float] [8 Object of class P could not be converted to float] [8 Object of class P could not be converted to float] [8 Object of class P could not be converted to float] [8 Object of class P could not be converted to float] [8 Object of class P could not be converted to float] false true false false false false false 1
+P, 'abc': false true false false false true true 1
+'abc', P: false true false true true false false -1
+P, '5': false true false false false true true 1
+'5', P: false true false true true false false -1
+P, '': false true false false false true true 1
+'', P: false true false true true false false -1
+P, null: false true false false false true true 1
+null, P: false true false true true false false -1
+P, true: true false false false true false true 0
+true, P: true false false false true false true 0
+P, false: false true false false false true true 1
+false, P: false true false true true false false -1
+P, list: false true false false false true true 1
+list, P: false true false true true false false -1
+P, empty: false true false false false true true 1
+empty, P: false true false true true false false -1
+S, int 1: [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] true false false false true false true 0
+int 1, S: [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] true false false false true false true 0
+S, int 5: [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] false true false true true false false -1
+int 5, S: [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] false true false false false true true 1
+S, float 1.5: [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] false true false true true false false -1
+float 1.5, S: [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] false true false false false true true 1
+S, NAN: [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] false true false false false false false 1
+NAN, S: [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] false true false false false false false 1
+S, 'abc': (5)(5)(5)(5)(5)(5)(5)false true false true true false false -1
+'abc', S: (5)(5)(5)(5)(5)(5)(5)false true false false false true true 1
+S, '5': (5)(5)(5)(5)(5)(5)(5)true false false false true false true 0
+'5', S: (5)(5)(5)(5)(5)(5)(5)true false false false true false true 0
+S, '': (5)(5)(5)(5)(5)(5)(5)false true false false false true true 1
+'', S: (5)(5)(5)(5)(5)(5)(5)false true false true true false false -1
+S, null: false true false false false true true 1
+null, S: false true false true true false false -1
+S, true: true false false false true false true 0
+true, S: true false false false true false true 0
+S, false: false true false false false true true 1
+false, S: false true false true true false false -1
+S, list: false true false false false true true 1
+list, S: false true false true true false false -1
+S, empty: false true false false false true true 1
+empty, S: false true false true true false false -1
+S abc, int 1: [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] true false false false true false true 0
+int 1, S abc: [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] true false false false true false true 0
+S abc, int 5: [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] false true false true true false false -1
+int 5, S abc: [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] [8 Object of class S could not be converted to int] false true false false false true true 1
+S abc, float 1.5: [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] false true false true true false false -1
+float 1.5, S abc: [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] false true false false false true true 1
+S abc, NAN: [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] false true false false false false false 1
+NAN, S abc: [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] [8 Object of class S could not be converted to float] false true false false false false false 1
+S abc, 'abc': (abc)(abc)(abc)(abc)(abc)(abc)(abc)true false false false true false true 0
+'abc', S abc: (abc)(abc)(abc)(abc)(abc)(abc)(abc)true false false false true false true 0
+S abc, '5': (abc)(abc)(abc)(abc)(abc)(abc)(abc)false true false false false true true 1
+'5', S abc: (abc)(abc)(abc)(abc)(abc)(abc)(abc)false true false true true false false -1
+S abc, '': (abc)(abc)(abc)(abc)(abc)(abc)(abc)false true false false false true true 1
+'', S abc: (abc)(abc)(abc)(abc)(abc)(abc)(abc)false true false true true false false -1
+S abc, null: false true false false false true true 1
+null, S abc: false true false true true false false -1
+S abc, true: true false false false true false true 0
+true, S abc: true false false false true false true 0
+S abc, false: false true false false false true true 1
+false, S abc: false true false true true false false -1
+S abc, list: false true false false false true true 1
+list, S abc: false true false true true false false -1
+S abc, empty: false true false false false true true 1
+empty, S abc: false true false true true false false -1
+enum, int 1: false true false false false false false 1
+int 1, enum: false true false false false false false 1
+enum, int 5: false true false false false false false 1
+int 5, enum: false true false false false false false 1
+enum, float 1.5: false true false false false false false 1
+float 1.5, enum: false true false false false false false 1
+enum, NAN: false true false false false false false 1
+NAN, enum: false true false false false false false 1
+enum, 'abc': false true false false false false false 1
+'abc', enum: false true false false false false false 1
+enum, '5': false true false false false false false 1
+'5', enum: false true false false false false false 1
+enum, '': false true false false false false false 1
+'', enum: false true false false false false false 1
+enum, null: false true false false false true true 1
+null, enum: false true false true true false false -1
+enum, true: true false false false true false true 0
+true, enum: true false false false true false true 0
+enum, false: false true false false false true true 1
+false, enum: false true false true true false false -1
+enum, list: false true false false false false false 1
+list, enum: false true false false false false false 1
+enum, empty: false true false false false false false 1
+empty, enum: false true false false false false false 1
+closure, int 1: [8 Object of class Closure could not be converted to int] [8 Object of class Closure could not be converted to int] [8 Object of class Closure could not be converted to int] [8 Object of class Closure could not be converted to int] [8 Object of class Closure could not be converted to int] [8 Object of class Closure could not be converted to int] [8 Object of class Closure could not be converted to int] true false false false true false true 0
+int 1, closure: [8 Object of class Closure could not be converted to int] [8 Object of class Closure could not be converted to int] [8 Object of class Closure could not be converted to int] [8 Object of class Closure could not be converted to int] [8 Object of class Closure could not be converted to int] [8 Object of class Closure could not be converted to int] [8 Object of class Closure could not be converted to int] true false false false true false true 0
+closure, int 5: [8 Object of class Closure could not be converted to int] [8 Object of class Closure could not be converted to int] [8 Object of class Closure could not be converted to int] [8 Object of class Closure could not be converted to int] [8 Object of class Closure could not be converted to int] [8 Object of class Closure could not be converted to int] [8 Object of class Closure could not be converted to int] false true false true true false false -1
+int 5, closure: [8 Object of class Closure could not be converted to int] [8 Object of class Closure could not be converted to int] [8 Object of class Closure could not be converted to int] [8 Object of class Closure could not be converted to int] [8 Object of class Closure could not be converted to int] [8 Object of class Closure could not be converted to int] [8 Object of class Closure could not be converted to int] false true false false false true true 1
+closure, float 1.5: [8 Object of class Closure could not be converted to float] [8 Object of class Closure could not be converted to float] [8 Object of class Closure could not be converted to float] [8 Object of class Closure could not be converted to float] [8 Object of class Closure could not be converted to float] [8 Object of class Closure could not be converted to float] [8 Object of class Closure could not be converted to float] false true false true true false false -1
+float 1.5, closure: [8 Object of class Closure could not be converted to float] [8 Object of class Closure could not be converted to float] [8 Object of class Closure could not be converted to float] [8 Object of class Closure could not be converted to float] [8 Object of class Closure could not be converted to float] [8 Object of class Closure could not be converted to float] [8 Object of class Closure could not be converted to float] false true false false false true true 1
+closure, NAN: [8 Object of class Closure could not be converted to float] [8 Object of class Closure could not be converted to float] [8 Object of class Closure could not be converted to float] [8 Object of class Closure could not be converted to float] [8 Object of class Closure could not be converted to float] [8 Object of class Closure could not be converted to float] [8 Object of class Closure could not be converted to float] false true false false false false false 1
+NAN, closure: [8 Object of class Closure could not be converted to float] [8 Object of class Closure could not be converted to float] [8 Object of class Closure could not be converted to float] [8 Object of class Closure could not be converted to float] [8 Object of class Closure could not be converted to float] [8 Object of class Closure could not be converted to float] [8 Object of class Closure could not be converted to float] false true false false false false false 1
+closure, 'abc': false true false false false true true 1
+'abc', closure: false true false true true false false -1
+closure, '5': false true false false false true true 1
+'5', closure: false true false true true false false -1
+closure, '': false true false false false true true 1
+'', closure: false true false true true false false -1
+closure, null: false true false false false true true 1
+null, closure: false true false true true false false -1
+closure, true: true false false false true false true 0
+true, closure: true false false false true false true 0
+closure, false: false true false false false true true 1
+false, closure: false true false true true false false -1
+closure, list: false true false false false true true 1
+list, closure: false true false true true false false -1
+closure, empty: false true false false false true true 1
+empty, closure: false true false true true false false -1
+throws: Exception: no string Exception: no string false Exception: no string Exception: no string Exception: no string Exception: no string Exception: no string
+throws, number: [8 Object of class T could not be converted to int] [8 Object of class T could not be converted to int] [8 Object of class T could not be converted to int] [8 Object of class T could not be converted to int] [8 Object of class T could not be converted to int] [8 Object of class T could not be converted to int] [8 Object of class T could not be converted to int] true false false false true false true 0
+-- objects
+same class: true false false false true false true 0
+other class: false true false false false false false 1
+enums: false true false false false false false 1
+enum itself: true false true false true false true 0
+uninitialised: true false false false true false true 0
+one initialised: false true false false false false false 1
+initialised, not: false true false false false false false 1
+unset: false true false false false false false 1
+dynamic: false true false true true false false -1
+dynamic, more: false true false false false true true 1
+dynamic, other: false true false false false false false 1
+-- inside arrays and objects
+(5)(5)(5)(5)(5)(5)(5)true false false false true false true 0
+(5)(5)(5)(5)(5)(5)(5)true false false false true false true 0
+[8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] true false false false true false true 0
+(5)(5)(5)(5)(5)(5)(5)true false false false true false true 0
+(5)(5)(5)(5)(5)(5)(5)true false false false true false true 0
+(5)[8 Object of class P could not be converted to int] (5)[8 Object of class P could not be converted to int] (5)[8 Object of class P could not be converted to int] (5)[8 Object of class P could not be converted to int] (5)[8 Object of class P could not be converted to int] (5)[8 Object of class P could not be converted to int] (5)[8 Object of class P could not be converted to int] true false false false true false true 0
+-- where values are compared
+[8 Object of class P could not be converted to int] if
+[8 Object of class P could not be converted to int] not less
+[8 Object of class P could not be converted to int] (5)S
+(abc)(abc)abc
+(5)(5)(5)[8 Object of class P could not be converted to int] (4)(5)(5)[true,true,true,1,[0,2]]
+[8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] (5)[false,false,true,true,false,true]
+(c)(a)(a)(c)a,b,c
+[8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] P,int,int
+(a)(a)(a)2
+[8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] [8 Object of class P could not be converted to int] int
+Exception: no string
+Exception: no string
+[false,"changed",true]
+"changed"
+true "changed"
+[true,2,2]
+1caught 6
+2caught 6
