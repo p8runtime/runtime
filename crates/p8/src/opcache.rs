@@ -409,6 +409,7 @@ impl CodeCache for crate::Compiler {
                 let stale = opcache.settings.validate_timestamps && mtime(&real) != entry.stats.timestamp;
                 if force || !opcache.settings.validate_timestamps || stale {
                     kept.remove(&real);
+                    self.let_go();
                 }
             }
         }

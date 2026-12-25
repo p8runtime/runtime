@@ -1039,7 +1039,7 @@ impl Context<'_> {
                             };
                         }
                         let by_ref = match clo.sites[(imm & 0xffff) as usize].get() {
-                            Some(&Callee::User(f)) => self.codes[f as usize].param_by_ref(n),
+                            Some(&Callee::User(f)) => self.codes()[f as usize].param_by_ref(n),
                             Some(&Callee::Builtin(i)) => self.isolate.registry.by_ref(i, n),
                             Some(Callee::Constant(_)) => false,
                             None => miss!(),
@@ -1749,7 +1749,7 @@ impl Context<'_> {
                         ops!(a, b, c, imm);
                         let n = usize::from(c);
                         let by_ref = match clo.sites[imm as usize].get() {
-                            Some(&Callee::User(f)) => self.codes[f as usize].param_by_ref(n),
+                            Some(&Callee::User(f)) => self.codes()[f as usize].param_by_ref(n),
                             Some(&Callee::Builtin(i)) => self.isolate.registry.by_ref(i, n),
                             Some(Callee::Constant(_)) => false,
                             None => out!((Reg::from(a), imm as u16, c), |cx, regs, clo, base, _, at, ops| cx.func_arg_by_ref_ops(regs, clo, base, at, ops)),

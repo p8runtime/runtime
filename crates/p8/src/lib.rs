@@ -102,6 +102,7 @@ impl Platform {
             compiler: Arc::new(Compiler {
                 registry: Arc::new(Registry::new(extensions)),
                 cache: None,
+                let_go: AtomicUsize::new(0),
                 loading: Mutex::default(),
                 files: None,
                 package: None,
@@ -294,7 +295,7 @@ impl Platform {
         if let Some(code) = self.compiler.native {
             inner.set_native(code);
         }
-        Isolate { inner, compiler: Arc::clone(&self.compiler) }
+        Isolate { inner, compiler: Arc::clone(&self.compiler), let_go: 0 }
     }
 
     /// Compile a file's source.
@@ -324,6 +325,8 @@ pub fn compiled_on_this_thread() -> usize {
 struct Compiler {
     registry: Arc<Registry>,
     cache: Option<Mutex<HashMap<String, Kept>>>,
+    /// How many times `cache` let a program go.
+    let_go: AtomicUsize,
     /// The files being loaded now, each with the lock its loader holds
     /// (see `Compiler::file`).
     loading: Mutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -449,9 +452,16 @@ impl Compiler {
                     return Some(Arc::clone(&entry.program));
                 }
                 kept.remove(file);
+                self.let_go();
             }
         }
         None
+    }
+
+    /// A kept program was let go (its file changed): every isolate lets go
+    /// of what it made of it (`Isolate::new_context`).
+    fn let_go(&self) {
+        self.let_go.fetch_add(1, Ordering::Relaxed);
     }
 
     /// `file` loaded (from the package, the file cache, or compiled), and
@@ -520,6 +530,7 @@ impl Compiler {
             && let Some(cache) = &self.cache
         {
             cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            self.let_go();
         }
     }
 
@@ -670,6 +681,8 @@ pub enum ErrorKind {
 pub struct Isolate {
     inner: p8_interp::Isolate,
     compiler: Arc<Compiler>,
+    /// `Compiler::let_go` when it last did too.
+    let_go: usize,
 }
 
 impl Isolate {
@@ -677,6 +690,22 @@ impl Isolate {
     /// (a host's watchdog holds one).
     pub fn interrupt_handle(&self) -> InterruptHandle {
         self.inner.interrupt_handle()
+    }
+
+    /// Keep the classes a request links for the next one that declares the
+    /// same: for a server's worker, before any request. (Not one that runs
+    /// a router script, whose request hands its arrays on to the next.)
+    ///
+    /// When a PHP file that already ran is replaced by one with other code,
+    /// the next request links its classes again, once; a file written for
+    /// the first time (a template compiled when first shown) costs nothing.
+    pub fn keep_classes(&mut self) {
+        self.inner.keep_classes();
+    }
+
+    /// How many linked classes this isolate keeps now.
+    pub fn kept_classes(&self) -> usize {
+        self.inner.kept_classes()
     }
 
     /// Every built-in class and how many static properties it has (None:
@@ -691,6 +720,11 @@ impl Isolate {
     /// isolate until it is dropped, which ends the request.
     pub fn new_context<'i>(&'i mut self, host: &'i mut dyn Host) -> Context<'i> {
         self.compiler.begin_request();
+        let let_go = self.compiler.let_go.load(Ordering::Relaxed);
+        if self.let_go != let_go {
+            self.let_go = let_go;
+            self.inner.forget_code();
+        }
         let mut inner = self.inner.new_context(host);
         inner.set_loader(Rc::new(Load(Arc::clone(&self.compiler))));
         Context { inner, warnings: Vec::new(), uploads: Vec::new() }

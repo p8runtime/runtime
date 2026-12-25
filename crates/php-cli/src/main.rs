@@ -187,6 +187,9 @@ fn php(cli: Cli) -> i32 {
     // Deep PHP recursion needs a deep native stack.
     on_deep_stack(move || {
         let mut isolate = platform.new_isolate();
+        if repeat > 1 {
+            isolate.keep_classes();
+        }
         // max_execution_time (0, the CLI's default: none): a watchdog
         // ends the run with PHP's fatal error once it has run that long.
         // (set_time_limit() calls are not followed yet.) Where there are
