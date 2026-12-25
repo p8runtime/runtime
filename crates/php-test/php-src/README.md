@@ -46,6 +46,12 @@ and lost, and a table of the areas that changed. A lost test makes it exit
   and what p8 printed, as `.tmp/out/<test path>.exp` and `.out`.
 - `-v`: print the expected and actual output of failures inline.
 
+`--again` runs each test's script twice as two requests of one worker and
+judges what the second printed. A test that passes only without it is one
+whose script leaves something behind for itself: in a file or a database,
+which PHP's second request would find too, or in p8's worker, which is a bug.
+Compare it with a run of the same binary without it (`--outputs` for both).
+
 Tests not run keep their recorded state in the target total.
 
 `--write` records a full run in the suite's `results.txt` and `run.json`,

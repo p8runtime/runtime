@@ -448,12 +448,13 @@ impl Context<'_> {
         self.out.send_head();
     }
 
-    /// What the main script returned (once): `return false;` in a router.
-    pub fn take_main_return(&mut self) -> Option<Value> {
-        self.main_return.take()
+    /// The main script about to run is a router: if it returns false, the
+    /// request arrays it leaves outlive the request (`take_carry`).
+    pub fn hand_on(&mut self) {
+        self.hands_on = true;
     }
 
-    /// The request arrays a main script that returned false left (once).
+    /// The request arrays a router that returned false left (once).
     pub fn take_carry(&mut self) -> Option<RequestGlobals> {
         self.carry.take()
     }
@@ -2685,12 +2686,11 @@ impl Context<'_> {
                         // fiber's first): shutdown functions and destructors,
                         // with its globals still there.
                         self.script_end(regs)?;
-                        if v.as_bool() == Some(false) {
+                        if self.hands_on && v.as_bool() == Some(false) {
                             // A router declining the request: the script that
                             // serves it sees the request arrays as it left them.
                             self.carry = Some(self.capture_request_globals(&regs[base..], func));
                         }
-                        self.main_return = Some(v.clone());
                     }
                     if let Some(g) = self.frames.last_mut().and_then(|f| f.take_generator()) {
                         self.finish(&g, v);

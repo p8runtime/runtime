@@ -1037,7 +1037,7 @@ impl Server {
     }
 
     /// Run a PHP file as a request of its own (the router, or the target).
-    fn execute(&mut self, isolate: &mut p8::Isolate, conn: &mut Conn, file: &Path, request: &p8::Request, chdir: bool, carried: Option<p8::Carried>) -> Ran {
+    fn execute(&mut self, isolate: &mut p8::Isolate, conn: &mut Conn, file: &Path, request: &p8::Request, router: bool, carried: Option<p8::Carried>) -> Ran {
         let script = self.compile(file);
         self.watchdog.arm(self.s.limit);
         let mut context = isolate.new_context(conn);
@@ -1050,7 +1050,7 @@ impl Server {
         // started in. The directory is the request's own (#459, PHP's
         // virtual cwd): a chdir() in it is seen by no other request, on
         // this worker or another, and the process's never moves.
-        if chdir && let Some(dir) = file.parent() {
+        if !router && let Some(dir) = file.parent() {
             context.set_working_dir(if dir.as_os_str().is_empty() { Path::new(".") } else { dir });
         }
         for (name, value) in &self.s.ini {
@@ -1059,7 +1059,7 @@ impl Server {
         context.serve(request, carried);
         match script {
             Ok(script) => {
-                let status = context.run(&script);
+                let status = if router { context.run_router(&script) } else { context.run(&script) };
                 // Past the hard limit PHP writes its line to stderr and the
                 // process ends (zend_mm_hard_limit_error, Zend/zend_alloc.c:484,
                 // `_exit(137)`): the line goes out here, the same one `p8
@@ -1192,7 +1192,7 @@ impl Server {
         let mut carried = None;
         if let Some(router) = self.s.router.clone() {
             let p8req = self.p8_request(incoming, &resolved, true);
-            let ran = self.execute(isolate, conn, Path::new(&router), &p8req, false, None);
+            let ran = self.execute(isolate, conn, Path::new(&router), &p8req, true, None);
             if self.died {
                 self.log_died(incoming);
                 return;
@@ -1216,7 +1216,7 @@ impl Server {
             return;
         }
         let p8req = self.p8_request(incoming, &resolved, false);
-        let ran = self.execute(isolate, conn, &to_path(&path), &p8req, true, carried);
+        let ran = self.execute(isolate, conn, &to_path(&path), &p8req, false, carried);
         if self.died {
             self.log_died(incoming);
             return;
