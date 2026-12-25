@@ -104,6 +104,19 @@ foreach ($others as $label => $o) {
 show("null itself", fn() => chain(null));
 show("undefined variable", function () { return $nothing->b->c; });
 
+// The same closure's code in a scope that may read them, then in one that
+// may not: the first property, then the second.
+$own = static fn($o) => $o->own->c;
+$secret = static fn($o) => $o->b->hidden;
+foreach ([[$own, Holder::class], [$secret, Leaf::class]] as [$read, $class]) {
+    foreach ([$class, $class, Magic::class, $class] as $scope) {
+        $in = Closure::bind($read, null, $scope);
+        for ($i = 0; $i < 2; $i++) {
+            show("read in $scope", fn() => $in($holder));
+        }
+    }
+}
+
 // Unset, either of them; a reference in either slot.
 $o = new Holder(new Leaf("unset"));
 unset($o->b->c);

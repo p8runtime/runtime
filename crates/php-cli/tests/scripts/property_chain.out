@@ -80,6 +80,22 @@ a magic holder: [__get b]"made"
 a magic holder, quiet: [__get b]"made"
 null itself: [Attempt to read property "b" on null, line 61][Attempt to read property "c" on null, line 61]null
 undefined variable: [Undefined variable $nothing, line 105][Attempt to read property "b" on null, line 105][Attempt to read property "c" on null, line 105]null
+read in Holder: "leaf"
+read in Holder: "leaf"
+read in Holder: "leaf"
+read in Holder: "leaf"
+read in Magic: Error Cannot access private property Holder::$own, line 109
+read in Magic: Error Cannot access private property Holder::$own, line 109
+read in Holder: "leaf"
+read in Holder: "leaf"
+read in Leaf: "hidden"
+read in Leaf: "hidden"
+read in Leaf: "hidden"
+read in Leaf: "hidden"
+read in Magic: Error Cannot access protected property Leaf::$hidden, line 110
+read in Magic: Error Cannot access protected property Leaf::$hidden, line 110
+read in Leaf: "hidden"
+read in Leaf: "hidden"
 second unset: [Undefined property: Leaf::$c, line 61][Undefined property: Leaf::$c, line 36][null,null,"nothing"]
 first unset: [Undefined property: Holder::$b, line 61][Attempt to read property "c" on null, line 61]["nothing",null]
 references: ["through","through"]
