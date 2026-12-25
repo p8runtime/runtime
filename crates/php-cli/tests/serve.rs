@@ -956,6 +956,32 @@ echo session_id(); session_destroy();";
     }
 }
 
+/// parse_str() and mb_parse_str() take a name of any depth on a worker's
+/// stack, and leave out what PHP leaves out; the other worker answers.
+#[test]
+fn parse_str_reads_names_within_the_requests_limits() {
+    let names = r#"<?php
+function levels($v) { $n = 0; while (is_array($v)) { $n++; $v = reset($v); } return $n; }
+foreach (['parse_str', 'mb_parse_str'] as $f) {
+    $f(file_get_contents('php://input'), $o);
+    echo implode(',', array_keys($o)), ' ', levels($o), "\n";
+}
+"#;
+    let dir = site("names", &[("names.php", names), ("page.php", "<?php echo 'page';")]);
+    let serve = Serve::start_with(&dir, &["--workers", "2"]);
+    // What PHP 8.6.1's own server answers.
+    for (levels, expected) in [(64, "a,z 65\na,z 65\n"), (65, "z 1\nz 1\n"), (200_000, "z 1\nz 1\n")] {
+        let body = format!("a{}=1&z=2", "[]".repeat(levels));
+        let mut stream = TcpStream::connect(("127.0.0.1", serve.port)).expect("connect");
+        stream.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+        write!(stream, "PUT /names.php HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}", body.len()).expect("send");
+        assert_eq!(fetch(serve.port, "/page.php").1, "page");
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).expect("a whole response");
+        assert_eq!(text(&response).split_once("\r\n\r\n").expect("a head and a body").1, expected, "{levels} levels");
+    }
+}
+
 /// No built-in class of any extension p8 loads has a static property: a
 /// worker keeps these classes from request to request, and what one
 /// request wrote to a static property the next would read.

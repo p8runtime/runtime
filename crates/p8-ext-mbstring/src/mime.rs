@@ -8,10 +8,9 @@ use crate::funcs::{R, arg_error, bool_arg, convert, encoding_arg, http_output, i
 use crate::gendata::QENCODE;
 use p8_runtime::ext::{Ctx, Throw};
 use p8_runtime::array::PhpArray;
+use p8_runtime::input;
 use p8_runtime::string::PhpStr;
 use p8_runtime::value::Value;
-use std::cell::RefCell;
-use std::rc::Rc;
 
 fn needs_q(c: u8) -> bool {
     c > 0x7F || c == b'=' || QENCODE[c as usize] != 0
@@ -354,60 +353,27 @@ pub fn mb_decode_mimeheader(ctx: &mut dyn Ctx, args: &mut [Value]) -> R {
     out(buf)
 }
 
-/// php_url_decode: '+' is a space and %XX a byte.
-fn url_decode(s: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(s.len());
-    let mut i = 0;
-    while i < s.len() {
-        match s[i] {
-            b'+' => out.push(b' '),
-            b'%' if i + 2 < s.len() && s.get(i + 1).and_then(|&c| (c as char).to_digit(16)).is_some() && s.get(i + 2).and_then(|&c| (c as char).to_digit(16)).is_some() => {
-                out.push((((s[i + 1] as char).to_digit(16).unwrap() << 4) | (s[i + 2] as char).to_digit(16).unwrap()) as u8);
-                i += 2;
-            }
-            c => out.push(c),
-        }
-        i += 1;
-    }
-    out
-}
-
-fn url_encode(s: &[u8], out: &mut Vec<u8>) {
-    for &c in s {
-        if c.is_ascii_alphanumeric() {
-            out.push(c);
-        } else {
-            out.push(b'%');
-            out.push(b"0123456789ABCDEF"[(c >> 4) as usize]);
-            out.push(b"0123456789ABCDEF"[(c & 15) as usize]);
-        }
-    }
-}
-
 pub fn mb_parse_str(ctx: &mut dyn Ctx, args: &mut [Value]) -> R {
     let query = str_arg(args, 0);
+    let query = input::c_str(&query);
     let list = crate::funcs::http_input_list(ctx);
     let to = internal(ctx);
     // Split into names and values, URL-decoded, as the input handler does.
     let mut parts: Vec<Vec<u8>> = Vec::new();
-    let seps: Vec<u8> = match ctx.ini_get(b"arg_separator.input").as_ref().and_then(Value::as_str) {
-        Some(s) if !s.is_empty() => s.as_bytes().to_vec(),
-        _ => b"&".to_vec(),
-    };
+    let seps = input::separators(ctx);
     for var in query.split(|c| seps.contains(c)).filter(|v| !v.is_empty()) {
-        match var.iter().position(|&c| c == b'=') {
-            Some(eq) => {
-                parts.push(url_decode(&var[..eq]));
-                parts.push(url_decode(&var[eq + 1..]));
-            }
-            None => {
-                parts.push(url_decode(var));
-                parts.push(Vec::new());
-            }
-        }
+        let (name, value) = var.iter().position(|&c| c == b'=').map_or((var, &b""[..]), |eq| (&var[..eq], &var[eq + 1..]));
+        parts.push(input::url_decode(name, false));
+        parts.push(input::url_decode(value, false));
+    }
+    let limits = input::Limits::of(ctx);
+    let too_many = parts.len() as i64 > limits.variables.saturating_mul(2);
+    if too_many {
+        input::warn(ctx, "mb_parse_str", input::Over::Variables(limits.variables));
+        parts.clear();
     }
     // Which encoding the input is in: the only candidate, else the best of them.
-    let from: Option<Option<&'static enc::Enc>> = if query.is_empty() {
+    let from: Option<Option<&'static enc::Enc>> = if query.is_empty() || too_many {
         None
     } else if list.is_empty() {
         Some(None)
@@ -424,33 +390,20 @@ pub fn mb_parse_str(ctx: &mut dyn Ctx, args: &mut [Value]) -> R {
             }
         }
     };
-    let mut rebuilt: Vec<u8> = Vec::new();
-    for (i, pair) in parts.chunks(2).enumerate() {
-        if i > 0 {
-            rebuilt.push(seps[0]);
+    if let Some(Some(f)) = from {
+        for part in &mut parts {
+            *part = convert(ctx, part, to, f);
         }
-        let conv: Vec<Vec<u8>> = pair
-            .iter()
-            .map(|x| match from {
-                Some(Some(f)) => convert(ctx, x, to, f),
-                _ => x.clone(),
-            })
-            .collect();
-        // The input handler drops a variable name's leading spaces.
-        let name = &conv[0];
-        let name = &name[name.iter().take_while(|&&c| c == b' ').count()..];
-        url_encode(name, &mut rebuilt);
-        rebuilt.push(b'=');
-        url_encode(&conv[1], &mut rebuilt);
     }
-    let cell = Rc::new(RefCell::new(Value::array(PhpArray::new())));
-    if !rebuilt.is_empty() {
-        let mut a = [Value::str(PhpStr::new(rebuilt)), Value::reference(Rc::clone(&cell))];
-        ctx.call(&Value::str("parse_str"), &mut a)?;
+    let mut result = PhpArray::new();
+    for pair in parts.chunks_exact_mut(2) {
+        let value = Value::str(PhpStr::new(std::mem::take(&mut pair[1])));
+        if let Err(o) = input::register_variable(&mut result, &pair[0], value, false, limits.nesting) {
+            input::warn(ctx, "mb_parse_str", o);
+        }
     }
-    let result = cell.borrow().clone();
     if let Some(r) = args.get(1).and_then(Value::as_reference) {
-        *r.borrow_mut() = result;
+        *r.borrow_mut() = Value::array(result);
     }
     // The encoding the input was identified as; "pass" (no conversion) counts.
     *ctx.state("mb_http_identify") = match from {
