@@ -14,6 +14,7 @@ pub mod frozen;
 pub mod gc;
 pub mod glob;
 pub mod info;
+pub mod input;
 pub mod ini;
 pub mod lent;
 pub mod number;

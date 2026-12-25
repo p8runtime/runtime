@@ -108,6 +108,12 @@ struct Cli {
     /// and what p8 printed, as <DIR>/<test path>.exp and .out
     #[arg(long, requires = "suite")]
     outputs: Option<PathBuf>,
+
+    /// Run each test's script twice as two requests of one worker (`p8
+    /// --again`) and judge what the second printed: what a request leaves
+    /// to the next shows up as a test that passes only without this.
+    #[arg(long, conflicts_with = "write")]
+    again: bool,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -329,7 +335,7 @@ fn run_all(cli: &Cli, php: PathBuf, files: &[PathBuf]) -> anyhow::Result<Vec<Tes
         memory: cli.memory_mb << 20,
         processes: cli.max_processes,
     };
-    let mut executor = PhptExecutor::new(php, limits);
+    let mut executor = PhptExecutor::new(php, limits, cli.again);
     let wanted: BTreeSet<&str> = tests
         .iter()
         .flatten()
