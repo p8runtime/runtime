@@ -947,6 +947,59 @@ echo leave(6000);";
     assert!(native_entries(&mut native) >= 35, "{:?}", native.log());
 }
 
+/// Pages whose main script ends with `return false;`: what a router says
+/// to `p8 -S`, and nothing to a server that has none. One keeps objects in
+/// its own class's static property, one in cycles.
+const RETURNS_FALSE: [(&str, &str); 2] = [
+    (
+        "singleton.php",
+        "<?php class One { static $it; static $all = []; static $n = 1; public $me; public $pad;
+static function get() { return self::$it ??= new self; }
+static function fill($n) { for ($i = 0; $i < $n; $i++) { $o = new One; $o->pad = [$i]; self::$all[] = $o; } return $n; } }
+echo One::$n, count(One::$all), var_export(One::$it, true), isset($left) ? 'left' : 'new';
+One::get()->me = One::get(); One::$n = One::fill(6000); $left = $_GET['left'] = One::get(); return false;",
+    ),
+    (
+        "cycles.php",
+        "<?php class Two { public $me; public $pad; static $n = 1; }
+function leave($n) { for ($i = 0; $i < $n; $i++) { $o = new Two; $o->me = $o; $o->pad = [$i]; } return $n; }
+echo Two::$n, isset($_GET['left']) ? 'left' : 'new'; Two::$n = leave(6000); $_GET['left'] = $o = new Two; $o->me = $o; return false;",
+    ),
+];
+
+/// One worker of `serve` answers each of `RETURNS_FALSE` as if it were the
+/// first, again and again, its resident memory staying what it was.
+fn returning_false_leaves_nothing(serve: &Serve) {
+    for (page, first) in [("/singleton.php", "10NULLnew"), ("/cycles.php", "1new")] {
+        let request = |n: usize| (0..n).for_each(|_| assert_eq!(fetch(serve.port, page).1, first));
+        request(5);
+        let warm = resident_kib(serve.child.id());
+        request(30);
+        let after = resident_kib(serve.child.id());
+        assert!(after <= warm + 8192, "{page}: resident memory grew from {warm} KiB to {after} KiB over 30 requests");
+    }
+}
+
+#[test]
+fn a_page_that_returns_false_leaves_nothing() {
+    let dir = site("returns_false", &RETURNS_FALSE);
+    returning_false_leaves_nothing(&Serve::start_with(&dir, &["--workers", "1"]));
+    // (`p8 -S` without a router script has none to say it to either.)
+    let mut command = Command::new(env!("CARGO_BIN_EXE_p8"));
+    command.args(["-S", "127.0.0.1:0", "-t", dir.to_str().expect("utf-8")]);
+    returning_false_leaves_nothing(&Serve::spawn(command));
+}
+
+#[test]
+fn a_native_page_that_returns_false_leaves_nothing() {
+    let dir = site("native_returns_false", &RETURNS_FALSE);
+    let exe = dir.with_file_name("native-returns-false-app");
+    native_executable(&dir, &exe);
+    let mut native = serve_native(&exe, &dir, &["--workers", "1"]);
+    returning_false_leaves_nothing(&native);
+    assert!(native_entries(&mut native) >= 70, "{:?}", native.log());
+}
+
 /// `p8 compile <dir> --native <exe> --serve`, with the runtime library the
 /// gates build beside p8.
 fn native_executable(dir: &Path, exe: &Path) {

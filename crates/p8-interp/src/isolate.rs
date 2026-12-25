@@ -448,7 +448,7 @@ impl Isolate {
             main_cvs: None,
             out: Output { buffers: Vec::new(), host, started: false, response: Default::default(), head_sent: false, running: None },
             request: None,
-            main_return: None,
+            hands_on: false,
             carry: None,
             _leftovers: Leftovers { ids: Rc::clone(&ids), resources: Rc::clone(&resource_ids) },
             output_start: None,
@@ -771,9 +771,10 @@ pub struct Context<'i> {
     pub(crate) cwd: std::path::PathBuf,
     /// The request arrays a web host gives ([`Context::serve`]).
     pub(crate) request: Option<RequestGlobals>,
-    /// What the main script returned (a router script's answer).
-    pub(crate) main_return: Option<Value>,
-    /// The request arrays as a main script that returned false left them.
+    /// Whether the main script is a router, whose request arrays go to the
+    /// next script when it returns false ([`Context::hand_on`]).
+    pub(crate) hands_on: bool,
+    /// The request arrays as a router that returned false left them.
     pub(crate) carry: Option<RequestGlobals>,
     /// Last, so that it goes when everything else here has (never read:
     /// its drop is what it is for).
