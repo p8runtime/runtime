@@ -1131,37 +1131,9 @@ fn interval_format(_: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]) -> Re
 /// DateInterval::createFromDateString(string $datetime): "1 day", "2 weeks"...
 fn interval_from_string(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
     let text = String::from_utf8_lossy(str_arg(args, 0).as_bytes()).into_owned();
-    // The parts a relative text moves, measured from a fixed date.
-    let base = 0;
-    let Some(after) = crate::dates::resolve(&text, base, Zone::Fixed(0)) else {
+    let Some((p, us)) = crate::dates::relative_parts(&text) else {
         return Err(ctx.throw("DateMalformedIntervalStringException", format!("Unknown or bad format ({text})")));
     };
-    let mut p = [0i64; 6];
-    let mut us = 0i64;
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let mut k = 0;
-    while k + 1 < words.len() {
-        if let Ok(n) = words[k].trim_start_matches('+').parse::<i64>() {
-            let unit = words[k + 1].to_ascii_lowercase();
-            let unit = unit.trim_end_matches('s');
-            match unit {
-                "year" => p[0] += n,
-                "month" => p[1] += n,
-                "week" => p[2] += 7 * n,
-                "day" => p[2] += n,
-                "hour" => p[3] += n,
-                "minute" | "min" => p[4] += n,
-                "second" | "sec" => p[5] += n,
-                "millisecond" | "msec" | "m" => us += 1000 * n,
-                "microsecond" | "usec" | "µ" | "µsec" => us += n,
-                _ => {}
-            }
-            k += 2;
-        } else {
-            k += 1;
-        }
-    }
-    let _ = after;
     let v = new_interval(ctx, p, us as f64 / 1e6, false, Value::FALSE);
     if let Some(o) = v.as_object() {
         write(o, "from_string", Value::TRUE);

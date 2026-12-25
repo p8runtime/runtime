@@ -549,7 +549,8 @@ struct Parsed {
     date: Option<(i64, i64, i64)>,
     time: Option<(i64, i64, i64)>,
     /// Years, months, days, hours, minutes, seconds, microseconds.
-    rel: [i64; 7],
+    /// Weekdays last: moved as days, but no part of a DateInterval.
+    rel: [i64; 8],
     weekday: Option<(u32, i64)>,
     first_last_day: Option<bool>,
     zone: Option<Zone>,
@@ -598,9 +599,30 @@ fn unit(word: &str) -> Option<(usize, i64)> {
         "second" | "sec" => (5, 1),
         "millisecond" | "msec" => (6, 1000),
         "microsecond" | "usec" | "µsec" => (6, 1),
-        "weekday" => (2, 1),
+        "weekday" => (7, 1),
         _ => return None,
     })
+}
+
+/// The signed number of a relative amount at `start` ("- 5" in
+/// "- 5 seconds"), written with one sign or none, and where it ends:
+/// timelib's relnumber, `[+-]*[ \t]*[0-9]{1,13}`, before a unit. Each `-`
+/// turns the sign. None when a sign doesn't start one.
+fn relative_number(s: &str, start: usize) -> Option<(String, usize)> {
+    let rest = &s[start..];
+    let number = rest.trim_start_matches(['+', '-']);
+    let signs = &rest[..rest.len() - number.len()];
+    let number = number.trim_start_matches([' ', '\t']);
+    let word = number.trim_start_matches(|c: char| c.is_ascii_digit());
+    let digits = &number[..number.len() - word.len()];
+    if signs.is_empty() || !(1..=13).contains(&digits.len()) {
+        return None;
+    }
+    let word = word.trim_start_matches([' ', '\t']);
+    let word = &word[..word.find(|c: char| !c.is_alphabetic()).unwrap_or(word.len())];
+    unit(word)?;
+    let sign = if signs.matches('-').count() % 2 == 1 { "-" } else { "" };
+    Some((format!("{sign}{digits}"), s.len() - number.len() + digits.len()))
 }
 
 /// strtotime's tokens: words, numbers (with their sign), punctuation.
@@ -612,6 +634,11 @@ fn tokens(s: &str) -> Vec<String> {
         let c = b[i];
         if c.is_ascii_whitespace() || c == b',' {
             i += 1;
+            continue;
+        }
+        if let Some((number, end)) = relative_number(s, i) {
+            out.push(number);
+            i = end;
             continue;
         }
         let start = i;
@@ -958,6 +985,13 @@ pub(crate) fn resolve_zone(text: &str, base: i64, zone: Zone) -> Option<(i64, Op
     resolve_moment(text, base, zone).map(|m| (m.ts, m.named))
 }
 
+/// What a text moves by, for a DateInterval: years, months, days, hours,
+/// minutes and seconds; and microseconds.
+pub(crate) fn relative_parts(text: &str) -> Option<([i64; 6], i64)> {
+    let [y, m, d, h, i, s, us, _] = parse(text)?.rel;
+    Some(([y, m, d, h, i, s], us))
+}
+
 /// What a text resolves to, down to the microsecond.
 pub(crate) struct Moment {
     pub ts: i64,
@@ -970,6 +1004,7 @@ pub(crate) struct Moment {
 
 pub(crate) fn resolve_moment(text: &str, base: i64, zone: Zone) -> Option<Moment> {
     let mut p = parse(text)?;
+    p.rel[2] += p.rel[7];
     // Whole seconds of the microsecond move join the seconds.
     p.rel[5] += p.rel[6].div_euclid(1_000_000);
     let us = p.rel[6].rem_euclid(1_000_000);
