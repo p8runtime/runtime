@@ -6,6 +6,7 @@
 //! $PHP_SRC_PATH/ext/standard/var_unserializer.re
 
 use crate::arg;
+use p8_runtime::args::value_name;
 use p8_runtime::array::{EntryHere, Key, PhpArray};
 use p8_runtime::ext::{Builtin, Ctx, Throw};
 use p8_runtime::number::{Precision, float_to_string};
@@ -322,7 +323,7 @@ pub(crate) fn serialized(ctx: &mut dyn Ctx, v: &Value) -> Result<Vec<u8>, Throw>
 /// offset after it; None where it is not one (Err: what an autoloader
 /// threw).
 pub(crate) fn read_value(ctx: &mut dyn Ctx, data: &[u8]) -> Result<Option<(Value, usize)>, Throw> {
-    let mut r = Reader::new(data, None);
+    let mut r = Reader::new(data, None, max_depth(ctx));
     match r.read(ctx) {
         Ok(v) => Ok(Some((v, r.at))),
         Err(Bad::At(_)) => Ok(None),
@@ -363,8 +364,8 @@ pub struct Unserializer<'a> {
 }
 
 impl<'a> Unserializer<'a> {
-    pub fn new(data: &'a [u8]) -> Unserializer<'a> {
-        Unserializer { r: Reader::new(data, None) }
+    pub fn new(ctx: &dyn Ctx, data: &'a [u8]) -> Unserializer<'a> {
+        Unserializer { r: Reader::new(data, None, max_depth(ctx)) }
     }
 
     /// The offset the next value is read from.
@@ -432,6 +433,15 @@ struct Reader<'a> {
     refs: Vec<usize>,
     allowed: Option<Vec<Vec<u8>>>,
     wakeups: Vec<(Rc<Object>, Option<PhpArray>)>,
+    /// How many arrays and objects the value at the offset is in, and how
+    /// many it may be in (`unserialize_max_depth`; 0 or less: any).
+    depth: i64,
+    max_depth: i64,
+}
+
+/// The unserialize_max_depth setting.
+fn max_depth(ctx: &dyn Ctx) -> i64 {
+    ctx.ini_get(b"unserialize_max_depth").and_then(|v| v.to_php_string()).map_or(4096, |s| p8_runtime::ini::quantity(s.as_bytes()))
 }
 
 /// Why unserialize stopped: at an offset PHP reports, or an exception
@@ -448,8 +458,28 @@ impl From<Throw> for Bad {
 }
 
 impl<'a> Reader<'a> {
-    fn new(s: &'a [u8], allowed: Option<Vec<Vec<u8>>>) -> Reader<'a> {
-        Reader { s, at: 0, values: Vec::new(), refs: Vec::new(), allowed, wakeups: Vec::new() }
+    fn new(s: &'a [u8], allowed: Option<Vec<Vec<u8>>>, max_depth: i64) -> Reader<'a> {
+        Reader { s, at: 0, values: Vec::new(), refs: Vec::new(), allowed, wakeups: Vec::new(), depth: 0, max_depth }
+    }
+
+    /// Into an array or an object, `depth` one more; Err past `max_depth`.
+    fn enter(&mut self) -> Result<(), Bad> {
+        if self.max_depth > 0 && self.depth >= self.max_depth {
+            return Err(Bad::At(self.at));
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
+    /// `enter`, with PHP's warning.
+    fn enter_or_warn(&mut self, ctx: &mut dyn Ctx) -> Result<(), Bad> {
+        self.enter().inspect_err(|_| {
+            let function = ctx.builtin_name();
+            ctx.warn(&format!(
+                "{function}(): Maximum depth of {} exceeded. The depth limit can be changed using the max_depth unserialize() option or the unserialize_max_depth ini setting",
+                self.max_depth
+            ));
+        })
     }
 
     /// The value at the offset, as unserialize() returns it: where an
@@ -457,8 +487,9 @@ impl<'a> Reader<'a> {
     /// one the value itself is, if it is that, is the value in it).
     fn read(&mut self, ctx: &mut dyn Ctx) -> Result<Value, Bad> {
         self.refs.clear();
+        self.depth = 0;
         if self.s[self.at.min(self.s.len())..].windows(2).any(|w| w == b"R:") {
-            let mut skim = Reader::new(self.s, None);
+            let mut skim = Reader::new(self.s, None, self.max_depth);
             skim.at = self.at;
             let mut count = self.values.len();
             // (Where it is not well formed, the read below says where; the
@@ -469,6 +500,12 @@ impl<'a> Reader<'a> {
         }
         let v = self.value(ctx)?;
         Ok(if v.is_reference() { v.deref() } else { v })
+    }
+
+    /// How many elements or properties follow; Err for a negative number.
+    fn count(&mut self) -> Result<i64, Bad> {
+        let n = self.int(b':')?;
+        if n < 0 { Err(Bad::At(self.at)) } else { Ok(n) }
     }
 
     /// The value at the offset read as value() reads it, for the numbers
@@ -505,8 +542,11 @@ impl<'a> Reader<'a> {
                     self.bytes()?;
                     self.expect(b':')?;
                 }
-                let n = self.int(b':')?;
+                let n = self.count()?;
                 self.expect(b'{')?;
+                if n > 0 {
+                    self.enter()?;
+                }
                 for _ in 0..n {
                     // A key (an int or a string) is not counted.
                     if !matches!(self.s.get(self.at), Some(b'i' | b's')) {
@@ -515,6 +555,9 @@ impl<'a> Reader<'a> {
                     self.skim(count, refs)?;
                     *count -= 1;
                     self.skim(count, refs)?;
+                }
+                if n > 0 {
+                    self.depth -= 1;
                 }
                 self.expect(b'}')?;
             }
@@ -572,12 +615,11 @@ impl<'a> Reader<'a> {
 
     /// A length-prefixed quoted string's bytes, in the input (no copy).
     fn bytes(&mut self) -> Result<&'a [u8], Bad> {
-        let len = self.int(b':')? as usize;
+        let len = self.int(b':')?;
         self.expect(b'"')?;
-        let end = self.at + len;
-        if end > self.s.len() {
+        let Some(end) = usize::try_from(len).ok().and_then(|n| self.at.checked_add(n)).filter(|&end| end <= self.s.len()) else {
             return Err(Bad::At(self.at));
-        }
+        };
         let s: &'a [u8] = self.s;
         let out = &s[self.at..end];
         self.at = end;
@@ -646,13 +688,18 @@ impl<'a> Reader<'a> {
                 }
             }
             b'a' => {
-                let n = self.int(b':')?;
+                let n = self.count()?;
                 self.expect(b'{')?;
                 let mut a = PhpArray::new();
-                for _ in 0..n {
-                    let k = self.key(ctx)?;
-                    let v = self.value(ctx)?;
-                    a.insert(k, v);
+                // (An empty one is no level: PHP does not read into it.)
+                if n > 0 {
+                    self.enter_or_warn(ctx)?;
+                    for _ in 0..n {
+                        let k = self.key(ctx)?;
+                        let v = self.value(ctx)?;
+                        a.insert(k, v);
+                    }
+                    self.depth -= 1;
                 }
                 self.expect(b'}')?;
                 Value::array(a)
@@ -691,7 +738,7 @@ impl<'a> Reader<'a> {
             b'O' => {
                 let name = self.bytes()?;
                 self.expect(b':')?;
-                let n = self.int(b':')?;
+                let n = self.count()?;
                 self.expect(b'{')?;
                 let allowed = self.allowed.as_ref().is_none_or(|list| list.iter().any(|c| c.eq_ignore_ascii_case(name)));
                 let class = if allowed { object_class(ctx, name).map_err(|t| t.map_or(Bad::At(start), Bad::Threw))? } else { None };
@@ -712,6 +759,7 @@ impl<'a> Reader<'a> {
                 }
                 let custom = !incomplete && o.class.method(b"__unserialize").is_some();
                 let mut data = PhpArray::new();
+                self.enter_or_warn(ctx)?;
                 for _ in 0..n {
                     let k = self.key(ctx)?;
                     let v = self.value(ctx)?;
@@ -721,6 +769,7 @@ impl<'a> Reader<'a> {
                         set_property(ctx, &o, k, v)?;
                     }
                 }
+                self.depth -= 1;
                 self.expect(b'}')?;
                 if custom {
                     self.wakeups.push((Rc::clone(&o), Some(data)));
@@ -865,22 +914,48 @@ fn set_property(ctx: &mut dyn Ctx, o: &Object, key: Key, v: Value) -> Result<(),
     Ok(())
 }
 
+/// unserialize()'s `allowed_classes`: the class names, None for any class.
+fn allowed_classes(ctx: &mut dyn Ctx, options: &PhpArray) -> Result<Option<Vec<Vec<u8>>>, Throw> {
+    let Some(v) = options.get(&Key::from_string(PhpStr::from("allowed_classes"))).map(Value::deref) else { return Ok(None) };
+    if let Some(any) = v.as_bool() {
+        return Ok(if any { None } else { Some(Vec::new()) });
+    }
+    let Some(list) = v.as_array() else {
+        return Err(ctx.throw("TypeError", format!("unserialize(): Option \"allowed_classes\" must be of type array|bool, {} given", value_name(&v))));
+    };
+    let mut names = Vec::new();
+    for entry in list.values().map(Value::deref) {
+        if !entry.is_str() && !entry.is_object() {
+            return Err(ctx.throw("TypeError", format!("unserialize(): Option \"allowed_classes\" must be an array of class names, {} given", value_name(&entry))));
+        }
+        let name = crate::printf::to_str(ctx, &entry)?;
+        if !name.is_empty() && !valid_class_name(name.as_bytes()) {
+            return Err(ctx.throw("ValueError", format!("unserialize(): Option \"allowed_classes\" must be an array of class names, \"{}\" given", text(name.as_bytes()))));
+        }
+        names.push(name.as_bytes().to_vec());
+    }
+    Ok(Some(names))
+}
+
 /// unserialize(string $data, array $options = [])
 fn unserialize(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
     let data = arg(args, 0).to_php_string().unwrap_or_else(PhpStr::empty);
     let options = arg(args, 1);
-    let allowed = match options.as_array() {
-        Some(o) => match o.get(&Key::from_string(PhpStr::from("allowed_classes"))).map(Value::deref) {
-            Some(v) if v.as_bool() == Some(false) => Some(Vec::new()),
-            Some(v) if v.is_array() => Some(v.as_array().expect("an array").values().map(|v| v.to_php_string().unwrap_or_else(PhpStr::empty).as_bytes().to_vec()).collect()),
-            _ => None,
-        },
-        None => None,
-    };
+    let (mut allowed, mut max) = (None, max_depth(ctx));
+    if let Some(o) = options.as_array() {
+        allowed = allowed_classes(ctx, o)?;
+        if let Some(v) = o.get(&Key::from_string(PhpStr::from("max_depth"))).map(Value::deref) {
+            max = match v.as_int() {
+                None => return Err(ctx.throw("TypeError", format!("unserialize(): Option \"max_depth\" must be of type int, {} given", value_name(&v)))),
+                Some(n) if n < 0 => return Err(ctx.throw("ValueError", "unserialize(): Option \"max_depth\" must be greater than or equal to 0".into())),
+                Some(n) => n,
+            };
+        }
+    }
     if data.is_empty() {
         return Ok(Value::FALSE);
     }
-    let mut r = Reader::new(data.as_bytes(), allowed);
+    let mut r = Reader::new(data.as_bytes(), allowed, max);
     match r.read(ctx) {
         Ok(v) => {
             r.wake(ctx)?;
