@@ -33,6 +33,10 @@ stat` on the worker; the response time is the client's. The median of the rounds
 - p8's figure includes reading and answering HTTP; PHP's includes FastCGI but no web server (`static` shows the size).
 - p8 reads and hashes each source file of a request to see whether it changed. PHP's OPcache is at its defaults, which look
   at a file's time at most every 2 seconds.
+- Compare the engines on Laravel by instructions. Its pages save a session, and PHP's SQLite does that with a rollback
+  journal (four syncs to disk a request), p8's with a write-ahead log (one): that wait is most of the response time, and
+  the kernel's part of it is in the CPU time.
+- On a first request PHP compiles the source; p8 starts from its package, compiled beforehand.
 - The main column is PHP with JIT off; PHP with JIT on is an extra one.
 - While a CI job runs on the machine the runs wait, and one it started beside is taken again.
 

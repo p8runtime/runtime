@@ -427,7 +427,7 @@ def table(path):
                 if row is not base and "wrong" not in base:
                     b = base[kind][event]
                     overlap = a["min"] <= b["max"] and b["min"] <= a["max"]
-                    cell += ", same" if overlap else f", {a['median'] / b['median']:.2f}x"
+                    cell += ", same" if overlap else f", {a['median'] / b['median']:.2f}x" if b["median"] else ""
                 cells.append(cell)
             print(f"| {row['page']} | {row['engine']} | " + " | ".join(cells) + " |")
 
