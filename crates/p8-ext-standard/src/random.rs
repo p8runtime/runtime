@@ -8,6 +8,7 @@
 use crate::{arg, str_arg};
 use p8_runtime::array::{Key, PhpArray};
 use p8_runtime::ext::{Builtin, Ctx, Throw};
+use p8_runtime::room;
 use p8_runtime::string::PhpStr;
 use p8_runtime::value::Value;
 use std::cell::RefCell;
@@ -252,7 +253,8 @@ fn random_bytes(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
     if n < 1 {
         return Err(ctx.throw("ValueError", "random_bytes(): Argument #1 ($length) must be greater than 0".into()));
     }
-    let mut b = vec![0u8; n as usize];
+    let mut b = room::string(ctx, 1, n as usize, 0, room::Kind::MustSucceed)?;
+    b.resize(n as usize, 0);
     let _ = getrandom::getrandom(&mut b);
     Ok(Value::str(PhpStr::new(b)))
 }

@@ -10,6 +10,7 @@ use crate::{arg, str_arg};
 use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
 use p8_runtime::ext::{Builtin, ClassSpec, Constant, Ctx, Throw};
 use p8_runtime::object::{CLASS_FINAL, CLASS_NOT_SERIALIZABLE, CLASS_UNCLONEABLE, Native, Object};
+use p8_runtime::room;
 use p8_runtime::stream::{Stream, Target};
 use p8_runtime::string::PhpStr;
 use p8_runtime::value::Value;
@@ -193,7 +194,12 @@ fn inflate_all(data: &[u8], zlib: bool, max: usize) -> Result<(Vec<u8>, usize), 
             return Err(Z_MEM_ERROR);
         }
         let room = if max > 0 { (max - out.len()).min(out.capacity() - out.len()).max(1) } else { out.capacity() - out.len() };
-        let mut chunk = Vec::with_capacity(room.max(64).min(if max > 0 { max - out.len() } else { usize::MAX }));
+        // (Room for it in both, or zlib's own status for none.)
+        let size = room.max(64).min(if max > 0 { max - out.len() } else { usize::MAX });
+        let mut chunk = Vec::new();
+        if chunk.try_reserve_exact(size).is_err() || out.try_reserve(size).is_err() {
+            return Err(Z_MEM_ERROR);
+        }
         match d.decompress_vec(&input[consumed..], &mut chunk, FlushDecompress::None) {
             Ok(Status::StreamEnd) => {
                 out.extend_from_slice(&chunk);
@@ -261,6 +267,22 @@ pub(crate) fn decode(data: &[u8], encoding: i64, max: usize) -> Result<Vec<u8>, 
     }
 }
 
+/// `inflate`, given the most bytes it may make: `max` (0: none given), or
+/// memory_limit when that is less, past which the request runs out of
+/// memory rather than getting zlib's status.
+fn within_limit<T>(ctx: &mut dyn Ctx, max: usize, inflate: impl FnOnce(usize) -> Result<T, i32>) -> Result<Result<T, i32>, Throw> {
+    let limit = ctx.memory_limit().clamp(1, isize::MAX as usize);
+    if max > 0 && max <= limit {
+        return Ok(inflate(max));
+    }
+    match inflate(limit) {
+        // (No limit: the system refused it.)
+        Err(Z_MEM_ERROR) if limit == isize::MAX as usize => Err(ctx.out_of_memory(room::Refused::System, room::Kind::MayFail)),
+        Err(Z_MEM_ERROR) => room::ask(ctx, room::Size::string(1, limit, 1), room::Kind::MayFail).map(|()| Err(Z_MEM_ERROR)),
+        r => Ok(r),
+    }
+}
+
 /// gzcompress & co: (data, level, encoding) or zlib_encode's (data, encoding, level).
 fn encode_func(ctx: &mut dyn Ctx, args: &[Value], func: &str, default_encoding: Option<i64>) -> Result<Value, Throw> {
     let data = str_arg(args, 0);
@@ -302,7 +324,7 @@ fn decode_func(ctx: &mut dyn Ctx, args: &[Value], func: &str, encoding: i64) -> 
     if max < 0 {
         return Err(ctx.throw("ValueError", format!("{func}(): Argument #2 ($max_length) must be greater than or equal to 0")));
     }
-    match decode(data.as_bytes(), encoding, max as usize) {
+    match within_limit(ctx, max as usize, |max| decode(data.as_bytes(), encoding, max))? {
         Ok(out) => Ok(Value::str(PhpStr::new(out))),
         Err(status) => {
             ctx.warn(&format!("{func}(): {}", z_error(status)));
@@ -539,7 +561,7 @@ fn inflate_add(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
     let start = inf.d.total_in();
     loop {
         let consumed = (inf.d.total_in() - start) as usize;
-        out.reserve(input.len() * 2 + 256);
+        room::grow(ctx, &mut out, input.len() * 2 + 256, room::Kind::MayFail)?;
         match inf.d.decompress_vec(&input[consumed..], &mut out, FlushDecompress::None) {
             Ok(Status::StreamEnd) => {
                 inf.done = true;
@@ -620,15 +642,24 @@ pub(crate) static CLASSES: &[ClassSpec] = &[
 // --- gzip files -------------------------------------------------------------
 
 /// Every gzip member of `data`, inflated and joined; a file that is not
-/// gzip reads as it is (zlib's gzread is transparent).
-fn gunzip_file(data: &[u8]) -> Vec<u8> {
+/// gzip reads as it is (zlib's gzread is transparent). At most `max`
+/// bytes: past them, zlib's status for it.
+fn gunzip_file(data: &[u8], max: usize) -> Result<Vec<u8>, i32> {
     if gzip_body(data).is_none() {
-        return data.to_vec();
+        return Ok(data.to_vec());
     }
     let mut out = Vec::new();
     let mut rest = data;
     while let Some(body) = gzip_body(rest) {
-        let Ok((text, used)) = inflate_all(body, false, 0) else { break };
+        // (0 would be no limit.)
+        let (text, used) = match inflate_all(body, false, (max - out.len()).max(1)) {
+            Ok(member) => member,
+            Err(Z_MEM_ERROR) => return Err(Z_MEM_ERROR),
+            Err(_) => break,
+        };
+        if text.len() > max - out.len() {
+            return Err(Z_MEM_ERROR);
+        }
         out.extend_from_slice(&text);
         // The NUL inflate_all appends is not the file's.
         let used = used.min(body.len());
@@ -638,26 +669,27 @@ fn gunzip_file(data: &[u8]) -> Vec<u8> {
             break;
         }
     }
-    out
+    Ok(out)
 }
 
 /// A gzip file opened as a stream ("r", "w9", "a", ...): read whole and
 /// inflated, or written whole and compressed when it closes.
-pub(crate) fn open_gz(ctx: &mut dyn Ctx, func: &str, path: &str, mode: &str) -> Option<Stream> {
+pub(crate) fn open_gz(ctx: &mut dyn Ctx, func: &str, path: &str, mode: &str) -> Result<Option<Stream>, Throw> {
     if mode.contains('+') {
         ctx.warn(&format!("{func}(): Cannot open a zlib stream for reading and writing at the same time!"));
-        return None;
+        return Ok(None);
     }
     let kind = mode.chars().next().unwrap_or('r');
     if !matches!(kind, 'r' | 'w' | 'a' | 'x' | 'c') {
         ctx.warn(&format!("{func}({path}): Failed to open stream: Invalid argument"));
-        return None;
+        return Ok(None);
     }
     let os = p8_runtime::cwd::resolve(ctx, path);
-    if kind == 'r' {
+    Ok(if kind == 'r' {
         match std::fs::read(&os) {
             Ok(bytes) => {
-                let mut s = Stream::new(Target::Memory(gunzip_file(&bytes)), path, "rb");
+                let text = within_limit(ctx, 0, |max| gunzip_file(&bytes, max))?.unwrap_or_default();
+                let mut s = Stream::new(Target::Memory(text), path, "rb");
                 s.zlib = true;
                 Some(s)
             }
@@ -685,7 +717,7 @@ pub(crate) fn open_gz(ctx: &mut dyn Ctx, func: &str, path: &str, mode: &str) -> 
                 None
             }
         }
-    }
+    })
 }
 
 fn path_arg(args: &[Value], i: usize) -> String {
@@ -696,26 +728,26 @@ fn gzopen(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
     let path = path_arg(args, 0);
     let mode = path_arg(args, 1);
     let path = path.strip_prefix("compress.zlib://").unwrap_or(&path).to_string();
-    match open_gz(ctx, "gzopen", &path, &mode) {
+    match open_gz(ctx, "gzopen", &path, &mode)? {
         Some(s) => Ok(crate::file::new_stream(ctx, s)),
         None => Ok(Value::FALSE),
     }
 }
 
 /// The inflated text of a gzip (or plain) file, with gzopen's warning.
-fn read_gz(ctx: &mut dyn Ctx, func: &str, path: &str) -> Option<Vec<u8>> {
+fn read_gz(ctx: &mut dyn Ctx, func: &str, path: &str) -> Result<Option<Vec<u8>>, Throw> {
     match std::fs::read(p8_runtime::cwd::resolve(ctx, path)) {
-        Ok(bytes) => Some(gunzip_file(&bytes)),
+        Ok(bytes) => Ok(Some(within_limit(ctx, 0, |max| gunzip_file(&bytes, max))?.unwrap_or_default())),
         Err(e) => {
             ctx.warn(&format!("{func}({path}): Failed to open stream: {}", crate::file::os_error(&e)));
-            None
+            Ok(None)
         }
     }
 }
 
 fn gzfile(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
     let path = path_arg(args, 0);
-    let Some(text) = read_gz(ctx, "gzfile", &path) else { return Ok(Value::FALSE) };
+    let Some(text) = read_gz(ctx, "gzfile", &path)? else { return Ok(Value::FALSE) };
     let mut lines = Vec::new();
     let mut start = 0;
     for (i, &c) in text.iter().enumerate() {
@@ -732,7 +764,7 @@ fn gzfile(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
 
 fn readgzfile(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
     let path = path_arg(args, 0);
-    let Some(text) = read_gz(ctx, "readgzfile", &path) else { return Ok(Value::FALSE) };
+    let Some(text) = read_gz(ctx, "readgzfile", &path)? else { return Ok(Value::FALSE) };
     ctx.echo(&text);
     Ok(Value::int(text.len() as i64))
 }

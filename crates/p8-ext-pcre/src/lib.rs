@@ -7,6 +7,7 @@
 use p8_pcre::{Captures, MatchError, MatchOptions, Options, Regex};
 use p8_runtime::array::{Key, PhpArray};
 use p8_runtime::ext::{Builtin, Constant, Ctx, Extension, Registry, Throw};
+use p8_runtime::room;
 use p8_runtime::string::PhpStr;
 use p8_runtime::value::Value;
 use std::cell::RefCell;
@@ -772,7 +773,7 @@ fn backref(r: &[u8], at: usize) -> Option<(usize, usize)> {
 }
 
 /// A replacement string with its references filled in from a match.
-fn expand(out: &mut Vec<u8>, r: &[u8], s: &[u8], m: &Captures) {
+fn expand(ctx: &mut dyn Ctx, out: &mut Vec<u8>, r: &[u8], s: &[u8], m: &Captures) -> Result<(), Throw> {
     let count = m.len();
     let mut i = 0;
     let mut last = 0u8;
@@ -790,6 +791,7 @@ fn expand(out: &mut Vec<u8>, r: &[u8], s: &[u8], m: &Captures) {
                 if n < count
                     && let Some((a, z)) = m.get(n)
                 {
+                    room::more(ctx, out, z - a, room::Kind::MayFail)?;
                     out.extend_from_slice(&s[a..z]);
                 }
                 i = end;
@@ -800,6 +802,7 @@ fn expand(out: &mut Vec<u8>, r: &[u8], s: &[u8], m: &Captures) {
         i += 1;
         last = b;
     }
+    Ok(())
 }
 
 enum Replacement<'a> {
@@ -834,13 +837,15 @@ fn replace_one(ctx: &mut dyn Ctx, c: &Compiled, subject: &PhpStr, with: &Replace
                     return Ok(None);
                 }
                 *count += 1;
+                room::more(ctx, &mut out, m0.saturating_sub(piece) + if let Replacement::Text(r) = with { r.len() } else { 0 }, room::Kind::MayFail)?;
                 out.extend_from_slice(&s[piece..m0]);
                 match with {
-                    Replacement::Text(r) => expand(&mut out, r, s, &m),
+                    Replacement::Text(r) => expand(ctx, &mut out, r, s, &m)?,
                     Replacement::Callback(f, flags) => {
                         let arr = Value::array(subpat_array(c, subject, &m, *flags));
                         let v = ctx.call(f, &mut [arr])?;
                         let v = to_str(ctx, &v)?;
+                        room::more(ctx, &mut out, v.len(), room::Kind::MayFail)?;
                         out.extend_from_slice(v.as_bytes());
                     }
                 }

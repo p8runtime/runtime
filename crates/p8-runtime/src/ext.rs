@@ -106,6 +106,11 @@ pub trait Ctx {
     fn user_handles(&self, level: i64) -> bool;
     /// A fatal error at the current line: the request ends with it.
     fn fatal(&self, message: String) -> Throw;
+    /// memory_limit in bytes (usize::MAX: none). See [`crate::room`].
+    fn memory_limit(&self) -> usize;
+    /// An allocation was refused: how the request ends (use the functions
+    /// of [`crate::room`], which ask before they allocate).
+    fn out_of_memory(&mut self, refused: crate::room::Refused, kind: crate::room::Kind) -> Throw;
     /// ini_get(): the setting's current value as a string (null when PHP
     /// has no value for it), or None for an unknown directive.
     fn ini_get(&self, name: &[u8]) -> Option<Value>;

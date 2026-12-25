@@ -714,6 +714,53 @@ fn the_memory_limit_fatal_error_is_answered_and_its_worker_goes_on() {
     assert_eq!(fetch(hidden.port, "/small.php").1, "small 100");
 }
 
+/// A size a script asks for that cannot be had ends its own request, with
+/// PHP's fatal error and its shutdown functions: another worker answers
+/// normal pages all the while, and the worker that ran it goes on. With no
+/// memory_limit the system refuses it, and the request ends there.
+#[test]
+fn a_size_too_big_ends_its_request_and_no_other() {
+    let ask = "<?php register_shutdown_function(function () { echo ' [shutdown]'; });
+$n = 1 << 58; // More than any address space has.
+switch ($_GET['f']) {
+    case 'str_repeat': str_repeat('ab', $n); break;
+    case 'str_pad': str_pad('a', $n); break;
+    case 'array_fill': array_fill(0, 1 << 30, 0); break;
+    case 'fixed': new SplFixedArray($n); break;
+    case 'fread': fread(fopen(__FILE__, 'r'), $n); break;
+    case 'memory': ftruncate(fopen('php://memory', 'w+'), $n); break;
+    case 'overflow': str_repeat('abcd', PHP_INT_MAX); break;
+}
+echo 'NOT REFUSED';";
+    let dir = site("sizes", &[("ask.php", ask), ("small.php", SMALL)]);
+    let serve = Serve::start_with(&dir, &["--workers", "2"]);
+    let port = serve.port;
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    let normal = std::thread::spawn(move || {
+        let mut n = 0;
+        while stopped.try_recv().is_err() {
+            assert_eq!(fetch(port, "/small.php").1, "small 100");
+            n += 1;
+        }
+        n
+    });
+    for f in ["str_repeat", "str_pad", "array_fill", "fixed", "fread", "memory", "overflow"] {
+        let body = fetch(port, &format!("/ask.php?f={f}")).1;
+        let wanted = if f == "overflow" { "Possible integer overflow in memory allocation (4 * 9223372036854775807 + 32)" } else { "Allowed memory size of 134217728 bytes exhausted (tried to allocate " };
+        assert!(body.contains(wanted) && body.ends_with("[shutdown]") && !body.contains("NOT REFUSED"), "{f}: {body}");
+    }
+    stop.send(()).expect("the other requests go on");
+    assert!(normal.join().expect("every normal page was answered") > 0);
+    drop(serve);
+
+    let unlimited = Serve::start_with(&dir, &["--workers", "1", "-d", "memory_limit=-1"]);
+    for f in ["str_repeat", "fixed", "memory"] {
+        assert!(raw(unlimited.port, &format!("/ask.php?f={f}")).is_empty(), "{f}");
+        assert_eq!(fetch(unlimited.port, "/small.php").1, "small 100", "after {f}");
+    }
+    assert_eq!(count(&unlimited, "Out of memory"), 3, "{:?}", unlimited.log());
+}
+
 /// A method call site's cache is its request's: three pages run the same
 /// compiled function (lib.php's `run`, compiled once for the worker) on a
 /// class A of their own, one after another on one worker. Each request's
