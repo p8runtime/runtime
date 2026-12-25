@@ -44,7 +44,8 @@ function many(...$v) { return count($v); }
 
 // More temporaries than the compiler frees one by one (live.rs MAX_TEMPS):
 // at its return the frame's temporaries are emptied too, so the object
-// read through a temporary goes before the caller goes on.
+// asked through a temporary goes before the caller goes on. (No later
+// temporary takes its register: only the return empties it.)
 function wide($a) {
     $n = many($a + 1, $a + 2, $a + 3, $a + 4, $a + 5, $a + 6, $a + 7, $a + 8, $a + 9, $a + 10,
         $a + 11, $a + 12, $a + 13, $a + 14, $a + 15, $a + 16, $a + 17, $a + 18, $a + 19, $a + 20,
@@ -53,8 +54,8 @@ function wide($a) {
         $a + 41, $a + 42, $a + 43, $a + 44, $a + 45, $a + 46, $a + 47, $a + 48, $a + 49, $a + 50,
         $a + 51, $a + 52, $a + 53, $a + 54, $a + 55, $a + 56, $a + 57, $a + 58, $a + 59, $a + 60,
         $a + 61, $a + 62, $a + 63, $a + 64, $a + 65, $a + 66, $a + 67, $a + 68, $a + 69, $a + 70);
-    $v = (new D("w$a"))->n;
-    return "$n:$v";
+    $n = isset((new D("w$a"))->n) ? $n : 'unset';
+    return $n;
 }
 
 // A function whose temporaries are each freed where they die, and which
