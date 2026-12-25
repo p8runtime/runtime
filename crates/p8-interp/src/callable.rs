@@ -240,8 +240,8 @@ impl Context<'_> {
                     if name.as_bytes() == b"static" {
                         data.scope.clone()
                     } else {
-                        match self.class_named(name.as_bytes()) {
-                            Some(c) => Some(Rc::clone(c)),
+                        match self.load_class(name.as_bytes())? {
+                            Some(c) => Some(c),
                             None => {
                                 self.warn(format!("Class \"{}\" not found", text(name.as_bytes())));
                                 return Ok(Value::NULL);
