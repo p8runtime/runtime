@@ -819,7 +819,7 @@ impl Context<'_> {
         }
         let mut globals = p8_interp::RequestGlobals { server, get: parsed.get, post: parsed.post, cookie: parsed.cookie, files: parsed.files, request: parsed.request };
         // A router that declined the request left its arrays as they were.
-        if let Some(Carried(Some(old))) = carried {
+        if let Some(Carried(old)) = carried {
             globals = old;
         }
 
@@ -844,13 +844,11 @@ impl Context<'_> {
         self.inner.serve(globals, 200, headers, false);
     }
 
-    /// Whether the main script returned `false` (a router script declining
-    /// the request): the request arrays it left, for the script that serves
-    /// the request instead ([`Context::serve`]).
+    /// Whether the router script run ([`Context::run_router`]) returned
+    /// `false`, declining the request: the request arrays it left, for the
+    /// script that serves the request instead ([`Context::serve`]).
     pub fn declined(&mut self) -> Option<Carried> {
-        let declined = self.inner.take_main_return().is_some_and(|v| v.as_bool() == Some(false));
-        let carried = self.inner.take_carry();
-        declined.then_some(Carried(carried))
+        self.inner.take_carry().map(Carried)
     }
 
     /// The last error that reached PHP's default handler: type, message,
@@ -863,6 +861,15 @@ impl Context<'_> {
     /// changes it).
     pub fn status(&self) -> i64 {
         self.inner.response().status
+    }
+
+    /// [`Context::run`] for a router script (`php -S`'s): when it returns
+    /// `false`, the request arrays outlive it, with the objects they hold,
+    /// for [`Context::declined`]. A script run any other way leaves nothing,
+    /// whatever it returns.
+    pub fn run_router(&mut self, script: &Script) -> i32 {
+        self.inner.hand_on();
+        self.run(script)
     }
 
     /// Run a script's top-level code; returns the exit status. The script
@@ -948,4 +955,4 @@ fn ini_bool(text: &str) -> bool {
 /// What a router script that declined a request left of the request's
 /// variables: the script that serves the request then sees them as they
 /// were left ([`Context::serve`]).
-pub struct Carried(Option<p8_interp::RequestGlobals>);
+pub struct Carried(p8_interp::RequestGlobals);
