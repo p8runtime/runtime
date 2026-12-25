@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""record.py<config.json> <engine> <page> <event> <n> <out>: perf record of n warm requests to one worker (after 30)."""
+"""record.py <config.json> <engine> <page> <event> <n> <out>: perf record of n warm requests to one worker (after 30)."""
 import json, os, signal, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pages
