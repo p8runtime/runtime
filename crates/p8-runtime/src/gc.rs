@@ -33,7 +33,7 @@ enum Node {
 
 /// The counted handles something holds: what [`NativeData::holds`] fills.
 #[derive(Default)]
-pub struct Holds(Vec<Node>);
+pub struct Holds(Vec<Node>, /* resources too */ bool);
 
 impl Holds {
     /// A value (one that holds nothing counted here, a string say, adds
@@ -55,7 +55,7 @@ impl Holds {
     }
 
     pub fn object(&mut self, o: &Rc<Object>) {
-        if o.class.flags & CLASS_RESOURCE == 0 {
+        if self.1 || o.class.flags & CLASS_RESOURCE == 0 {
             self.0.push(Node::Object(Rc::clone(o)));
         }
     }
@@ -155,10 +155,55 @@ impl Garbage {
     }
 }
 
+/// The end of a request, once its last PHP code has run: every object and
+/// resource still alive lets go of all it holds, oldest first, whoever
+/// refers to it, as PHP empties its object table
+/// (zend_objects_store_free_object_storage). No destructor runs any more:
+/// one still due was left so by a fatal error.
+///
+/// All of them are held here until every one is empty, so none is freed
+/// from inside another: a list of a million objects takes no more of the
+/// native stack than one object.
+pub fn empty_all(ids: &Ids, resources: &Ids) {
+    let mut live = ids.all_live();
+    live.extend(resources.all_live());
+    drop(ids.take_pending());
+    for o in &live {
+        o.destructed.set(true);
+    }
+    for o in &live {
+        clear(o);
+        if let Some(d) = &o.data {
+            d.0.release();
+        }
+    }
+}
+
+/// The same when the host keeps some of the request's values: only what
+/// nothing outside refers to is emptied.
+pub fn empty_unreachable(ids: &Ids, resources: &Ids) {
+    // (Letting go of an object whose destructor was due may bring the next.)
+    while ids.has_pending() {
+        drop(ids.take_pending());
+    }
+    let mut live = ids.all_live();
+    live.extend(resources.all_live());
+    if !live.is_empty() {
+        cycles(live, true).free();
+    }
+    while ids.has_pending() {
+        drop(ids.take_pending());
+    }
+}
+
 pub fn find_cycles(ids: &Ids) -> Garbage {
+    cycles(ids.all_live(), false)
+}
+
+fn cycles(live: Vec<Rc<Object>>, resources: bool) -> Garbage {
     let mut nodes: Vec<Node> = Vec::new();
     let mut index: HashMap<usize, usize> = HashMap::new();
-    for o in ids.all_live() {
+    for o in live {
         let n = Node::Object(o);
         index.insert(n.key(), nodes.len());
         nodes.push(n);
@@ -166,7 +211,7 @@ pub fn find_cycles(ids: &Ids) -> Garbage {
     // Walk out from the objects, numbering each node once.
     let mut edges: Vec<Vec<usize>> = Vec::new();
     let mut i = 0;
-    let mut kids = Holds::default();
+    let mut kids = Holds(Vec::new(), resources);
     while i < nodes.len() {
         nodes[i].children(&mut kids);
         let mut out = Vec::with_capacity(kids.0.len());

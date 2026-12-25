@@ -488,12 +488,12 @@ pub fn adopt(ctx: &mut dyn Ctx, resource: &Value) {
     }
 }
 
-/// The request's end: the streams still open close (flushed first), as
-/// PHP frees its resources.
+/// The request's end: the streams still open close (flushed first), the
+/// last opened first, as PHP frees its resources (zend_close_rsrc_list).
 pub fn close_open(ctx: &mut dyn Ctx) -> Result<(), Throw> {
     let Some(st) = ctx.ext_data(KEY).as_mut().and_then(|s| s.downcast_mut::<State>()) else { return Ok(()) };
     let open = std::mem::take(&mut st.open);
-    for o in open.iter().filter_map(Weak::upgrade) {
+    for o in open.iter().rev().filter_map(Weak::upgrade) {
         free(ctx, &o, &mut [])?;
     }
     Ok(())

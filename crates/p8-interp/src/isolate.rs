@@ -423,6 +423,7 @@ impl Isolate {
             request: None,
             main_return: None,
             carry: None,
+            _leftovers: Leftovers { ids: Rc::clone(&ids), resources: Rc::clone(&resource_ids) },
             output_start: None,
             diags: Vec::new(),
             ini: HashMap::default(),
@@ -749,6 +750,23 @@ pub struct Context<'i> {
     pub(crate) main_return: Option<Value>,
     /// The request arrays as a main script that returned false left them.
     pub(crate) carry: Option<RequestGlobals>,
+    /// Last, so that it goes when everything else here has (never read:
+    /// its drop is what it is for).
+    pub(crate) _leftovers: Leftovers,
+}
+
+/// Frees the cycles left of a request whose objects `release_request` did
+/// not empty (a router's whose arrays the host has, one that never ran).
+/// For any other there is nothing left to look at.
+pub(crate) struct Leftovers {
+    pub(crate) ids: Rc<Ids>,
+    pub(crate) resources: Rc<Ids>,
+}
+
+impl Drop for Leftovers {
+    fn drop(&mut self) {
+        p8_runtime::gc::empty_unreachable(&self.ids, &self.resources);
+    }
 }
 
 /// The request arrays of a web request: what a host parsed out of it.
