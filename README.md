@@ -19,6 +19,17 @@ A project compiled ahead and served from its package (`.p8/` beside the source):
 ./target/release/p8 serve path/to/site --listen 127.0.0.1:8000
 ```
 
+`p8 serve` answers 404 for any path with a name that starts with a dot (`.env`,
+`.git/`, p8's own `.p8/`), except under `/.well-known/`. A script in such a
+folder doesn't run either. Every other file in the folder is public, so serve a
+project's public folder (Laravel's `public/`), not its root.
+
+Links are followed, including ones that lead out of the folder, as Laravel's
+`public/storage` does. A link to a hidden file inside the folder, or to p8's
+package, is not served.
+
+`p8 -S` is PHP's development server and hides nothing, as in PHP.
+
 ## Test
 
 php-src's own tests, with php-src checked out at the commit
