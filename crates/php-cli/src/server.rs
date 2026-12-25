@@ -993,7 +993,7 @@ impl Server {
                 // `_exit(137)`): the line goes out here, the same one `p8
                 // file.php` prints, and this worker dies (`Server::handle`).
                 if status == p8::HARD_LIMIT_STATUS && context.hard_limit_error().is_some() {
-                    php_cli::ended(&context, status);
+                    crate::ended(&context, status);
                     self.died = true;
                 }
             }
