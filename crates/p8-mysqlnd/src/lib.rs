@@ -943,6 +943,15 @@ impl Connection {
         self.charset = cs.nr;
         Ok(())
     }
+
+    /// mysql_real_escape_string() (mysqlnd_conn_data::escape_string): `s`
+    /// for a quoted literal, in the connection's character set and in the
+    /// SQL mode the server last reported, which a statement can change at
+    /// any time. The one way in to the two escapes: a caller never picks.
+    pub fn escape(&self, s: &[u8]) -> Vec<u8> {
+        let cs = charset_by_nr(self.charset).or_else(|| charset("utf8mb4")).expect("a known charset");
+        if self.status & STATUS_NO_BACKSLASH_ESCAPES != 0 { escape_quotes(&cs, s) } else { escape_slashes(&cs, s) }
+    }
 }
 
 /// A text-protocol row: each of its `n` values as the server sent it, or
@@ -1235,8 +1244,10 @@ impl Mb {
                     _ => 0,
                 }
             }
-            Mb::Ucs2 => 2,
-            Mb::Utf32 => 4,
+            // (PHP's say 2 and 4 at the end of the string too, and read on
+            // past it: there the bytes left are no character, as utf16's.)
+            Mb::Ucs2 => if s.len() >= 2 { 2 } else { 0 },
+            Mb::Utf32 => if s.len() >= 4 { 4 } else { 0 },
             Mb::Utf16 => {
                 let high = |c: u8| c & 0xFC == 0xD8;
                 let low = |c: u8| c & 0xFC == 0xDC;
@@ -1264,18 +1275,14 @@ impl Mb {
         }
     }
 
-    /// mysqlnd_mbcharlen_*: how long a character starting with byte `c` is.
+    /// mysqlnd_mbcharlen_*, as mysqlnd_cset_escape_slashes calls it: how
+    /// long a character starting with byte `c` is.
     fn char_len(self, c: u8) -> usize {
         match self {
             Mb::Null => 1,
-            Mb::Utf8 | Mb::Utf8Mb3 => match c {
-                0x00..=0x7F => 1,
-                0x80..=0xC1 => 0,
-                0xC2..=0xDF => 2,
-                0xE0..=0xEF => 3,
-                0xF0..=0xF7 if self == Mb::Utf8 => 4,
-                _ => 0,
-            },
+            // The byte gets there as a signed char made unsigned int (on
+            // x86-64), so every one from 0x80 is past the lead bytes: 0.
+            Mb::Utf8 | Mb::Utf8Mb3 => usize::from(c < 0x80),
             Mb::Big5 => if (0xA1..=0xF9).contains(&c) { 2 } else { 1 },
             Mb::Cp932 | Mb::Sjis => if (0x81..=0x9F).contains(&c) || (0xE0..=0xFC).contains(&c) { 2 } else { 1 },
             Mb::EucKr => if (0xA1..=0xFE).contains(&c) { 2 } else { 1 },
@@ -1289,7 +1296,8 @@ impl Mb {
             Mb::Ucs2 => 2,
             Mb::Utf32 => 4,
             Mb::Utf16 => if c & 0xFC == 0xD8 { 4 } else { 2 },
-            Mb::Gb18030 => usize::from(!(0x81..=0xFE).contains(&c)),
+            // (2 or 4: the first byte does not say which.)
+            Mb::Gb18030 => if (0x81..=0xFE).contains(&c) { 2 } else { 1 },
         }
     }
 }
@@ -1299,7 +1307,7 @@ impl Mb {
 /// a valid multi-byte character is copied as it is (its trailing byte may
 /// be a \ or a '), the lone start of one gets a backslash; NUL, \n, \r,
 /// \, ', " and Ctrl-Z get a backslash.
-pub fn escape(cs: &Charset, s: &[u8]) -> Vec<u8> {
+fn escape_slashes(cs: &Charset, s: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(s.len() + s.len() / 8);
     let mut i = 0;
     while i < s.len() {
@@ -1336,7 +1344,7 @@ pub fn escape(cs: &Charset, s: &[u8]) -> Vec<u8> {
 /// mysql_real_escape_string() for a connection in NO_BACKSLASH_ESCAPES
 /// mode (mysqlnd_cset_escape_quotes): a ' is doubled, nothing else changes
 /// (a valid multi-byte character is copied whole).
-pub fn escape_quotes(cs: &Charset, s: &[u8]) -> Vec<u8> {
+fn escape_quotes(cs: &Charset, s: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(s.len() + s.len() / 8);
     let mut i = 0;
     while i < s.len() {
@@ -1462,6 +1470,8 @@ mod tests {
                         send(&mut s, 7, &[0xFE, 0, 0, 2, 0]);
                     }
                     (0x03, b"bad") => send(&mut s, 1, b"\xff\x28\x04#42000You have an error"),
+                    // Its status has SERVER_STATUS_NO_BACKSLASH_ESCAPES.
+                    (0x03, b"SET sql_mode='NO_BACKSLASH_ESCAPES'") => send(&mut s, 1, &[0, 0, 0, 2, 2, 0, 0]),
                     _ => send(&mut s, 1, b"\x00\x03\x05\x02\x00\x00\x00\x05Done!"),
                 }
             }
@@ -1567,12 +1577,66 @@ mod tests {
     #[test]
     fn escapes() {
         let utf8 = charset("utf8mb4").expect("utf8mb4");
-        assert_eq!(escape(&utf8, b"a'b\"c\\d\0e\nf\rg\x1ah"), b"a\\'b\\\"c\\\\d\\0e\\nf\\rg\\Zh".to_vec());
+        assert_eq!(escape_slashes(&utf8, b"a'b\"c\\d\0e\nf\rg\x1ah"), b"a\\'b\\\"c\\\\d\\0e\\nf\\rg\\Zh".to_vec());
         // A BIG-5 character whose second byte is a backslash is copied whole.
         let big5 = charset("big5").expect("big5");
-        assert_eq!(escape(&big5, b"\xa5\x5c'"), b"\xa5\x5c\\'".to_vec());
-        assert_eq!(escape(&utf8, b"\xa5\x5c'"), b"\xa5\\\\\\'".to_vec());
+        assert_eq!(escape_slashes(&big5, b"\xa5\x5c'"), b"\xa5\x5c\\'".to_vec());
+        assert_eq!(escape_slashes(&utf8, b"\xa5\x5c'"), b"\xa5\\\\\\'".to_vec());
         // NO_BACKSLASH_ESCAPES: only the quote is doubled.
         assert_eq!(escape_quotes(&utf8, b"a'b\\c\n"), b"a''b\\c\n".to_vec());
+    }
+
+    /// The bytes PHP 8.6.1's mysqli::real_escape_string gives (x86-64).
+    #[test]
+    fn escapes_the_start_of_a_character_cut_short() {
+        let cases: [(&str, &[u8], &[u8]); 12] = [
+            // A first byte alone, one of 4 bytes cut short, whole ones.
+            ("gb18030", b"\x81'", b"\x5c\x81\x5c'"),
+            ("gb18030", b"\x81", b"\x5c\x81"),
+            ("gb18030", b"\x81\x30\x81'", b"\x5c\x81\x30\x5c\x81\x5c'"),
+            ("gb18030", b"\x81\x5c\x81\x30\x81\x30'", b"\x81\x5c\x81\x30\x81\x30\x5c'"),
+            ("gb18030", b"a'b", b"a\x5c'b"),
+            ("gbk", b"\x81'", b"\x5c\x81\x5c'"),
+            ("sjis", b"\x81'", b"\x5c\x81\x5c'"),
+            ("ujis", b"\x8f\xa1'", b"\x5c\x8f\x5c\xa1\x5c'"),
+            // utf8's gets none.
+            ("utf8mb4", b"\xe0\xa0'", b"\xe0\xa0\x5c'"),
+            ("utf8mb4", b"\xf0\x90\x80'", b"\xf0\x90\x80\x5c'"),
+            ("utf8", b"\xe0\xa0'", b"\xe0\xa0\x5c'"),
+            ("latin1", b"\x81'", b"\x81\x5c'"),
+        ];
+        for (set, s, want) in cases {
+            assert_eq!(escape_slashes(&charset(set).expect(set), s), want, "{set} {s:x?}");
+        }
+    }
+
+    /// Fewer bytes left than a ucs2 or utf32 character has are none (PHP
+    /// reads past the end of the string there: no output to match).
+    #[test]
+    fn escapes_a_string_that_ends_inside_a_wide_character() {
+        for (set, size) in [("ucs2", 2), ("utf32", 4), ("utf16", 2)] {
+            let cs = charset(set).expect(set);
+            for n in 0..=2 * size + 1 {
+                let s = vec![b'a'; n];
+                let whole = n - n % size;
+                assert!(escape_slashes(&cs, &s).starts_with(&s[..whole]), "{set} {n}");
+                assert_eq!(escape_quotes(&cs, &s), s, "{set} {n}");
+            }
+        }
+    }
+
+    #[test]
+    fn escapes_in_the_mode_the_server_last_reported() {
+        let port = fake_server(b"pw");
+        let mut c = connect(port, b"pw").unwrap();
+        assert_eq!(c.escape(b"a'b\\"), b"a\\'b\\\\");
+        c.query(b"SET sql_mode='NO_BACKSLASH_ESCAPES'").unwrap();
+        assert_eq!(c.escape(b"a'b\\"), b"a''b\\");
+        // An error says nothing of the mode; a result set's end does.
+        assert!(c.query(b"bad").is_err());
+        assert_eq!(c.escape(b"a'b\\"), b"a''b\\");
+        c.query(b"rows").unwrap();
+        assert_eq!(c.escape(b"a'b\\"), b"a\\'b\\\\");
+        c.close();
     }
 }

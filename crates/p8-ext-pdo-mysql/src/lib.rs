@@ -363,11 +363,9 @@ impl Connection for MyConn {
     }
 
     /// mysql_handle_quoter(): `_binary'...'` for a LOB, `N'...'` for a
-    /// national string, escaped in the connection's character set.
+    /// national string, escaped as the connection escapes.
     fn quote(&mut self, s: &[u8], param_type: i64) -> Option<Vec<u8>> {
-        let c = self.shared.conn.borrow();
-        let cs = p8_mysqlnd::charset_by_nr(c.charset).or_else(|| p8_mysqlnd::charset("utf8mb4")).expect("a known charset");
-        let body = if c.status & p8_mysqlnd::STATUS_NO_BACKSLASH_ESCAPES != 0 { p8_mysqlnd::escape_quotes(&cs, s) } else { p8_mysqlnd::escape(&cs, s) };
+        let body = self.shared.conn.borrow().escape(s);
         let binary = param_type & PARAM_LOB == PARAM_LOB;
         let national = !binary && (self.national || param_type & PARAM_STR_NATL == PARAM_STR_NATL) && param_type & PARAM_STR_CHAR != PARAM_STR_CHAR;
         let mut out = Vec::with_capacity(body.len() + 9);

@@ -11,6 +11,6 @@ pub mod schedule;
 pub mod suite;
 
 pub use executor::{PhptExecutor, TestResult};
-pub use matcher::{ExpectationType, match_output};
+pub use matcher::{Expectation, match_output};
 pub use parser::{PhptSections, PhptTest};
 pub use results::TestResults;
