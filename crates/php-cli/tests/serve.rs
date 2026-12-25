@@ -774,6 +774,179 @@ echo $sum, ' ', count($words), ' ', total($shapes, fn(Shape $s) => $s->area());"
     assert!(after <= warm + 4096, "resident memory grew from {warm} KiB to {after} KiB over 1,500 requests");
 }
 
+/// The objects a request leaves in cycles are freed when it ends, as PHP
+/// empties its object table: one worker answers the same page again and
+/// again, and its resident memory after the last request is what it was
+/// after the first few, within 8 MiB (each page leaves about 2 MiB or
+/// more). Whatever the objects are held by, and however the page ends.
+#[test]
+fn a_worker_frees_the_objects_each_request_leaves() {
+    let cycles = "<?php class N { public $me; public $pad; public $cb; static $all = []; }
+function plain() { for ($i = 0; $i < 6000; $i++) { $o = new N; $o->me = $o; $o->pad = [$i]; } }
+function g($o) { yield $o; }
+";
+    let pages = [
+        ("plain", "plain(); echo 'ok';", "ok"),
+        ("closure", "for ($i = 0; $i < 6000; $i++) { $f = function () use (&$f, $i) {}; unset($f); } echo 'ok';", "ok"),
+        ("bound", "for ($i = 0; $i < 6000; $i++) { $o = new N; $o->cb = (function () { return $this; })->bindTo($o); } echo 'ok';", "ok"),
+        ("generator", "for ($i = 0; $i < 6000; $i++) { $o = new N; $o->cb = g($o); $o->cb->current(); } echo 'ok';", "ok"),
+        // (Reached from their own class: PHP's singletons.)
+        ("static", "for ($i = 0; $i < 6000; $i++) { $o = new N; $o->pad = [$i]; N::$all[] = $o; } echo 'ok';", "ok"),
+        // (A destructor that keeps its object, which then keeps itself.)
+        ("saved", "class S extends N { function __destruct() { $this->me = $this; } } for ($i = 0; $i < 6000; $i++) { $o = new S; $o->pad = [$i]; } echo 'ok';", "ok"),
+        ("exit", "plain(); exit('ok');", "ok"),
+        ("uncaught", "plain(); throw new Exception('thrown');", "thrown"),
+        // (After a fatal error no destructor runs.)
+        ("fatal", "class D extends N { function __destruct() { echo 'DESTRUCTED'; } } for ($i = 0; $i < 6000; $i++) { $o = new D; $o->me = $o; $o->pad = [$i]; } eval('function g() {}');", "Cannot redeclare function g()"),
+    ];
+    let files: Vec<(String, String)> = pages.iter().map(|(name, code, _)| (format!("{name}.php"), format!("{cycles}{code}"))).collect();
+    let files: Vec<(&str, &str)> = files.iter().map(|(n, c)| (n.as_str(), c.as_str())).collect();
+    let dir = site("leaves", &files);
+    for (name, _, wanted) in pages {
+        let serve = Serve::start_with(&dir, &["--workers", "1"]);
+        let request = |n: usize| {
+            for _ in 0..n {
+                let body = fetch(serve.port, &format!("/{name}.php")).1;
+                assert!(body.contains(wanted) && !body.contains("DESTRUCTED"), "{name}: {body}");
+            }
+        };
+        request(5);
+        let warm = resident_kib(serve.child.id());
+        request(30);
+        let after = resident_kib(serve.child.id());
+        assert!(after <= warm + 8192, "{name}: resident memory grew from {warm} KiB to {after} KiB over 30 requests");
+    }
+}
+
+/// The same for a request that runs out of time (fewer of them, each
+/// leaving more).
+#[test]
+fn a_worker_frees_the_objects_of_a_request_past_its_time() {
+    let page = "<?php class N { public $me; public $pad; }
+for ($i = 0; $i < 60000; $i++) { $o = new N; $o->me = $o; $o->pad = [$i]; } while (true) {}";
+    let dir = site("leaves_time", &[("page.php", page)]);
+    let serve = Serve::start_with(&dir, &["--workers", "1", "-d", "max_execution_time=1"]);
+    let request = |n: usize| {
+        for _ in 0..n {
+            let body = fetch(serve.port, "/page.php").1;
+            assert!(body.contains("Maximum execution time of 1 second exceeded"), "{body}");
+        }
+    };
+    request(2);
+    let warm = resident_kib(serve.child.id());
+    request(4);
+    let after = resident_kib(serve.child.id());
+    assert!(after <= warm + 16384, "resident memory grew from {warm} KiB to {after} KiB over 4 requests");
+}
+
+/// What the worker keeps between requests is whole after a request whose
+/// every object was emptied: compiled code and its constants, enum cases,
+/// builtin classes. Each request sees its own, from the start.
+#[test]
+fn emptying_a_requests_objects_leaves_what_the_worker_keeps() {
+    let lib = "<?php enum Suit: string { case Hearts = 'h'; case Spades = 's'; const Wild = self::Spades; }
+const LIST_OF = ['a' => [1, 2, 'three'], 'suit' => Suit::Hearts];
+final class Conf { const DEFAULTS = ['x' => ['y' => 'z']]; public static ?Conf $one = null; public array $seen = self::DEFAULTS; public Suit $suit = Suit::Hearts; public $self;
+static function get(): Conf { return self::$one ??= new Conf; } }
+function tally() { static $n = 0, $o = new ArrayObject; $o[] = ++$n; return count($o); }\n";
+    let page = "<?php require __DIR__ . '/lib.php';
+echo Conf::$one === null ? 'new ' : 'KEPT ';
+$c = Conf::get(); $c->self = $c; $c->seen['x']['more'] = $c; $GLOBALS['c'] = $c;
+echo json_encode(Conf::DEFAULTS), json_encode(LIST_OF), ' ', Suit::from('h')->name, ' ', Suit::Wild->value, ' ', $c->suit === Suit::Hearts ? 'same' : 'OTHER', ' ', tally(), tally(), ' ';
+$f = fn(Suit $s = Suit::Spades) => $s->name; echo $f(), ' ', count(Suit::cases()), ' ';
+$it = new ArrayIterator(['k' => 'v']); foreach ($it as $k => $v) { echo $k, $v; } echo ' ', (new DateTime('2001-02-03'))->format('Y');";
+    let dir = site("keeps", &[("lib.php", lib), ("page.php", page)]);
+    let want = r#"new {"x":{"y":"z"}}{"a":[1,2,"three"],"suit":"h"} Hearts s same 12 Spades 2 kv 2001"#;
+    let out = run(env!("CARGO_BIN_EXE_p8"), &["compile", dir.to_str().expect("utf-8")]);
+    for package in [true, false] {
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        if !package {
+            std::fs::remove_dir_all(dir.join(".p8")).expect("the package");
+        }
+        let serve = Serve::start_with(&dir, &["--workers", "1"]);
+        for _ in 0..5 {
+            assert_eq!(fetch(serve.port, "/page.php").1, want, "package: {package}");
+        }
+    }
+}
+
+/// What a request holds open in a cycle is closed when it ends: a
+/// transaction is rolled back, so the next request can write; after a
+/// fatal error too, where an archive is still written (as PHP 8.6.1 does).
+#[test]
+fn what_a_request_leaves_open_is_closed_when_it_ends() {
+    let open = "<?php class Holder { public $me; public $h; static $all = []; function __construct($h) { $this->me = $this; $this->h = $h; self::$all[] = $this; } }
+$db = new PDO('sqlite:' . __DIR__ . '/data.db'); $db->exec('CREATE TABLE IF NOT EXISTS t (n)'); $db->beginTransaction(); $db->exec('INSERT INTO t VALUES (1)');
+new Holder($db); $z = new ZipArchive; $z->open(__DIR__ . '/a.zip', ZipArchive::CREATE | ZipArchive::OVERWRITE); $z->addFromString('a', $_GET['how']); new Holder($z);
+new Holder($f = fopen(__DIR__ . '/a.txt', 'w')); fwrite($f, $_GET['how']); unset($db, $z, $f); echo 'open';
+if ($_GET['how'] === 'fatal') { eval('class Holder {}'); }";
+    let next = "<?php $db = new PDO('sqlite:' . __DIR__ . '/data.db', null, null, [PDO::ATTR_TIMEOUT => 0]);
+echo $db->query('SELECT count(*) FROM t')->fetchColumn(), $db->exec('DELETE FROM t WHERE n = 2; INSERT INTO t VALUES (2); DELETE FROM t'), ' ';
+$z = new ZipArchive; echo $z->open(__DIR__ . '/a.zip') === true ? $z->getFromName('a') : 'none', ' ', file_get_contents(__DIR__ . '/a.txt');";
+    let dir = site("left_open", &[("open.php", open), ("next.php", next)]);
+    let serve = Serve::start_with(&dir, &["--workers", "1"]);
+    for how in ["end", "fatal", "end"] {
+        let body = fetch(serve.port, &format!("/open.php?how={how}")).1;
+        assert!(body.starts_with("open"), "{body}");
+        let body = fetch(serve.port, "/next.php").1;
+        assert!(body.starts_with('0') && body.ends_with(&format!(" {how} {how}")), "{how}: {body}");
+    }
+}
+
+/// A million objects, each holding the next, left at the end of a
+/// request: freed one after another, not one inside the other, which would
+/// take the worker's whole native stack.
+#[test]
+fn a_long_list_left_at_the_end_leaves_the_worker_serving() {
+    let list = "<?php class N { public $next; public $prev; static $kept; }
+$head = $o = new N; for ($i = 1; $i < 1000000; $i++) { $x = new N; $o->next = $x; if (isset($_GET['both'])) $x->prev = $o; $o = $x; }
+unset($x, $o); if (isset($_GET['static'])) { N::$kept = $head; unset($head); } echo 'built';";
+    let closures = "<?php $f = null; for ($i = 0; $i < 300000; $i++) { $f = function () use ($f) {}; } echo 'built';";
+    let dir = site("long_list", &[("list.php", list), ("closures.php", closures)]);
+    let serve = Serve::start_with(&dir, &["--workers", "1", "-d", "memory_limit=-1"]);
+    for path in ["/list.php", "/list.php?both", "/list.php?static", "/closures.php", "/list.php"] {
+        assert_eq!(fetch(serve.port, path).1, "built", "{path}");
+    }
+}
+
+/// `p8 -S`: what a router leaves in the request's arrays is there for the
+/// script that serves the request, objects too, whole; what else the
+/// router made is freed.
+#[test]
+fn what_a_router_hands_on_outlives_its_request() {
+    let router = "<?php class Node { public $name; public $me; public $list; } $o = new Node; $o->name = 'from the router'; $o->me = $o; $o->list = [$o, 'x' => ['y']];
+$_SERVER['handed'] = $o; $_GET['all'] = ['in' => [$o]]; $other = new Node; $other->me = $other; return false;";
+    let page = "<?php $o = $_SERVER['handed'] ?? null; echo $o?->name, ' ', $o?->me === $o ? 'same' : 'OTHER', ' ', $o?->list['x'][0], ' ', ($_GET['all']['in'][0] ?? null) === $o ? 'same' : 'OTHER';";
+    let dir = site("router_objects", &[("router.php", router), ("page.php", page)]);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_p8"));
+    command.args(["-S", "127.0.0.1:0", "-t", dir.to_str().expect("utf-8"), dir.join("router.php").to_str().expect("utf-8")]);
+    let serve = Serve::spawn(command);
+    for _ in 0..3 {
+        assert_eq!(fetch(serve.port, "/page.php").1, "from the router same y same");
+    }
+}
+
+/// A native executable's workers free the objects each request leaves too.
+#[test]
+fn a_native_worker_frees_the_objects_each_request_leaves() {
+    let page = "<?php class N { public $me; public $pad; public $cb; }
+function cycle($i) { $o = new N; $o->me = $o; $o->pad = [$i]; $o->cb = function () use ($o) { return $this ?? $o; }; return $i; }
+function leave($n) { $s = 0; for ($i = 0; $i < $n; $i++) { $s = $s + cycle($i); } return $s; }
+echo leave(6000);";
+    let dir = site("native_leaves", &[("index.php", page)]);
+    let exe = dir.with_file_name("native-leaves-app");
+    native_executable(&dir, &exe);
+    let mut native = serve_native(&exe, &dir, &["--workers", "1"]);
+    let port = native.port;
+    let request = |n: usize| (0..n).for_each(|_| assert_eq!(fetch(port, "/").1, "17997000"));
+    request(5);
+    let warm = resident_kib(native.child.id());
+    request(30);
+    let after = resident_kib(native.child.id());
+    assert!(after <= warm + 8192, "resident memory grew from {warm} KiB to {after} KiB over 30 requests");
+    assert!(native_entries(&mut native) >= 35, "{:?}", native.log());
+}
+
 /// `p8 compile <dir> --native <exe> --serve`, with the runtime library the
 /// gates build beside p8.
 fn native_executable(dir: &Path, exe: &Path) {
