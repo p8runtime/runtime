@@ -264,7 +264,7 @@ impl Context<'_> {
     pub(crate) fn load_eval(&mut self, code: &Value) -> Result<Arc<Program>, Throw> {
         let code = code.to_php_string().unwrap_or_else(PhpStr::empty);
         let (file, line) = self.location();
-        let name = format!("{file}({line}) : eval()'d code");
+        let name = format!("{file}({line}){}", crate::kept::EVALED);
         let Some(loader) = self.loader.clone() else {
             return Err(self.throw("Error", "eval() needs a compiler"));
         };
