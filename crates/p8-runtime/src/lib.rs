@@ -6,6 +6,7 @@
 pub mod sort;
 pub mod args;
 pub mod array;
+pub mod compare;
 pub mod counts;
 pub mod cwd;
 pub mod ext;

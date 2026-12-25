@@ -3321,9 +3321,9 @@ fn step_ref(cell: &RefCell<Value>, step: fn(i64, i64) -> Option<i64>) -> Option<
 }
 
 /// `a cmp b` for anything but two ints: through references, numbers as
-/// `num_test`, and every other pair of defined values as `step` compares
-/// them (`test_values`: nothing there warns). None for an undefined
-/// variable (`step` warns) or `<=>`.
+/// `num_test`, and every other pair of defined values that decide it by
+/// themselves (`test_values`). None for the rest: an undefined variable,
+/// `<=>`, arrays and objects to be walked (`step`'s).
 #[cold]
 #[inline(never)]
 pub(crate) fn test(cmp: Cmp, x: &Value, y: &Value) -> Option<bool> {
@@ -3334,9 +3334,9 @@ pub(crate) fn test(cmp: Cmp, x: &Value, y: &Value) -> Option<bool> {
         None
     } else if x.is_reference() || y.is_reference() {
         let (x, y) = (copied(x)?, copied(y)?);
-        Some(num_test(cmp, &x, &y).unwrap_or_else(|| test_values(cmp, &x, &y)))
+        num_test(cmp, &x, &y).or_else(|| test_values(cmp, &x, &y))
     } else {
-        Some(num_test(cmp, x, y).unwrap_or_else(|| test_values(cmp, x, y)))
+        num_test(cmp, x, y).or_else(|| test_values(cmp, x, y))
     }
 }
 

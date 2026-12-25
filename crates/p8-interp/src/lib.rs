@@ -85,6 +85,7 @@ use sites::*;
 use p8_bytecode::{CastKind, ClassDef, Cmp, Function, Instr, Reg, Rare, const_index};
 pub use include::{LoadError, Loader};
 use p8_runtime::array::{EntryHere, Here, Key, KeyIssue, PhpArray};
+use p8_runtime::compare;
 use p8_runtime::ext::{Ctx, Imp, Registry, const_key};
 pub use p8_runtime::ext::Throw;
 use p8_runtime::number::{Precision, float_to_string};
@@ -1448,6 +1449,9 @@ impl Context<'_> {
     #[cold]
     #[inline(never)]
     pub(crate) fn frameless_tail(&mut self, regs: &mut Vec<Value>, at: usize, i: usize, r: Option<Value>, (start, argc, dst, temps): (usize, usize, usize, bool)) -> Result<usize, Throw> {
+        if r.is_none() && std::mem::take(&mut self.again_lent) {
+            return self.frameless_again(regs, at, i, (start, argc, dst, temps));
+        }
         let Some(v) = r else { return self.frameless_fault(regs, at, i, (start, argc, temps)) };
         if !self.diags.is_empty() || !self.pending_errors.is_empty() {
             self.frameless_diags(&regs[start..start + argc], i);
@@ -1462,6 +1466,40 @@ impl Context<'_> {
             return self.after_errors(regs, at + 1, at);
         }
         Ok(at + 1)
+    }
+
+    /// The frameless call at `at` whose builtin found that it runs PHP
+    /// code after all (`Ctx::run_again_lent`): made again, on copies of
+    /// the arguments, as `call_builtin` makes one with the registers lent.
+    #[cold]
+    #[inline(never)]
+    fn frameless_again(&mut self, regs: &mut Vec<Value>, at: usize, i: usize, (start, argc, dst, temps): (usize, usize, usize, bool)) -> Result<usize, Throw> {
+        self.fault = None;
+        let mut args = regs[start..start + argc].to_vec();
+        if temps {
+            regs[start..start + argc].fill(Value::UNDEF);
+        }
+        self.isolate.regs = std::mem::take(regs);
+        if let Some(top) = self.frames.last_mut() {
+            top.pc = self.pc as u32;
+        }
+        let name = self.isolate.registry.function(i).name;
+        self.push_native(name, None, &args, false);
+        let r = self.run_builtin(i, &mut args);
+        self.pop_native();
+        *regs = std::mem::take(&mut self.isolate.regs);
+        drop(args);
+        let next = match r {
+            Ok(v) => {
+                let _ = put(&mut regs[dst], v);
+                at + 1
+            }
+            Err(t) => self.unwind(regs, t, at)?,
+        };
+        if !self.pending_errors.is_empty() || self.ids.has_pending() {
+            return self.after_errors(regs, next, at);
+        }
+        Ok(next)
     }
 
     /// What a frameless call reported, as the checked path reports it: an
@@ -3386,16 +3424,20 @@ impl Context<'_> {
     /// uncomparable pair's error). `step` runs it, and the loop's Compare
     /// and CompareC arms for what they do not take.
     #[inline(never)]
-    pub(crate) fn compare_ops(&mut self, regs: &mut [Value], clo: &Closure, base: usize, at: usize, (cmp, dst, a, b): (Cmp, Reg, Reg, Reg)) -> Result<Next, Throw> {
+    pub(crate) fn compare_ops(&mut self, regs: &mut Vec<Value>, clo: &Closure, base: usize, at: usize, (cmp, dst, a, b): (Cmp, Reg, Reg, Reg)) -> Result<Next, Throw> {
         let w = &mut regs[base..base + clo.code.nregs as usize];
         let v = if cmp == Cmp::Spaceship {
-            let x = self.operand_ref(w, clo, a);
-            let y = self.operand_ref(w, clo, b);
-            compare(cmp, &x, &y)
+            let x = self.operand(w, clo, a);
+            let y = self.operand(w, clo, b);
+            Value::int(match self.compared(regs, |cx| compare::order(cx, &x, &y))? {
+                Some(Ordering::Less) => -1,
+                Some(Ordering::Equal) => 0,
+                _ => 1,
+            })
         } else {
-            Value::bool(self.test_regs(w, clo, cmp, a, b))
+            Value::bool(self.test_regs(regs, clo, base, cmp, a, b)?)
         };
-        assign(w, dst, v);
+        assign(&mut regs[base..], dst, v);
         Ok(Next::Go(at + 1))
     }
 
@@ -4830,7 +4872,7 @@ impl Context<'_> {
             | Instr::JumpIdentical { .. }
             | Instr::JumpNotIdentical { .. } => {
                 let Some((cmp, a, b, when, target)) = instr.as_jump_cmp() else { unreachable!("a compare-and-branch") };
-                if self.test_regs(w, clo, cmp, a, b) == when {
+                if self.test_regs(regs, clo, base, cmp, a, b)? == when {
                     pc = target as usize;
                 }
             }
@@ -5448,7 +5490,8 @@ impl Context<'_> {
     /// Whether `a cmp b` holds for two registers (`<=>`: whether it is
     /// nonzero), with fast paths for numbers.
     #[inline(always)]
-    fn test_regs(&mut self, w: &[Value], clo: &Closure, cmp: Cmp, a: Reg, b: Reg) -> bool {
+    fn test_regs(&mut self, regs: &mut Vec<Value>, clo: &Closure, base: usize, cmp: Cmp, a: Reg, b: Reg) -> Result<bool, Throw> {
+        let w = &regs[base..base + clo.code.nregs as usize];
         let (x, y) = (Self::val(w, clo, a), Self::val(w, clo, b));
         let fast = match (x.as_int(), y.as_int(), x.as_float(), y.as_float()) {
             (Some(x), Some(y), _, _) => Some(x.cmp(&y)),
@@ -5459,30 +5502,51 @@ impl Context<'_> {
             _ => None,
         };
         match fast {
-            Some(o) => match cmp {
+            Some(o) => Ok(match cmp {
                 Cmp::Lt => o.is_lt(),
                 Cmp::Le => o.is_le(),
                 Cmp::Gt => o.is_gt(),
                 Cmp::Ge => o.is_ge(),
                 Cmp::Eq | Cmp::Identical => o.is_eq(),
                 Cmp::NotEq | Cmp::NotIdentical | Cmp::Spaceship => o.is_ne(),
-            },
-            None => self.test_slow(w, clo, cmp, a, b),
+            }),
+            None => self.test_slow(regs, clo, base, cmp, a, b),
         }
     }
 
     /// A comparison that is not of two numbers (strings, null, arrays…):
     /// out of line, but not rare (`$s === ''`, `$x !== null`).
     #[inline(never)]
-    fn test_slow(&mut self, w: &[Value], clo: &Closure, cmp: Cmp, a: Reg, b: Reg) -> bool {
+    fn test_slow(&mut self, regs: &mut Vec<Value>, clo: &Closure, base: usize, cmp: Cmp, a: Reg, b: Reg) -> Result<bool, Throw> {
+        let w = &regs[base..base + clo.code.nregs as usize];
         let (x, y) = (Self::val(w, clo, a), Self::val(w, clo, b));
         // Two defined, non-reference registers: looked at in place.
-        if !(x.is_undef() || x.is_reference()) && !(y.is_undef() || y.is_reference()) {
-            return test_values(cmp, x, y);
+        if !(x.is_undef() || x.is_reference()) && !(y.is_undef() || y.is_reference())
+            && let Some(holds) = test_values(cmp, x, y)
+        {
+            return Ok(holds);
         }
-        let x = self.operand_ref(w, clo, a);
-        let y = self.operand_ref(w, clo, b);
-        test_values(cmp, &x, &y)
+        let x = self.operand(w, clo, a);
+        let y = self.operand(w, clo, b);
+        match test_values(cmp, &x, &y) {
+            Some(holds) => Ok(holds),
+            None => self.compared(regs, |cx| test_walked(cx, cmp, &x, &y)),
+        }
+    }
+
+    /// A comparison that may run PHP code (an object's `__toString()`):
+    /// the registers are lent to it, and what it reported is shown.
+    #[inline(never)]
+    fn compared<R>(&mut self, regs: &mut Vec<Value>, compare: impl FnOnce(&mut dyn Ctx) -> Result<R, Throw>) -> Result<R, Throw> {
+        // (The frames it calls show this one's line.)
+        if let Some(top) = self.frames.last_mut() {
+            top.pc = self.pc as u32;
+        }
+        self.isolate.regs = std::mem::take(regs);
+        let r = compare(self);
+        *regs = std::mem::take(&mut self.isolate.regs);
+        self.report_diags();
+        r
     }
 
     /// A call's variables passed as they are (`Function::arg_vars[vars]`)
@@ -6528,6 +6592,15 @@ impl Ctx for Context<'_> {
         let (key, spelled) = self.constant_syms(name);
         self.constants.insert(key, (spelled, value));
         true
+    }
+
+    fn registers_lent(&self) -> bool {
+        !self.isolate.regs.is_empty()
+    }
+
+    fn run_again_lent(&mut self) -> Throw {
+        self.again_lent = true;
+        Ctx::fatal(self, "a builtin that was not lent the registers ran PHP code".into())
     }
 
     fn builtin_name(&self) -> &'static str {
@@ -7783,41 +7856,41 @@ fn float_op(op: BinOp, x: f64, y: f64) -> Option<Value> {
     }))
 }
 
-/// Whether `x cmp y` holds (`<=>`: whether it is nonzero), as `compare`
-/// says, without making the result a value.
+/// Whether `x cmp y` holds (`<=>`: whether it is nonzero), when the two
+/// decide it by themselves; else `test_walked`'s.
 #[inline]
-fn test_values(cmp: Cmp, x: &Value, y: &Value) -> bool {
-    match cmp {
-        Cmp::Eq => x.loose_eq(y),
-        Cmp::NotEq => !x.loose_eq(y),
-        Cmp::Identical => x.identical(y),
-        Cmp::NotIdentical => !x.identical(y),
-        Cmp::Lt => x.compare(y) == Some(Ordering::Less),
-        Cmp::Le => matches!(x.compare(y), Some(Ordering::Less | Ordering::Equal)),
-        Cmp::Gt => y.compare(x) == Some(Ordering::Less),
-        Cmp::Ge => matches!(y.compare(x), Some(Ordering::Less | Ordering::Equal)),
-        Cmp::Spaceship => x.compare(y) != Some(Ordering::Equal),
-    }
+fn test_values(cmp: Cmp, x: &Value, y: &Value) -> Option<bool> {
+    Some(match cmp {
+        Cmp::Eq => x.equal_in_place(y)?,
+        Cmp::NotEq => !x.equal_in_place(y)?,
+        Cmp::Identical => x.identical_in_place(y)?,
+        Cmp::NotIdentical => !x.identical_in_place(y)?,
+        Cmp::Gt | Cmp::Ge => holds(cmp, y.compare_in_place(x)?),
+        _ => holds(cmp, x.compare_in_place(y)?),
+    })
 }
 
-fn compare(cmp: Cmp, x: &Value, y: &Value) -> Value {
-    Value::bool(match cmp {
-        Cmp::Eq => x.loose_eq(y),
-        Cmp::NotEq => !x.loose_eq(y),
-        Cmp::Identical => x.identical(y),
-        Cmp::NotIdentical => !x.identical(y),
-        Cmp::Lt => x.compare(y) == Some(Ordering::Less),
-        Cmp::Le => matches!(x.compare(y), Some(Ordering::Less | Ordering::Equal)),
-        Cmp::Gt => y.compare(x) == Some(Ordering::Less),
-        Cmp::Ge => matches!(y.compare(x), Some(Ordering::Less | Ordering::Equal)),
-        Cmp::Spaceship => {
-            return Value::int(match x.compare(y) {
-                Some(Ordering::Less) => -1,
-                Some(Ordering::Equal) => 0,
-                _ => 1,
-            });
-        }
+/// `test_values` for arrays and objects to be walked or cast.
+fn test_walked(ctx: &mut dyn Ctx, cmp: Cmp, x: &Value, y: &Value) -> Result<bool, Throw> {
+    Ok(match cmp {
+        Cmp::Identical => compare::identical(ctx, x, y)?,
+        Cmp::NotIdentical => !compare::identical(ctx, x, y)?,
+        Cmp::Gt | Cmp::Ge => holds(cmp, compare::order(ctx, y, x)?),
+        _ => holds(cmp, compare::order(ctx, x, y)?),
     })
+}
+
+/// Whether `cmp` holds for two values that compare as `o`; the two the
+/// other way round for `>` and `>=` (PHP has no such comparison: `$a > $b`
+/// is `$b < $a`).
+#[inline]
+fn holds(cmp: Cmp, o: Option<Ordering>) -> bool {
+    match cmp {
+        Cmp::Lt | Cmp::Gt => o == Some(Ordering::Less),
+        Cmp::Le | Cmp::Ge => matches!(o, Some(Ordering::Less | Ordering::Equal)),
+        Cmp::Eq | Cmp::Identical => o == Some(Ordering::Equal),
+        Cmp::NotEq | Cmp::NotIdentical | Cmp::Spaceship => o != Some(Ordering::Equal),
+    }
 }
 
 #[cfg(test)]

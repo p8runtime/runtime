@@ -1409,20 +1409,20 @@ fn heap_is_corrupted(_: &mut dyn Ctx, this: &Rc<Object>, _: &mut [Value]) -> Res
 }
 
 /// $a <=> $b (PHP's comparison).
-fn spaceship(a: &Value, b: &Value) -> i64 {
-    match a.compare(b) {
+fn spaceship(ctx: &mut dyn Ctx, a: &Value, b: &Value) -> Result<i64, Throw> {
+    Ok(match p8_runtime::compare::order(ctx, a, b)? {
         Some(std::cmp::Ordering::Less) => -1,
-        Some(std::cmp::Ordering::Greater) => 1,
-        _ => 0,
-    }
+        Some(std::cmp::Ordering::Equal) => 0,
+        _ => 1,
+    })
 }
 
-fn min_compare(_: &mut dyn Ctx, _: &Rc<Object>, args: &mut [Value]) -> Result<Value, Throw> {
-    Ok(Value::int(spaceship(&arg(args, 1), &arg(args, 0))))
+fn min_compare(ctx: &mut dyn Ctx, _: &Rc<Object>, args: &mut [Value]) -> Result<Value, Throw> {
+    Ok(Value::int(spaceship(ctx, &arg(args, 1), &arg(args, 0))?))
 }
 
-fn max_compare(_: &mut dyn Ctx, _: &Rc<Object>, args: &mut [Value]) -> Result<Value, Throw> {
-    Ok(Value::int(spaceship(&arg(args, 0), &arg(args, 1))))
+fn max_compare(ctx: &mut dyn Ctx, _: &Rc<Object>, args: &mut [Value]) -> Result<Value, Throw> {
+    Ok(Value::int(spaceship(ctx, &arg(args, 0), &arg(args, 1))?))
 }
 
 fn pq_insert(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]) -> Result<Value, Throw> {

@@ -185,6 +185,22 @@ fn insert_sort<T>(v: &mut [T], cmp: &mut impl FnMut(&T, &T) -> Ordering) {
     }
 }
 
+/// Entries sorted by `cmp` (zend_sort); once it throws, the first throw
+/// comes out and nothing more is compared.
+pub fn sorted<T>(ctx: &mut dyn crate::ext::Ctx, entries: &mut [T], mut cmp: impl FnMut(&mut dyn crate::ext::Ctx, &T, &T) -> Result<Ordering, crate::ext::Throw>) -> Result<(), crate::ext::Throw> {
+    let mut thrown = None;
+    zend_sort(entries, &mut |x, y| {
+        if thrown.is_some() {
+            return Ordering::Equal;
+        }
+        cmp(ctx, x, y).unwrap_or_else(|t| {
+            thrown = Some(t);
+            Ordering::Equal
+        })
+    });
+    thrown.map_or(Ok(()), Err)
+}
+
 #[cfg(test)]
 mod tests {
     use super::zend_sort;

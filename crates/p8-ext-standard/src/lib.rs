@@ -265,6 +265,9 @@ fn register(registry: &mut Registry) {
     // (count: a Countable's count() is PHP code; on an array it is not,
     // so a call with no object argument may still be frameless.)
     registry.mark_reenters_on_objects(&["count", "sizeof"]);
+    // (Comparing an object with a string is its __toString(). An array that
+    // holds one shows only then: the call is made again.)
+    registry.mark_reenters_on_objects(&["in_array", "array_search", "array_keys", "array_unique", "array_multisort", "max", "min", "sort", "rsort", "asort", "arsort", "ksort", "krsort"]);
     // Only an object's class, id or kind is looked at: frameless with one.
     registry.objects_inert(&[
         "get_class", "spl_object_id", "spl_object_hash", "is_object", "is_null", "is_bool", "is_int", "is_integer", "is_long", "is_float",
@@ -561,13 +564,20 @@ fn func_get_args(ctx: &mut dyn Ctx, _: &mut [Value]) -> Result<Value, Throw> {
 /// range() for int bounds and step (the float and character forms come with the port).
 /// array_keys($array, $filter_value, $strict = false): with a filter value
 /// (even null), only the keys whose values match it.
-fn array_keys(_: &mut dyn Ctx, args: &[Value]) -> Result<Value, Fault> {
+fn array_keys(ctx: &mut dyn Ctx, args: &[Value]) -> Result<Value, Fault> {
     let filter = (args.len() > 1).then(|| (lent::at(args, 1), lent::bool(args, 2)));
     Ok(match lent::array(args, 0) {
         Some(a) => {
             // Sized once: every key when there is no filter.
             let mut keys = Vec::with_capacity(if filter.is_none() { a.len() } else { 0 });
-            keys.extend(a.iter().filter(|(_, v)| filter.is_none_or(|(needle, strict)| array::matches(needle, v, strict))).map(|(k, _)| k.to_value()));
+            match filter {
+                None => keys.extend(a.iter().map(|(k, _)| k.to_value())),
+                Some((needle, strict)) => for (k, v) in a.iter() {
+                    if array::matches(ctx, needle, v, strict)? {
+                        keys.push(k.to_value());
+                    }
+                },
+            }
             Value::array(PhpArray::from_list(keys))
         }
         None => Value::NULL,

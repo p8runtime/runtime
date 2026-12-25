@@ -1060,29 +1060,38 @@ impl Value {
         }
     }
 
-    /// `===` (zend_is_identical).
-    pub fn identical(&self, other: &Value) -> bool {
+    /// `===` (zend_is_identical); None for two arrays whose elements must
+    /// be looked at (`compare::identical`).
+    pub fn identical_in_place(&self, other: &Value) -> Option<bool> {
         // (Two strings first: the branch handlers decide theirs before
         // they call, so what comes here is mostly in_array's needle
         // against a haystack of strings.)
         if let (Some(a), Some(b)) = (self.as_str(), other.as_str()) {
-            return a.same(b);
+            return Some(a.same(b));
         }
         if let Some(same) = self.identical_by_tag(other) {
-            return same;
+            return Some(same);
         }
         // (On the representation, not the view: a hot operator, and the
         // view's pair match measured +33 instructions per `===`.)
-        match (&self.0, &other.0) {
-            (Repr::Ref(a), _) => a.borrow().identical(other),
-            (_, Repr::Ref(b)) => self.identical(&b.borrow()),
+        Some(match (&self.0, &other.0) {
+            (Repr::Ref(a), _) => return a.borrow().identical_in_place(other),
+            (_, Repr::Ref(b)) => return self.identical_in_place(&b.borrow()),
             (Repr::Null(_) | Repr::Undef(_), Repr::Null(_) | Repr::Undef(_)) => true,
             // (As floats, not bits: NAN is not itself, 0.0 is -0.0.)
             (Repr::Float(a), Repr::Float(b)) => f64::from_bits(*a as u64) == f64::from_bits(*b as u64),
-            (Repr::Array(a), Repr::Array(b)) => Rc::ptr_eq(a, b) || a.identical(b),
+            (Repr::Array(a), Repr::Array(b)) => {
+                if Rc::ptr_eq(a, b) || a.is_empty() && b.is_empty() {
+                    true
+                } else if a.len() != b.len() {
+                    false
+                } else {
+                    return None;
+                }
+            }
             (Repr::Object(a), Repr::Object(b)) => Rc::ptr_eq(a, b),
             _ => false,
-        }
+        })
     }
 
     /// A condition where the tag and one word decide it (i_zend_is_true's
@@ -1097,59 +1106,59 @@ impl Value {
         }
     }
 
-    /// `==` (zend_compare == 0, with strings compared as zend_fast_equal_strings).
-    pub fn loose_eq(&self, other: &Value) -> bool {
+    /// `==` (zend_compare == 0, with strings compared as
+    /// zend_fast_equal_strings); None as `compare_in_place`'s.
+    pub fn equal_in_place(&self, other: &Value) -> Option<bool> {
         match (self.as_str(), other.as_str()) {
-            (Some(a), Some(b)) => str_loose_eq(a, b),
-            _ => self.compare(other) == Some(Ordering::Equal),
+            (Some(a), Some(b)) => Some(str_loose_eq(a, b)),
+            _ => self.compare_in_place(other).map(|o| o == Some(Ordering::Equal)),
         }
     }
 
-    /// `<=>` (zend_compare). None for arrays that cannot be compared (a key
-    /// of the left missing on the right), which PHP treats as greater (1)
-    /// and unequal.
-    pub fn compare(&self, other: &Value) -> Option<Ordering> {
+    /// `<=>` (zend_compare), when the two values decide it by themselves:
+    /// Some(None) for two that cannot be compared, which PHP treats as
+    /// greater (1) and unequal. None for what must be walked or cast: two
+    /// arrays, two objects of one class, an object beside a number or a
+    /// string (`compare::order`).
+    pub fn compare_in_place(&self, other: &Value) -> Option<Option<Ordering>> {
         use V::*;
-        Some(match (self.view(), other.view()) {
-            (Ref(a), _) => return a.borrow().compare(other),
-            (_, Ref(b)) => return self.compare(&b.borrow()),
+        use crate::object::{CLASS_ENUM, CLASS_RESOURCE};
+        Some(Some(match (self.view(), other.view()) {
+            (Ref(a), _) => return a.borrow().compare_in_place(other),
+            (_, Ref(b)) => return self.compare_in_place(&b.borrow()),
             // An object with a scalar cast against a scalar: compared as its string.
             (Object(o), x) if !matches!(x, Object(_) | Array(_) | Null | Undef | Bool(_)) && o.class.cast_string.is_some() => {
-                return Value::str(o.class.cast_string.expect("checked")(o)).compare(other);
+                return Value::str(o.class.cast_string.expect("checked")(o)).compare_in_place(other);
             }
             (x, Object(o)) if !matches!(x, Object(_) | Array(_) | Null | Undef | Bool(_)) && o.class.cast_string.is_some() => {
-                return self.compare(&Value::str(o.class.cast_string.expect("checked")(o)));
+                return self.compare_in_place(&Value::str(o.class.cast_string.expect("checked")(o)));
             }
-            (Undef, _) => return Value::NULL.compare(other),
-            (_, Undef) => return self.compare(&Value::NULL),
+            (Undef, _) => return Value::NULL.compare_in_place(other),
+            (_, Undef) => return self.compare_in_place(&Value::NULL),
             (Int(a), Int(b)) => a.cmp(&b),
             (Int(a), Float(b)) => float_cmp(a as f64, b),
             (Float(a), Int(b)) => float_cmp(a, b as f64),
             (Float(a), Float(b)) => float_cmp(a, b),
-            (Array(a), Array(b)) => return a.compare(b),
+            (Array(a), Array(b)) => match a.len().cmp(&b.len()) {
+                Ordering::Equal if std::ptr::eq(a, b) || a.is_empty() => Ordering::Equal,
+                Ordering::Equal => return None,
+                unequal => unequal,
+            },
             // zend_std_compare_objects: the same object, or the same class
             // compared property by property; other classes can't be compared.
             (Object(a), Object(b)) => {
                 if Rc::ptr_eq(a, b) {
-                    return Some(Ordering::Equal);
+                    return Some(Some(Ordering::Equal));
                 }
                 // A resource is no object to PHP: it compares as its number.
-                if (a.class.flags | b.class.flags) & crate::object::CLASS_RESOURCE != 0 {
-                    return compare_resource_pair(a, b);
+                if (a.class.flags | b.class.flags) & CLASS_RESOURCE != 0 {
+                    return Some(compare_resource_pair(a, b));
                 }
                 // Other classes, and enum cases, can't be compared.
-                if !Rc::ptr_eq(&a.class, &b.class) || a.class.flags & crate::object::CLASS_ENUM != 0 {
-                    return None;
+                if !Rc::ptr_eq(&a.class, &b.class) || a.class.flags & CLASS_ENUM != 0 {
+                    return Some(None);
                 }
-                // (Copies: a property may lead back to either object.)
-                for (p, q) in a.slots().iter().zip(b.slots().iter()) {
-                    use crate::object::Slot;
-                    match p.cloned().compare(&q.cloned())? {
-                        Ordering::Equal => {}
-                        o => return Some(o),
-                    }
-                }
-                return a.dynamic().compare(&b.dynamic());
+                return None;
             }
             (Null, Null) => Ordering::Equal,
             (Null, Bool(b)) => false.cmp(&b),
@@ -1166,18 +1175,16 @@ impl Value {
             (Float(f), IStr(_) | Str(_)) | (IStr(_) | Str(_), Float(f)) if f.is_nan() => Ordering::Greater,
             (Int(_) | Float(_), IStr(_) | Str(_)) => compare_number_to_string(self, other.as_str().expect("a string")),
             (IStr(_) | Str(_), Int(_) | Float(_)) => compare_number_to_string(other, self.as_str().expect("a string")).reverse(),
+            // An enum case compares with nothing but null and a bool (above).
+            (Object(o), _) | (_, Object(o)) if o.class.flags & CLASS_ENUM != 0 => return Some(None),
+            (Array(_), Object(o)) if resource_number(o).is_none() => Ordering::Less,
+            (Object(o), Array(_)) if resource_number(o).is_none() => Ordering::Greater,
             (Array(_), _) => Ordering::Greater,
             (_, Array(_)) => Ordering::Less,
             // (What is left on the other side: an int, a float or a string.)
-            (Object(o), _) => match resource_number(o) {
-                Some(n) => compare_numbers(Number::Int(n), number_beside_resource(other)),
-                None => Ordering::Greater,
-            },
-            (_, Object(o)) => match resource_number(o) {
-                Some(n) => compare_numbers(number_beside_resource(self), Number::Int(n)),
-                None => Ordering::Less,
-            },
-        })
+            (Object(o), _) => compare_numbers(Number::Int(resource_number(o)?), number_beside_resource(other)),
+            (_, Object(o)) => compare_numbers(number_beside_resource(self), Number::Int(resource_number(o)?)),
+        }))
     }
 }
 
@@ -1304,12 +1311,12 @@ mod tests {
         // Nothing to release, yet a string to everything that asks.
         assert!(lit.is_plain() && !same.is_plain());
         assert_eq!((lit.kind(), lit.is_str(), lit.type_name()), (Kind::Str, true, Cow::Borrowed("string")));
-        assert!(lit.identical(&same) && same.identical(&lit) && lit.loose_eq(&same));
-        assert_eq!(lit.compare(&same), Some(Ordering::Equal));
+        assert!(lit.identical_in_place(&same) == Some(true) && same.identical_in_place(&lit) == Some(true) && lit.equal_in_place(&same) == Some(true));
+        assert_eq!(lit.compare_in_place(&same), Some(Some(Ordering::Equal)));
         assert_eq!((lit.to_int(), lit.to_float(), lit.to_bool()), (10, 10.0, true));
         // (Not numeric: 9 compares as "9".)
-        assert_eq!((lit.compare(&Value::int(9)), Value::int(9).compare(&lit)), (Some(Ordering::Less), Some(Ordering::Greater)));
-        assert!(!lit.identical(&Value::istr(IStr::intern(b"other").expect("room"))));
+        assert_eq!((lit.compare_in_place(&Value::int(9)), Value::int(9).compare_in_place(&lit)), (Some(Some(Ordering::Less)), Some(Some(Ordering::Greater))));
+        assert!(lit.identical_in_place(&Value::istr(IStr::intern(b"other").expect("room"))) != Some(true));
         // A copy is the same pointer; owned handles are the thread's twin.
         let copy = lit.clone();
         assert!(std::ptr::eq(copy.as_str().expect("a string"), lit.as_str().expect("a string")));
@@ -1376,7 +1383,7 @@ mod tests {
                         _ => false,
                     },
                 };
-                assert_eq!(x.identical(y), whole, "{x:?} === {y:?}");
+                assert_eq!(x.identical_in_place(y), Some(whole), "{x:?} === {y:?}");
                 assert_eq!(expected.unwrap_or(whole), whole, "{x:?} === {y:?}");
             }
             let truth = match x.0 {
@@ -1387,10 +1394,10 @@ mod tests {
             assert_eq!(x.truth_by_tag(), truth, "{x:?}");
         }
         // `==` of two strings: numbers when both are numeric, bytes otherwise.
-        let eq = |a: &str, b: &str| Value::str(a).loose_eq(&Value::str(b));
+        let eq = |a: &str, b: &str| Value::str(a).equal_in_place(&Value::str(b)) == Some(true);
         assert!(eq("1e1", "10") && eq(" 1", "1") && eq("0.0", "0") && eq("abc", "abc") && eq("", ""));
         assert!(!eq("abc", "ABC") && !eq("1", "1x") && !eq("", "0") && !eq("1 ", "1x") && !eq("a", " a"));
-        assert!(lit(b"10").loose_eq(&Value::str("1e1")) && lit(b"tags").loose_eq(&Value::str("tags")) && !eq("0x1A", "26"));
+        assert!(lit(b"10").equal_in_place(&Value::str("1e1")) == Some(true) && lit(b"tags").equal_in_place(&Value::str("tags")) == Some(true) && !eq("0x1A", "26"));
     }
 
     /// A payload that keeps [`Repr`] a scalar pair to rustc: one 8-byte
@@ -1494,12 +1501,12 @@ mod tests {
         assert_eq!((Value::int(i64::MIN).as_int(), Value::int(-1).clone().as_int()), (Some(i64::MIN), Some(-1)));
         // The same payload word under other tags is never the same value.
         assert!(!Value::int(0).same_handle(&Value::NULL) && !Value::int(0).same_handle(&Value::FALSE));
-        assert!(!Value::int(1).identical(&Value::TRUE) && !Value::float(0.0).identical(&Value::int(0)));
-        assert!(!Value::NULL.same_handle(&Value::UNDEF) && Value::NULL.identical(&Value::UNDEF));
+        assert!(Value::int(1).identical_in_place(&Value::TRUE) != Some(true) && Value::float(0.0).identical_in_place(&Value::int(0)) != Some(true));
+        assert!(!Value::NULL.same_handle(&Value::UNDEF) && Value::NULL.identical_in_place(&Value::UNDEF) == Some(true));
         // A float compares as a float, not as its bits.
-        assert!(Value::float(0.0).identical(&Value::float(-0.0)) && !Value::float(f64::NAN).identical(&Value::float(f64::NAN)));
+        assert!(Value::float(0.0).identical_in_place(&Value::float(-0.0)) == Some(true) && Value::float(f64::NAN).identical_in_place(&Value::float(f64::NAN)) != Some(true));
         assert!(Value::float(f64::NAN).same_handle(&Value::float(f64::NAN)) && !Value::float(0.0).same_handle(&Value::float(-0.0)));
-        assert_eq!(Value::float(-1.5).compare(&Value::float(1.0)), Some(Ordering::Less));
+        assert_eq!(Value::float(-1.5).compare_in_place(&Value::float(1.0)), Some(Some(Ordering::Less)));
         assert_eq!((Value::float(2.5).to_int(), Value::float(0.0).to_bool(), Value::TRUE.to_float()), (2, false, 1.0));
         assert_eq!(format!("{:?}", Value::float(1.5)), "Float(1.5)");
     }

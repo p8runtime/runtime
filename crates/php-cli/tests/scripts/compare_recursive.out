@@ -1,0 +1,42 @@
+arrays ==: Error: Nesting level too deep - recursive dependency?
+arrays ===: Error: Nesting level too deep - recursive dependency?
+arrays <=>: Error: Nesting level too deep - recursive dependency?
+arrays <: Error: Nesting level too deep - recursive dependency?
+objects ==: Error: Nesting level too deep - recursive dependency?
+objects ===: false
+objects <=>: Error: Nesting level too deep - recursive dependency?
+objects <: Error: Nesting level too deep - recursive dependency?
+inside ==: Error: Nesting level too deep - recursive dependency?
+inside ===: false
+inside <=>: Error: Nesting level too deep - recursive dependency?
+inside <: Error: Nesting level too deep - recursive dependency?
+array, itself ==: true
+array, itself ===: true
+array, itself <=>: 0
+array, itself <: false
+object, itself ==: true
+object, itself ===: true
+object, itself <=>: 0
+object, itself <: false
+differ first ==: false
+differ first ===: false
+differ first <=>: -1
+differ first <: true
+in_array: Error: Nesting level too deep - recursive dependency?
+in_array, strict: Error: Nesting level too deep - recursive dependency?
+in_array, objects: Error: Nesting level too deep - recursive dependency?
+
+Notice: Object of class N could not be converted to int in Standard input code on line 18
+array_search: Error: Nesting level too deep - recursive dependency?
+array_keys: Error: Nesting level too deep - recursive dependency?
+max: Error: Nesting level too deep - recursive dependency?
+min: Error: Nesting level too deep - recursive dependency?
+sort: Error: Nesting level too deep - recursive dependency?
+sort, objects: Error: Nesting level too deep - recursive dependency?
+array_unique: Error: Nesting level too deep - recursive dependency?
+switch: Error: Nesting level too deep - recursive dependency?
+match: Error: Nesting level too deep - recursive dependency?
+SplMinHeap: Error: Nesting level too deep - recursive dependency?
+after them: [true,true,-1]
+1000 levels: [true,true,-1,false]
+one thing twice: [true,true,true]

@@ -503,8 +503,8 @@ mod tests {
         assert!(whole.len() > 300, "the whole trace has every frame: {}", whole.len());
         assert!((2..=3).contains(&limited.len()), "the limited walk stopped at 2 (+1 for a builtin's entry): {}", limited.len());
         for ((_, a), (_, b)) in limited.iter().zip(whole.iter()) {
-            let (Some(a), Some(b)) = (a.as_array(), b.as_array()) else { panic!("trace entries are arrays") };
-            assert!(a.identical(b), "a limited entry is the whole trace's entry");
+            assert!(a.is_array() && b.is_array(), "trace entries are arrays");
+            assert!(matches!(p8_runtime::compare::identical(&mut cx, a, b), Ok(true)), "a limited entry is the whole trace's entry");
         }
     }
 }
