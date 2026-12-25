@@ -437,6 +437,132 @@ fn the_cli_server_moves_no_process_directory() {
     assert_eq!(fetch(serve.port, "/c/read.php").1, "c:C");
 }
 
+/// The status of the response to GET `path`, and its body.
+fn status(port: u16, path: &str) -> (u16, String) {
+    let (head, body, _) = fetch(port, path);
+    let code = head.split(' ').nth(1).and_then(|code| code.parse().ok());
+    (code.unwrap_or_else(|| panic!("a status for {path}: {head:?}")), body)
+}
+
+/// A site with hidden files beside public ones, and a front controller.
+/// Every hidden file holds "secret"; its script leaves a file when it runs.
+fn with_hidden_files(name: &str) -> PathBuf {
+    let dir = site(name, &[("index.php", "<?php echo 'app:', $_SERVER['PATH_INFO'] ?? '';"), (".env", "secret"), ("notes.v1.txt", "notes")]);
+    let files = [
+        ("sub/.env", "secret"),
+        (".git/config", "secret"),
+        (".git/run.php", "<?php touch(__DIR__ . '/ran'); echo 'secret';"),
+        (".git/index.php", "<?php touch(__DIR__ . '/ran'); echo 'secret';"),
+        (".well-known/security.txt", "contact"),
+        (".well-known/hello.php", "<?php echo 'hello';"),
+        (".well-known/.env", "secret"),
+    ];
+    for (file, source) in files {
+        std::fs::create_dir_all(dir.join(file).parent().expect("a folder")).expect("folder");
+        std::fs::write(dir.join(file), source).expect("write");
+    }
+    dir
+}
+
+/// `p8 serve` answers a request for a hidden name (one that starts with a
+/// dot), however it is written, as it answers one for nothing: 404, and no
+/// script runs. `/.well-known/` and every other name are served.
+#[test]
+fn hidden_files_are_not_served() {
+    let dir = with_hidden_files("hidden");
+    let out = run(env!("CARGO_BIN_EXE_p8"), &["compile", dir.to_str().expect("utf-8")]);
+    assert!(out.status.success() && dir.join(".p8/package").is_file(), "{}", text(&out.stderr));
+    let serve = Serve::start(&dir);
+    let hidden = [
+        "/.env",
+        "/.env?a=b",
+        "/%2eenv",
+        "/%2Eenv",
+        "//.env",
+        "/%2f.env",
+        "/./.env",
+        "/sub/../.env",
+        "/sub/.env",
+        "/sub//%2e%65nv",
+        "/.ENV",
+        "/.env/",
+        "/.env/more",
+        "/.nothing",
+        "/.git",
+        "/.git/",
+        "/.git/config",
+        "/.git/run.php",
+        "/.git/run.php/more",
+        "/.p8",
+        "/.p8/package",
+        "/.P8/package",
+        "/.well-known/.env",
+        "/.Well-Known/security.txt",
+        "/sub/.well-known/security.txt",
+        "/index.php/.env",
+    ];
+    for path in hidden {
+        let (code, body) = status(serve.port, path);
+        assert_eq!(code, 404, "{path}: {body}");
+        assert!(body.contains("was not found on this server"), "{path}: {body}");
+    }
+    assert!(!dir.join(".git/ran").exists(), "a script in a hidden folder ran");
+    let public = [
+        ("/notes.v1.txt", "notes"),
+        ("/.well-known/security.txt", "contact"),
+        ("/.well-known/hello.php", "hello"),
+        ("/", "app:"),
+        ("/some/page.v2", "app:/some/page.v2"),
+        // Decoded once: a name that starts with a percent sign.
+        ("/%252eenv", "app:/%2eenv"),
+    ];
+    for (path, expected) in public {
+        assert_eq!(status(serve.port, path), (200, expected.to_string()), "{path}");
+    }
+}
+
+/// A link to a hidden file of the folder, or to p8's package, is not
+/// served; one that leaves the folder is followed (a site's own choice, as
+/// Laravel's public/storage), hidden names behind it still not served.
+#[cfg(unix)]
+#[test]
+fn links_are_followed_but_not_to_hidden_files() {
+    use std::os::unix::fs::symlink;
+    let outside = site("hidden_links_outside", &[("photo.txt", "photo"), (".env", "secret")]);
+    let dir = with_hidden_files("hidden_links");
+    // The package's folder is itself a link here, to one with a plain name.
+    std::fs::create_dir(dir.join("cache")).expect("cache");
+    symlink("cache", dir.join(".p8")).expect("link");
+    let out = run(env!("CARGO_BIN_EXE_p8"), &["compile", dir.to_str().expect("utf-8")]);
+    assert!(out.status.success() && dir.join("cache/package").is_file(), "{}", text(&out.stderr));
+    symlink(".env", dir.join("env.txt")).expect("link");
+    symlink(".git", dir.join("git")).expect("link");
+    symlink("notes.v1.txt", dir.join("notes.txt")).expect("link");
+    symlink(&outside, dir.join("storage")).expect("link");
+    let serve = Serve::start(&dir);
+    for path in ["/env.txt", "/git/config", "/git/run.php", "/git/", "/cache/package", "/storage/.env"] {
+        let (code, body) = status(serve.port, path);
+        assert_eq!(code, 404, "{path}: {body}");
+    }
+    assert!(!dir.join(".git/ran").exists(), "a script in a hidden folder ran");
+    assert_eq!(status(serve.port, "/notes.txt"), (200, "notes".to_string()));
+    assert_eq!(status(serve.port, "/storage/photo.txt"), (200, "photo".to_string()));
+}
+
+/// `p8 -S` is PHP's development server, which hides nothing: PHP 8.6
+/// answers each of these the same.
+#[test]
+fn the_cli_server_serves_hidden_files_as_php_does() {
+    let dir = with_hidden_files("hidden_cli");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_p8"));
+    command.args(["-S", "127.0.0.1:0", "-t", dir.to_str().expect("utf-8")]);
+    let serve = Serve::spawn(command);
+    for path in ["/.env", "/%2eenv", "/sub/.env", "/.git/config", "/.git/run.php"] {
+        assert_eq!(status(serve.port, path), (200, "secret".to_string()), "{path}");
+    }
+    assert_eq!(status(serve.port, "/index.php/.env"), (200, "app:/.env".to_string()));
+}
+
 /// Every byte the server sends for GET `path` before it closes the connection.
 fn raw(port: u16, path: &str) -> Vec<u8> {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
