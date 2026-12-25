@@ -84,8 +84,9 @@ pub(crate) fn valid_key(key: &[u8]) -> bool {
     key.iter().all(|c| c.is_ascii_alphanumeric() || *c == b',' || *c == b'-') && !key.is_empty() && key.len() <= crate::PS_MAX_SID_LENGTH
 }
 
+/// ps_files_path_create(): the file of `key`, None for an id that isn't valid.
 fn path_create(data: &Files, key: &[u8]) -> Option<PathBuf> {
-    if key.len() <= data.dirdepth || data.basedir.len() + 2 * data.dirdepth + key.len() + 5 + FILE_PREFIX.len() > MAXPATHLEN {
+    if key.len() <= data.dirdepth || !valid_key(key) || data.basedir.len() + 2 * data.dirdepth + key.len() + 5 + FILE_PREFIX.len() > MAXPATHLEN {
         return None;
     }
     let mut path = data.basedir.clone();
