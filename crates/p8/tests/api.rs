@@ -336,6 +336,36 @@ fn kept_compiled_files_run_as_new_and_follow_changes() {
     assert_eq!(request(&platform, &mut isolate, &main), (0, "1111\n".into()));
 }
 
+/// An isolate that keeps its classes lets them go when a file it ran has
+/// other code, and only then: not for a file written and run for the
+/// first time (a template compiled when first shown), nor for one written
+/// again with the same code.
+#[test]
+fn kept_classes_go_when_a_file_is_replaced_not_when_one_is_new() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("keep_classes");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("test dir");
+    std::fs::write(dir.join("lib.php"), "<?php class A { } class B extends A { }").expect("write lib");
+    // (One page, which is told what to show: another page would replace it.)
+    let page = format!("<?php require '{0}/lib.php'; echo get_parent_class('B'); if ($view = file_get_contents('{0}/show')) {{ require '{0}/' . $view; }}", dir.display());
+    let platform = platform().keep_compiled();
+    let mut isolate = platform.new_isolate();
+    isolate.keep_classes();
+    let mut kept = |view: &str, printed: &str| {
+        std::fs::write(dir.join("show"), view).expect("write show");
+        assert_eq!(request(&platform, &mut isolate, &page), (0, printed.into()));
+        isolate.kept_classes()
+    };
+    assert_eq!([kept("", "A"), kept("", "A")], [2, 2]);
+    std::fs::write(dir.join("view.php"), "<?php class V { } echo 1;").expect("write view");
+    assert_eq!([kept("view.php", "A1"), kept("", "A")], [3, 3]);
+    std::fs::write(dir.join("view.php"), "<?php class V { } echo 1;").expect("write view again");
+    assert_eq!([kept("view.php", "A1"), kept("", "A")], [3, 3]);
+    // Replaced: seen while a request runs it, let go before the next.
+    std::fs::write(dir.join("view.php"), "<?php class V { } echo 2;").expect("replace view");
+    assert_eq!([kept("view.php", "A2"), kept("", "A"), kept("view.php", "A2")], [4, 2, 3]);
+}
+
 /// opcache.file_cache: a second process (here: a second Platform, with
 /// its own symbols) compiles nothing and runs the same; a changed file is
 /// compiled again, and a damaged cache entry is compiled over.
