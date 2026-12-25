@@ -137,9 +137,9 @@ array(6) {
   ["secure"]=>
   bool(false)
   ["httponly"]=>
-  bool(false)
+  bool(true)
   ["samesite"]=>
-  string(0) ""
+  string(3) "Lax"
 }
 bool(true)
 array(6) {
@@ -154,7 +154,7 @@ array(6) {
   ["httponly"]=>
   bool(true)
   ["samesite"]=>
-  string(0) ""
+  string(3) "Lax"
 }
 
 Warning: session_set_cookie_params(): Argument #1 ($lifetime_or_options) contains an unrecognized key "bogus" in %s on line 75
