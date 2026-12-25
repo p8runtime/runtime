@@ -4,6 +4,7 @@
 use p8_runtime::array::PhpArray;
 use p8_runtime::ext::{Ctx, Throw};
 use p8_runtime::numeric::{numeric_string, Number};
+use p8_runtime::room;
 use p8_runtime::string::PhpStr;
 use p8_runtime::value::{Kind as ValueKind, Value};
 
@@ -184,16 +185,16 @@ pub(crate) fn range(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Thro
     // Numbers.
     if start.kind == Kind::Double || end.kind == Kind::Double || step_double_is {
         let (s, e) = (start.double, end.double);
-        let floats = |from: f64, to: f64, down: bool| -> Result<Vec<Value>, Throw> {
+        let floats = |ctx: &mut dyn Ctx, from: f64, to: f64, down: bool| -> Result<Vec<Value>, Throw> {
             // RANGE_CHECK_DOUBLE_INIT_ARRAY(larger, smaller, step).
             let (big, small) = if down { (from, to) } else { (to, from) };
             let calc = (big - small) / step_double + 1.0;
             if calc >= MAX_SIZE as f64 {
-                return Err(too_large(ctx, format!("start={small:.1} end={big:.1} step={step_double:.1}")));
+                return Err(too_large(ctx, format!("{:.1} elements: start={small:.1}, end={big:.1}, step={step_double:.1}. Max size: {MAX_SIZE}", calc - MAX_SIZE as f64)));
             }
             // _php_math_round(.., 0, PHP_ROUND_HALF_UP)
             let size = calc.round() as u32;
-            let mut out = Vec::with_capacity(size as usize);
+            let mut out = room::list(ctx, size as usize, room::Kind::MayFail)?;
             let mut i = 0u32;
             let mut element = from;
             while i < size && if down { element >= to } else { element <= to } {
@@ -207,7 +208,7 @@ pub(crate) fn range(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Thro
             if s - e < step_double {
                 return Err(boundary(ctx));
             }
-            list(floats(s, e, true)?)
+            list(floats(ctx, s, e, true)?)
         } else if e > s {
             if negative {
                 return Err(negative_step(ctx));
@@ -215,33 +216,33 @@ pub(crate) fn range(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Thro
             if e - s < step_double {
                 return Err(boundary(ctx));
             }
-            list(floats(s, e, false)?)
+            list(floats(ctx, s, e, false)?)
         } else {
             list(vec![Value::float(s)])
         };
     }
     let (s, e) = (start.long, end.long);
     let ustep = step as u64;
-    let ints = |from: i64, to: i64, down: bool| -> Result<Vec<Value>, Throw> {
+    let ints = |ctx: &mut dyn Ctx, from: i64, to: i64, down: bool| -> Result<Vec<Value>, Throw> {
         let span = if down { (from as u64).wrapping_sub(to as u64) } else { (to as u64).wrapping_sub(from as u64) };
         let calc = span / ustep;
         if calc >= MAX_SIZE - 1 {
             let (lo, hi) = if down { (to, from) } else { (from, to) };
-            return Err(too_large(ctx, format!("start={lo} end={hi} step={ustep}")));
+            return Err(too_large(ctx, format!("{} elements: start={lo}, end={hi}, step={ustep}. Calculated size: {calc}. Maximum size: {MAX_SIZE}.", calc - (MAX_SIZE - 1))));
         }
         let size = calc + 1;
-        Ok((0..size)
-            .map(|i| {
-                let d = i.wrapping_mul(ustep);
-                Value::int(if down { (from as u64).wrapping_sub(d) as i64 } else { (from as u64).wrapping_add(d) as i64 })
-            })
-            .collect())
+        let mut out = room::list(ctx, size as usize, room::Kind::MayFail)?;
+        out.extend((0..size).map(|i| {
+            let d = i.wrapping_mul(ustep);
+            Value::int(if down { (from as u64).wrapping_sub(d) as i64 } else { (from as u64).wrapping_add(d) as i64 })
+        }));
+        Ok(out)
     };
     if s > e {
         if (s as u64).wrapping_sub(e as u64) < ustep {
             return Err(boundary(ctx));
         }
-        list(ints(s, e, true)?)
+        list(ints(ctx, s, e, true)?)
     } else if e > s {
         if negative {
             return Err(negative_step(ctx));
@@ -249,7 +250,7 @@ pub(crate) fn range(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Thro
         if (e as u64).wrapping_sub(s as u64) < ustep {
             return Err(boundary(ctx));
         }
-        list(ints(s, e, false)?)
+        list(ints(ctx, s, e, false)?)
     } else {
         list(vec![Value::int(s)])
     }
@@ -257,7 +258,7 @@ pub(crate) fn range(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Thro
 
 /// zend_value_error (not an argument's): no function name in front.
 fn too_large(ctx: &dyn Ctx, bounds: String) -> Throw {
-    ctx.throw("ValueError", format!("The supplied range exceeds the maximum array size: {bounds}"))
+    ctx.throw("ValueError", format!("The supplied range exceeds the maximum array size by {bounds}"))
 }
 
 fn negative_step(ctx: &dyn Ctx) -> Throw {

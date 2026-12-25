@@ -57,6 +57,9 @@ impl crate::object::NativeData for Resource {
     }
 }
 
+/// The most a read takes from its target at once.
+const PIECE: usize = 1 << 20;
+
 pub enum Target {
     File(std::fs::File),
     /// php://memory, php://temp, tmpfile()'s contents.
@@ -319,16 +322,63 @@ impl Stream {
     /// fread: up to `n` bytes.
     pub fn read(&mut self, n: usize) -> Vec<u8> {
         let mut out: Vec<u8> = self.buffer.drain(..self.buffer.len().min(n)).collect();
-        if out.len() < n {
-            let want = n - out.len();
+        while out.len() < n {
+            // (A piece at a time: the buffer is for what is there, not for
+            // what the script asked for.)
+            let want = (n - out.len()).min(PIECE);
             let more = self.fill(want);
+            let whole = more.len() == want;
             // A short read is the end (plain files and memory).
-            if more.len() < want && self.short_read_is_end() {
+            if !whole && self.short_read_is_end() {
                 self.eof = true;
             }
             out.extend(more);
+            if !whole || !self.short_read_is_end() {
+                break;
+            }
         }
         out
+    }
+
+    /// What is left, `max` bytes at most, asked for as it grows
+    /// ([`crate::room`]).
+    pub fn rest(&mut self, ctx: &mut dyn Ctx, max: Option<usize>) -> Result<Vec<u8>, Throw> {
+        let max = max.unwrap_or(usize::MAX);
+        let mut out: Vec<u8> = self.buffer.drain(..self.buffer.len().min(max)).collect();
+        while out.len() < max {
+            let want = (max - out.len()).min(65536);
+            let more = self.fill(want);
+            // (A socket or a pipe with nothing more yet is not at its end:
+            // `fill` marks theirs.)
+            if more.len() < want && self.short_read_is_end() {
+                self.eof = true;
+            }
+            if more.is_empty() {
+                break;
+            }
+            crate::room::more(ctx, &mut out, more.len(), crate::room::Kind::MayFail)?;
+            out.extend(more);
+        }
+        Ok(out)
+    }
+
+    /// Room for a memory stream's contents to be `size` bytes long.
+    /// Only php://memory's is memory to PHP: php://temp's (past 2 MiB) and
+    /// tmpfile()'s are files, limited only by what the system has.
+    pub fn ask_contents(&self, ctx: &mut dyn Ctx, size: usize) -> Result<(), Throw> {
+        use crate::room;
+        match &self.target {
+            Target::Memory(data) if size > data.len() => {
+                if !self.path.starts_with("php://memory") {
+                    return match room::check(room::Size::string(1, size, 0), usize::MAX) {
+                        Ok(_) if Vec::<u8>::new().try_reserve_exact(size).is_ok() => Ok(()),
+                        _ => Err(ctx.out_of_memory(room::Refused::System, room::Kind::MayFail)),
+                    };
+                }
+                room::ask(ctx, room::Size::string(1, size, 0), room::Kind::MayFail)
+            }
+            _ => Ok(()),
+        }
     }
 
     /// fgets: through the next newline (or `limit - 1` bytes), None at the end.
@@ -362,7 +412,8 @@ impl Stream {
         }
     }
 
-    /// Everything left.
+    /// Everything left (on a socket or a pipe that does not block, what is
+    /// there: its end is when `fill` finds it).
     pub fn read_all(&mut self) -> Vec<u8> {
         let mut out = std::mem::take(&mut self.buffer);
         loop {
@@ -372,7 +423,9 @@ impl Stream {
             }
             out.extend(more);
         }
-        self.eof = true;
+        if self.short_read_is_end() {
+            self.eof = true;
+        }
         out
     }
 
@@ -395,6 +448,13 @@ impl Stream {
             }
         }
         let append = self.mode.starts_with('a');
+        if let Target::Memory(data) = &self.target {
+            let end = if append { data.len() } else { self.pos }.saturating_add(bytes.len());
+            // (Asked at each doubling, not at each write.)
+            if end > data.capacity() {
+                self.ask_contents(ctx, end)?;
+            }
+        }
         Ok(match &mut self.target {
             Target::File(f) => f.write_all(bytes).ok().map(|()| bytes.len()),
             Target::Memory(data) => {
@@ -510,8 +570,7 @@ impl Stream {
     pub fn read_all_in(&mut self, ctx: &mut dyn Ctx, max: Option<usize>) -> Result<Vec<u8>, Throw> {
         match (&self.target, max) {
             (Target::User(_), _) => crate::user_stream::read_all(ctx, self, max),
-            (_, Some(n)) => Ok(self.read(n)),
-            (_, None) => Ok(self.read_all()),
+            _ => self.rest(ctx, max),
         }
     }
 

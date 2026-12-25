@@ -13,6 +13,7 @@
 use p8_runtime::array::PhpArray;
 use p8_runtime::ext::{Ctx, Throw};
 use p8_runtime::number::{Precision, float_to_string};
+use p8_runtime::room;
 use p8_runtime::string::PhpStr;
 use p8_runtime::value::Value;
 
@@ -309,9 +310,15 @@ pub fn formatted(ctx: &mut dyn Ctx, fname: &str, format: &[u8], args: &[Value], 
         if precision == Some(-1) && !matches!(conv, Some(b'g' | b'G' | b'h' | b'H')) {
             return Err(ctx.throw("ValueError", "Precision -1 is only supported for %g, %G, %h and %H".into()));
         }
+        // (php_sprintf_appendstring's own limit, then its buffer's growth.)
+        if f.width > (INT_MAX as usize - 1).saturating_sub(out.len()) {
+            return Err(ctx.fatal(format!("Field width {} is too long", f.width)));
+        }
+        room::more(ctx, &mut out, f.width, room::Kind::MustSucceed)?;
         match conv {
             Some(b's') => {
                 let s = to_str(ctx, v)?;
+                room::more(ctx, &mut out, s.len(), room::Kind::MustSucceed)?;
                 append(&mut out, s.as_bytes(), &f, precision.map(|p| p as usize), false);
             }
             Some(b'd') => append_int(&mut out, v.to_int(), &f, false),

@@ -89,6 +89,7 @@ use p8_runtime::ext::{Ctx, Imp, Registry, const_key};
 pub use p8_runtime::ext::Throw;
 use p8_runtime::number::{Precision, float_to_string};
 use p8_runtime::object::{Class, HOOK_GET, HOOK_SET, Ids, Object, Slot};
+use p8_runtime::room;
 use p8_runtime::ops::{self, BinOp, Diag, OpError};
 use p8_runtime::string::PhpStr;
 use p8_runtime::symbol::Sym;
@@ -2451,12 +2452,9 @@ impl Context<'_> {
                         && let Some(x) = cached_prop(site.get(), o, || self.scope_class())
                     {
                         let (o, pname, slot) = (Rc::clone(o), name!(name).clone(), site.get().slot());
-                        let r = ops::binary(op, &x, &y, &mut self.diags);
-                        self.report_diags();
-                        let v = match r {
+                        let v = match self.operate(op, &x, &y) {
                             Ok(v) => v,
-                            Err(e) => {
-                                let thrown = self.op_error(e);
+                            Err(thrown) => {
                                 self.failed_prop_op(&target, &pname);
                                 return Err(thrown);
                             }
@@ -2468,18 +2466,14 @@ impl Context<'_> {
                     let name = name!(name).clone();
                     if self.prop_hook(&target, &name, HOOK_GET).is_some() || self.prop_hook(&target, &name, HOOK_SET).is_some() {
                         let v = self.hooked_update(regs, &target, &name, |c, x| {
-                        let r = ops::binary(op, x, &y, &mut c.diags);
-                        c.report_diags();
-                        r.map(|v| (v.clone(), v)).map_err(|e| c.op_error(e))
-                    })?;
+                            c.operate(op, x, &y).map(|v| (v.clone(), v))
+                        })?;
                         regs[base + dst as usize] = v.unwrap_or(Value::NULL);
                         return Ok(Next::Go(pc));
                     }
                     if self.prop_magic(&target, &name, crate::classes::Magic::Get).is_some() || self.prop_magic(&target, &name, crate::classes::Magic::Set).is_some() {
                         let v = self.magic_update(regs, &target, &name, |c, x| {
-                            let r = ops::binary(op, x, &y, &mut c.diags);
-                            c.report_diags();
-                            r.map(|v| (v.clone(), v)).map_err(|e| c.op_error(e))
+                            c.operate(op, x, &y).map(|v| (v.clone(), v))
                         })?;
                         regs[base + dst as usize] = v.unwrap_or(Value::NULL);
                         return Ok(Next::Go(pc));
@@ -2490,12 +2484,9 @@ impl Context<'_> {
                     }
                     let target = self.lazy_forward(&target, &name).unwrap_or(target);
                     let x = self.read_for_update(&target, &name)?;
-                    let r = ops::binary(op, &x, &y, &mut self.diags);
-                    self.report_diags();
-                    let v = match r {
+                    let v = match self.operate(op, &x, &y) {
                         Ok(v) => v,
-                        Err(e) => {
-                            let thrown = self.op_error(e);
+                        Err(thrown) => {
                             self.failed_prop_op(&target, &name);
                             return Err(thrown);
                         }
@@ -3367,14 +3358,16 @@ impl Context<'_> {
             };
             let tail = ops::to_string_lossy(&y, &mut self.diags);
             self.report_diags();
-            s.push_bytes(tail.as_bytes());
+            let room = room::append(self, &mut s, tail.len());
+            if room.is_ok() {
+                s.push_bytes(tail.as_bytes());
+            }
             assign(w, var, Value::str(s));
+            room?;
         } else {
             let undefined = w[var as usize].is_undef();
             let x = self.operand(w, clo, var);
-            let r = ops::binary(op, &x, &y, &mut self.diags);
-            self.report_diags();
-            let v = r.map_err(|e| self.op_error(e))?;
+            let v = self.operate(op, &x, &y)?;
             // An undefined variable's warning goes to the error handler
             // before the write, as in PHP (it may unset the variable): the
             // write waits for it.
@@ -3709,25 +3702,67 @@ impl Context<'_> {
         let v = match fast {
             Some(v) => v,
             None => {
+                if op == BinOp::Concat && self.append_big(w, clo, dst, a, b)? {
+                    return Ok(Next::Go(at + 1));
+                }
                 let mut x = self.operand(w, clo, a);
                 let mut y = self.operand(w, clo, b);
                 if op == BinOp::Concat && (x.is_object() || y.is_object()) {
                     x = self.string_of(regs, x)?;
                     y = self.string_of(regs, y)?;
-                    let r = ops::binary(op, &x, &y, &mut self.diags);
-                    self.report_diags();
-                    let v = r.map_err(|e| self.op_error(e))?;
+                    let v = self.operate(op, &x, &y)?;
                     assign(&mut regs[base..], dst, v);
                     return Ok(Next::Go(at + 1));
                 }
-                let r = ops::binary(op, &x, &y, &mut self.diags);
-                self.report_diags();
-                r.map_err(|e| self.op_error(e))?
+                self.operate(op, &x, &y)?
             }
         };
         // The result may go straight to a variable (`$x = $a + $b`).
         assign(w, dst, v);
         Ok(Next::Go(at + 1))
+    }
+
+    /// `x op y` with its warnings and errors, and the room for a big string
+    /// that `.` makes asked for first.
+    pub(crate) fn operate(&mut self, op: BinOp, x: &Value, y: &Value) -> Result<Value, Throw> {
+        if op == BinOp::Concat {
+            let len = ops::string_len_hint(x).saturating_add(ops::string_len_hint(y));
+            if len >= room::BIG {
+                if let Some(e) = ops::object_string_error(x).or_else(|| ops::object_string_error(y)) {
+                    return Err(self.op_error(e));
+                }
+                let mut bytes = room::joined(self, len, 2)?;
+                ops::push_string(&mut bytes, x, &mut self.diags);
+                ops::push_string(&mut bytes, y, &mut self.diags);
+                self.report_diags();
+                return Ok(Value::str(PhpStr::new(bytes)));
+            }
+        }
+        let r = ops::binary(op, x, y, &mut self.diags);
+        self.report_diags();
+        r.map_err(|e| self.op_error(e))
+    }
+
+    /// `a . b` into `a`'s own register, for a big string there that has no
+    /// room left: it is given room to grow, so that a run of them copies
+    /// each byte a bounded number of times. False (nothing done) for
+    /// anything else.
+    fn append_big(&mut self, w: &mut [Value], clo: &Closure, dst: Reg, a: Reg, b: Reg) -> Result<bool, Throw> {
+        if dst != a || a == b || !silent_str(Self::val(w, clo, b)) {
+            return Ok(false);
+        }
+        let y = self.operand(w, clo, b);
+        let more = ops::string_len_hint(&y);
+        if w[a as usize].as_str().is_none_or(|s| s.len().saturating_add(more) < room::BIG) {
+            return Ok(false);
+        }
+        let mut s = std::mem::take(&mut w[a as usize]).into_str().unwrap_or_else(|_| unreachable!("checked"));
+        let room = room::append(self, &mut s, more);
+        if room.is_ok() {
+            ops::push_string(s.make_mut(), &y, &mut self.diags);
+        }
+        w[a as usize] = Value::str(s);
+        room.map(|()| true)
     }
 
     /// The loop's AddC and MulC arms' miss: `binary_ops` on the operands
@@ -4118,6 +4153,7 @@ impl Context<'_> {
                 if let Some(e) = ops::object_string_error(&v) {
                     return Err(self.op_error(e));
                 }
+                room::more(self, &mut bytes, ops::string_len_hint(&v), room::Kind::MustSucceed)?;
                 ops::push_string(&mut bytes, &v, &mut self.diags);
             }
             self.report_diags();
@@ -4126,7 +4162,8 @@ impl Context<'_> {
             return Ok(Next::Go(at + 1));
         }
         let parts = start as usize..start as usize + n as usize;
-        let mut bytes = Vec::with_capacity(w[parts].iter().map(ops::string_len_hint).sum());
+        let len = w[parts].iter().map(ops::string_len_hint).fold(0, usize::saturating_add);
+        let mut bytes = room::joined(self, len, usize::from(n))?;
         for i in 0..n {
             let v = self.operand(w, clo, start + i as Reg);
             let v = self.object_to_string(v)?;
@@ -4299,9 +4336,7 @@ impl Context<'_> {
         let cell = self.static_cell_at(clo, class, name_reg, &name, w)?;
         let y = self.operand(w, clo, val);
         let x = cell.borrow().deref();
-        let r = ops::binary(op, &x, &y, &mut self.diags);
-        self.report_diags();
-        let v = r.map_err(|e| self.op_error(e))?;
+        let v = self.operate(op, &x, &y)?;
         store(&cell, v.clone());
         regs[base + dst as usize] = v;
         Ok(Next::Go(at + 1))
@@ -6082,6 +6117,7 @@ impl Context<'_> {
         if v.len() > 1 {
             self.warn("Only the first byte will be assigned to the string offset");
         }
+        room::ask(self, room::Size::string(1, (at as usize + 1).max(s.len()), 0), room::Kind::MustSucceed)?;
         let mut bytes = s.as_bytes().to_vec();
         if at as usize >= bytes.len() {
             bytes.resize(at as usize + 1, b' ');
@@ -6236,9 +6272,7 @@ impl Context<'_> {
                         Value::NULL
                     }
                 };
-                let r = ops::binary(op, &old, &val, &mut self.diags);
-                self.report_diags();
-                let new = r.map_err(|e| self.op_error(e))?;
+                let new = self.operate(op, &old, &val)?;
                 // Through the reference the element holds, as `=` writes.
                 match arr.get(key).and_then(Value::as_reference) {
                     Some(cell) => *cell.borrow_mut() = new.clone(),
@@ -6373,6 +6407,36 @@ impl Ctx for Context<'_> {
     fn fatal(&self, message: String) -> Throw {
         let (file, line) = self.location();
         Throw::Fatal { message, file, line }
+    }
+
+    fn memory_limit(&self) -> usize {
+        self.frames.limit.as_ref().map_or(usize::MAX, |l| l.bytes.get())
+    }
+
+    /// PHP's fatal error (zend_mm_delayed_error), or, for an allocation
+    /// that PHP cannot let fail, past the hard limit: its process ends
+    /// there, here the request (`hard_limit`). So does one the system
+    /// refuses, where PHP's process aborts ("Out of memory").
+    #[cold]
+    fn out_of_memory(&mut self, refused: room::Refused, kind: room::Kind) -> Throw {
+        use room::Refused;
+        let none = isize::MAX as usize;
+        let (limit, hard) = self.frames.limit.as_ref().map_or((none, none), |l| (l.bytes.get().min(none), l.hard().min(none)));
+        let (message, ends) = match refused {
+            Refused::Overflow(room::Size { n, each, extra }) => {
+                (format!("Possible integer overflow in memory allocation ({n} * {each} + {extra})"), kind == room::Kind::MustSucceed)
+            }
+            Refused::Limit(tried) if kind == room::Kind::MustSucceed && tried > hard => {
+                (format!("Hard memory limit of {hard} bytes exhausted (tried to allocate {tried} bytes)"), true)
+            }
+            Refused::Limit(tried) => (format!("Allowed memory size of {limit} bytes exhausted (tried to allocate {tried} bytes)"), false),
+            Refused::System => ("Out of memory".to_string(), true),
+        };
+        if ends {
+            let (file, line) = Context::location(self);
+            *self.hard_limit.borrow_mut() = Some(format!("{message} in {file} on line {line}"));
+        }
+        Ctx::fatal(self, message)
     }
 
     fn ini_get(&self, name: &[u8]) -> Option<Value> {
@@ -7277,7 +7341,8 @@ fn silent_str(v: &Value) -> bool {
 
 /// `a . b` on values that convert silently, the result not into a
 /// reference. A temporary string on the left that nothing else holds is
-/// appended to in place (`a . b . c` builds one string). False otherwise.
+/// appended to in place (`a . b . c` builds one string). False otherwise,
+/// and for a big result that needs room (`Context::operate` asks for it).
 #[inline(never)]
 fn concat(w: &mut [Value], dst: Reg, a: Reg, b: Src) -> bool {
     let (x, y) = (&w[a as usize], src(w, b));
@@ -7291,18 +7356,28 @@ fn concat(w: &mut [Value], dst: Reg, a: Reg, b: Src) -> bool {
     let mut diags = Vec::new();
     if dst == a && !matches!(b, Src::Reg(r) if r == a) && w[a as usize].is_str() {
         let mut s = std::mem::take(&mut w[a as usize]).into_str().unwrap_or_else(|_| unreachable!("checked"));
-        ops::push_string(s.make_mut(), src(w, b), &mut diags);
+        let room = s.may_append(ops::string_len_hint(src(w, b)));
+        if room {
+            ops::push_string(s.make_mut(), src(w, b), &mut diags);
+        }
         w[dst as usize] = Value::str(s);
-        return true;
+        return room;
     }
     let y = src(w, b);
     let (mut dx, mut dy) = ([0; 20], [0; 20]);
     if let (Some(p), Some(q)) = (text_of(x, &mut dx), text_of(y, &mut dy)) {
+        if p.len() + q.len() >= room::BIG {
+            return false;
+        }
         w[dst as usize] = Value::str(PhpStr::concat(p, q));
         return true;
     }
     // Built in the thread's buffer: a short result is one allocation.
-    let mut bytes = PhpStr::scratch(ops::string_len_hint(x) + ops::string_len_hint(y));
+    let len = ops::string_len_hint(x) + ops::string_len_hint(y);
+    if len >= room::BIG {
+        return false;
+    }
+    let mut bytes = PhpStr::scratch(len);
     ops::push_string(&mut bytes, x, &mut diags);
     ops::push_string(&mut bytes, y, &mut diags);
     w[dst as usize] = Value::str(PhpStr::from_scratch(bytes));
@@ -7337,7 +7412,9 @@ fn concat_left(w: &mut [Value], dst: Reg, x: &Value, b: Reg) -> bool {
             Some(i) => Some(p8_runtime::string::int_digits(i, &mut digits)),
             None => y.as_str().map(|s| s.as_bytes()),
         };
-        if let Some(q) = q {
+        if let Some(q) = q
+            && p.len() + q.len() < room::BIG
+        {
             let s = PhpStr::concat(p.as_bytes(), q);
             w[dst as usize] = Value::str(s);
             return true;
@@ -7359,11 +7436,18 @@ fn concat_left_rest(w: &mut [Value], dst: Reg, x: &Value, b: Reg) -> bool {
     }
     let (mut dx, mut dy) = ([0; 20], [0; 20]);
     if let (Some(p), Some(q)) = (text_of(x, &mut dx), text_of(y, &mut dy)) {
+        if p.len() + q.len() >= room::BIG {
+            return false;
+        }
         w[dst as usize] = Value::str(PhpStr::concat(p, q));
         return true;
     }
     let mut diags = Vec::new();
-    let mut bytes = PhpStr::scratch(ops::string_len_hint(x) + ops::string_len_hint(y));
+    let len = ops::string_len_hint(x) + ops::string_len_hint(y);
+    if len >= room::BIG {
+        return false;
+    }
+    let mut bytes = PhpStr::scratch(len);
     ops::push_string(&mut bytes, x, &mut diags);
     ops::push_string(&mut bytes, y, &mut diags);
     w[dst as usize] = Value::str(PhpStr::from_scratch(bytes));
@@ -7380,7 +7464,11 @@ fn concat_refs(w: &mut [Value], dst: Reg, x: Value, y: Value) -> bool {
         return false;
     }
     let mut diags = Vec::new();
-    let mut bytes = PhpStr::scratch(ops::string_len_hint(&x) + ops::string_len_hint(&y));
+    let len = ops::string_len_hint(&x) + ops::string_len_hint(&y);
+    if len >= room::BIG {
+        return false;
+    }
+    let mut bytes = PhpStr::scratch(len);
     ops::push_string(&mut bytes, &x, &mut diags);
     ops::push_string(&mut bytes, &y, &mut diags);
     w[dst as usize] = Value::str(PhpStr::from_scratch(bytes));
@@ -7394,10 +7482,14 @@ fn concat_n(w: &mut [Value], dst: Reg, start: Reg, n: u8) -> bool {
     if !parts.iter().all(silent_str) || w[dst as usize].is_reference() {
         return false;
     }
+    let len = parts.iter().map(ops::string_len_hint).fold(0, usize::saturating_add);
+    if len >= room::BIG {
+        return false;
+    }
     let mut diags = Vec::new();
     // ZEND_ROPE_END: the parts measured, then written into one buffer (the
     // thread's: a short result is one allocation, a long one its buffer).
-    let mut bytes = PhpStr::scratch(parts.iter().map(ops::string_len_hint).sum());
+    let mut bytes = PhpStr::scratch(len);
     for v in parts {
         ops::push_string(&mut bytes, v, &mut diags);
     }

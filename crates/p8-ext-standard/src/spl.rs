@@ -14,6 +14,7 @@ use crate::arg;
 use p8_runtime::array::{Key, PhpArray};
 use p8_runtime::ext::{Builtin, ClassSpec, Constant, Ctx, Throw};
 use p8_runtime::object::{CLASS_ABSTRACT, CLASS_INTERFACE, Native, Object, Slot, Visibility};
+use p8_runtime::room;
 use p8_runtime::string::PhpStr;
 use p8_runtime::value::{Kind, Value};
 use std::cell::RefCell;
@@ -507,12 +508,21 @@ fn fixed_index(ctx: &mut dyn Ctx, o: &Object, k: &Value) -> Result<usize, Throw>
     Ok(i as usize)
 }
 
+/// `n` elements and `more`, all null (spl_fixedarray_init_non_empty_struct).
+fn fixed_room(ctx: &mut dyn Ctx, n: usize, more: usize) -> Result<Vec<Value>, Throw> {
+    let each = size_of::<Value>();
+    room::ask(ctx, room::Size { n, each, extra: more * each }, room::Kind::MayFail)?;
+    let mut list = room::list(ctx, n + more, room::Kind::MayFail)?;
+    list.resize(n + more, Value::NULL);
+    Ok(list)
+}
+
 fn fa_construct(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]) -> Result<Value, Throw> {
     let n = if args.is_empty() { 0 } else { arg(args, 0).to_int() };
     if n < 0 {
         return Err(ctx.throw("ValueError", "SplFixedArray::__construct(): Argument #1 ($size) must be greater than or equal to 0".into()));
     }
-    set(this, "\0data", Value::array(PhpArray::from_list(vec![Value::NULL; n as usize])));
+    set(this, "\0data", Value::array(PhpArray::from_list(fixed_room(ctx, n as usize, 0)?)));
     Ok(Value::NULL)
 }
 
@@ -554,8 +564,10 @@ fn fa_set_size(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]) -> Resu
     if n < 0 {
         return Err(ctx.throw("ValueError", "SplFixedArray::setSize(): Argument #1 ($size) must be greater than or equal to 0".into()));
     }
-    let mut list: Vec<Value> = fixed(this).values().cloned().collect();
-    list.resize(n as usize, Value::NULL);
+    let mut list = fixed_room(ctx, n as usize, 0)?;
+    for (to, v) in list.iter_mut().zip(fixed(this).values()) {
+        *to = v.clone();
+    }
     set(this, "\0data", Value::array(PhpArray::from_list(list)));
     Ok(Value::TRUE)
 }
@@ -577,7 +589,10 @@ fn fa_from_array(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> 
                 _ => return Err(ctx.throw("ValueError", "array must contain only positive integer keys".into())),
             }
         }
-        let mut list = vec![Value::NULL; (max + 1) as usize];
+        if max == i64::MAX {
+            return Err(ctx.throw("ValueError", "integer overflow detected".into()));
+        }
+        let mut list = if max < 0 { Vec::new() } else { fixed_room(ctx, max as usize, 1)? };
         for (k, v) in a.iter() {
             if let Key::Int(i) = k {
                 list[i as usize] = v.deref();

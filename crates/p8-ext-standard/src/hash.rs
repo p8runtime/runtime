@@ -10,6 +10,7 @@ use crate::{arg, str_arg};
 use p8_runtime::array::PhpArray;
 use p8_runtime::ext::{Builtin, ClassSpec, Constant, Ctx, Throw};
 use p8_runtime::object::{CLASS_FINAL, Object, Visibility};
+use p8_runtime::room;
 use p8_runtime::string::PhpStr;
 use p8_runtime::value::Value;
 use std::rc::Rc;
@@ -447,7 +448,10 @@ fn hash_pbkdf2(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
         (0, false) => size * 2,
         (n, _) => n as usize,
     };
+    // (What PHP allocates: whole blocks, then the text.)
     let bytes = if raw { want } else { want.div_ceil(2) };
+    room::ask(ctx, room::Size { n: bytes.div_ceil(size), each: size, extra: 0 }, room::Kind::MustSucceed)?;
+    room::ask(ctx, room::Size::string(1, want, 0), room::Kind::MustSucceed)?;
     let mut out = Vec::with_capacity(bytes + size);
     let mut block: u32 = 1;
     while out.len() < bytes {
