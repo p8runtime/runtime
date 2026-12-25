@@ -1,0 +1,26 @@
+== new
+bool(true)
+string(15) "x|s:6:"longer";"
+bool(true)
+string(6) "y|i:1;"
+bool(true)
+string(22) "z|s:12:"longer again";"
+bool(true)
+string(0) ""
+bool(true)
+string(6) "y|i:2;"
+string(6) "y|i:2;"
+string(8) "end|i:1;"
+== there
+bool(true)
+string(15) "x|s:6:"longer";"
+bool(true)
+string(6) "y|i:1;"
+bool(true)
+string(22) "z|s:12:"longer again";"
+bool(true)
+string(0) ""
+bool(true)
+string(6) "y|i:2;"
+string(6) "y|i:2;"
+string(8) "end|i:1;"
