@@ -775,7 +775,10 @@ fn type_text(c: &Compiler, t: &p8_syntax::ast::Type) -> Vec<u8> {
             text.strip_prefix(b"\\").unwrap_or(text).to_vec()
         }
         Type::Nullable(inner) => [b"?".to_vec(), type_text(c, inner)].concat(),
-        Type::Union(parts) => parts.iter().map(|p| type_text(c, p)).collect::<Vec<_>>().join(&b'|'),
+        Type::Union(parts) => {
+            let member = |p| if matches!(p, &Type::Intersection(_)) { [b"(".to_vec(), type_text(c, p), b")".to_vec()].concat() } else { type_text(c, p) };
+            parts.iter().map(member).collect::<Vec<_>>().join(&b'|')
+        }
         Type::Intersection(parts) => parts.iter().map(|p| type_text(c, p)).collect::<Vec<_>>().join(&b'&'),
     }
 }
@@ -3870,7 +3873,7 @@ impl<'src> Compiler<'src> {
     fn type_decl(&self, t: &p8_syntax::ast::Type) -> p8_runtime::types::TypeDecl {
         use p8_runtime::types::*;
         use p8_syntax::ast::Type;
-        let mut d = p8_runtime::types::TypeDecl::new(0, Vec::new(), Vec::new(), false);
+        let mut d = p8_runtime::types::TypeDecl::new(0, Vec::new(), Vec::new(), Vec::new());
         fn add(c: &Compiler, t: &Type, d: &mut p8_runtime::types::TypeDecl) {
             match t {
                 Type::Simple(token) => add_word(c, c.text(token.span), d),
@@ -3885,10 +3888,14 @@ impl<'src> Compiler<'src> {
                     }
                 }
                 Type::Intersection(parts) => {
-                    d.intersection = true;
+                    // The classes before it, each a member alone, then its own.
+                    let before = d.classes.len();
+                    let grouped: usize = d.groups.iter().map(|&n| usize::from(n)).sum();
+                    d.groups.extend(std::iter::repeat_n(1, before - grouped));
                     for p in *parts {
                         add(c, p, d);
                     }
+                    d.groups.push((d.classes.len() - before) as u16);
                 }
             }
         }
@@ -3933,7 +3940,7 @@ impl<'src> Compiler<'src> {
             d.mask |= bit;
         }
         add(self, t, &mut d);
-        p8_runtime::types::TypeDecl::new(d.mask, d.classes, d.written, d.intersection)
+        p8_runtime::types::TypeDecl::new(d.mask, d.classes, d.written, d.groups)
     }
 
     /// Call the callable [a, b] (a method named at run time).

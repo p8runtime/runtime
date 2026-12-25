@@ -26,7 +26,7 @@ fn a_tag_in_the_plain_set_is_a_value_quick_takes() {
     ];
     for set in 0u32..1 << bits.len() {
         let mask = bits.iter().enumerate().filter(|(i, _)| set & 1 << i != 0).fold(0, |m, (_, b)| m | b);
-        let ty = TypeDecl::new(mask, Vec::new(), Vec::new(), false);
+        let ty = TypeDecl::new(mask, Vec::new(), Vec::new(), Vec::new());
         let tags = ty.plain_tags();
         for v in &values {
             let tagged = tags & v.tag_bit() != 0;

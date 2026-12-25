@@ -151,12 +151,7 @@ fn type_src(ty: &TypeDecl) -> String {
             if c.eq_ignore_ascii_case("self") || c.eq_ignore_ascii_case("parent") { c } else { format!("\\{c}") }
         })
         .collect();
-    if ty.intersection {
-        let joined = names.join("&");
-        return p8_runtime::stubs::type_to_string(ty.mask, &[joined.as_str()]);
-    }
-    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-    p8_runtime::stubs::type_to_string(ty.mask, &refs)
+    ty.render_names(&names)
 }
 
 /// Whether a type admits void (a function returning nothing: the
@@ -300,7 +295,7 @@ impl Context<'_> {
                 Applied {
                     display: format!("{class}::{}", text(&name)),
                     params: Vec::new(),
-                    variadic: Some(Param { name: b"arguments".to_vec(), by_ref: false, ty: Some(TypeDecl::new(p8_runtime::types::T_MIXED, Vec::new(), Vec::new(), false)), default: None, sensitive: false }),
+                    variadic: Some(Param { name: b"arguments".to_vec(), by_ref: false, ty: Some(TypeDecl::new(p8_runtime::types::T_MIXED, Vec::new(), Vec::new(), Vec::new())), default: None, sensitive: false }),
                     required: 0,
                     ret: None,
                     returns_ref: false,
@@ -442,7 +437,7 @@ impl Context<'_> {
                 by_ref: p.by_ref,
                 ty: (p.mask != 0 || !p.classes.is_empty()).then(|| {
                     let names: Vec<p8_runtime::frozen::Text> = p.classes.iter().map(|c| p8_runtime::frozen::Text::from(*c)).collect();
-                    TypeDecl::new(p.mask, names.clone(), names, false)
+                    TypeDecl::new(p.mask, names.clone(), names, Vec::new())
                 }),
                 // A stub's UNKNOWN: optional, its default not known.
                 default: if p.optional() && !p.variadic { Some(p.default.filter(|d| *d != "UNKNOWN").map(|d| d.as_bytes().to_vec())) } else { None },
@@ -463,7 +458,7 @@ impl Context<'_> {
             ret: sig.filter(|s| !s.tentative).and_then(|s| {
                 (s.ret_mask != 0 || !s.ret_classes.is_empty()).then(|| {
                     let names: Vec<p8_runtime::frozen::Text> = s.ret_classes.iter().map(|c| p8_runtime::frozen::Text::from(*c)).collect();
-                    TypeDecl::new(s.ret_mask, names.clone(), names, false)
+                    TypeDecl::new(s.ret_mask, names.clone(), names, Vec::new())
                 })
             }),
             returns_ref: sig.is_some_and(|s| s.returns_ref),

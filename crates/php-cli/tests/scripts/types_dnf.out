@@ -1,0 +1,149 @@
+f ReflectionUnionType C|(A&B) false
+  ReflectionNamedType C false C
+  ReflectionIntersectionType A&B false A,B
+f ok AB
+f(): Argument #1 ($v) must be of type C|(A&B), BE given
+f ok C
+f(): Argument #1 ($v) must be of type C|(A&B), D given
+f ok CAB
+f(): Argument #1 ($v) must be of type C|(A&B), string given
+f(): Argument #1 ($v) must be of type C|(A&B), null given
+f(): Argument #1 ($v) must be of type C|(A&B), array given
+g ReflectionUnionType (A&B)|(B&E) false
+  ReflectionIntersectionType A&B false A,B
+  ReflectionIntersectionType B&E false B,E
+g ok AB
+g ok BE
+g(): Argument #1 ($v) must be of type (A&B)|(B&E), C given
+g(): Argument #1 ($v) must be of type (A&B)|(B&E), D given
+g ok CAB
+g(): Argument #1 ($v) must be of type (A&B)|(B&E), string given
+g(): Argument #1 ($v) must be of type (A&B)|(B&E), null given
+g(): Argument #1 ($v) must be of type (A&B)|(B&E), array given
+h ReflectionUnionType (A&B)|int false
+  ReflectionIntersectionType A&B false A,B
+  ReflectionNamedType int false int
+h ok AB
+h(): Argument #1 ($v) must be of type (A&B)|int, BE given
+h(): Argument #1 ($v) must be of type (A&B)|int, C given
+h(): Argument #1 ($v) must be of type (A&B)|int, D given
+h ok CAB
+h ok string
+h(): Argument #1 ($v) must be of type (A&B)|int, null given
+h(): Argument #1 ($v) must be of type (A&B)|int, array given
+k ReflectionIntersectionType A&B false
+k ok AB
+k(): Argument #1 ($v) must be of type A&B, BE given
+k(): Argument #1 ($v) must be of type A&B, C given
+k(): Argument #1 ($v) must be of type A&B, D given
+k ok CAB
+k(): Argument #1 ($v) must be of type A&B, string given
+k(): Argument #1 ($v) must be of type A&B, null given
+k(): Argument #1 ($v) must be of type A&B, array given
+l ReflectionUnionType (A&B)|Traversable|array|null true
+  ReflectionIntersectionType A&B false A,B
+  ReflectionNamedType Traversable false Traversable
+  ReflectionNamedType array false array
+  ReflectionNamedType null true null
+l ok AB
+l(): Argument #1 ($v) must be of type (A&B)|Traversable|array|null, BE given
+l(): Argument #1 ($v) must be of type (A&B)|Traversable|array|null, C given
+l(): Argument #1 ($v) must be of type (A&B)|Traversable|array|null, D given
+l ok CAB
+l(): Argument #1 ($v) must be of type (A&B)|Traversable|array|null, string given
+l ok null
+l ok array
+m ReflectionUnionType A|B false
+  ReflectionNamedType A false A
+  ReflectionNamedType B false B
+m ok AB
+m ok BE
+m(): Argument #1 ($v) must be of type A|B, C given
+m(): Argument #1 ($v) must be of type A|B, D given
+m ok CAB
+m(): Argument #1 ($v) must be of type A|B, string given
+m(): Argument #1 ($v) must be of type A|B, null given
+m(): Argument #1 ($v) must be of type A|B, array given
+r ReflectionUnionType (A&B)|C false
+  ReflectionIntersectionType A&B false A,B
+  ReflectionNamedType C false C
+r ok AB
+r(): Return value must be of type (A&B)|C, BE returned
+r ok C
+r(): Return value must be of type (A&B)|C, D returned
+r ok CAB
+r(): Return value must be of type (A&B)|C, string returned
+r(): Return value must be of type (A&B)|C, null returned
+r(): Return value must be of type (A&B)|C, array returned
+d ReflectionUnionType (A&B)|null true
+  ReflectionIntersectionType A&B false A,B
+  ReflectionNamedType null true null
+d ReflectionUnionType (A&B)|false false
+  ReflectionIntersectionType A&B false A,B
+  ReflectionNamedType false false false
+d ok
+d ok AB
+d(): Argument #1 ($x) must be of type (A&B)|null, BE given
+d(): Argument #1 ($x) must be of type (A&B)|null, C given
+d(): Argument #1 ($x) must be of type (A&B)|null, D given
+d ok
+d ok CAB
+d(): Argument #1 ($x) must be of type (A&B)|null, string given
+d ok
+d ok null
+d(): Argument #1 ($x) must be of type (A&B)|null, array given
+va ReflectionUnionType (A&B)|C false
+  ReflectionIntersectionType A&B false A,B
+  ReflectionNamedType C false C
+va ok AB
+va(): Argument #1 must be of type (A&B)|C, BE given
+va ok C
+va(): Argument #1 must be of type (A&B)|C, D given
+va ok CAB
+va(): Argument #1 must be of type (A&B)|C, string given
+va(): Argument #1 must be of type (A&B)|C, null given
+va(): Argument #1 must be of type (A&B)|C, array given
+gen ReflectionUnionType (A&B)|Traversable false
+  ReflectionIntersectionType A&B false A,B
+  ReflectionNamedType Traversable false Traversable
+gen ok AB
+gen ok BE
+gen ok C
+gen ok D
+gen ok CAB
+gen ok string
+gen ok null
+gen ok array
+(A&B)|null
+p ok AB
+Cannot assign BE to property T::$p of type (A&B)|null
+Cannot assign C to property T::$p of type (A&B)|null
+Cannot assign D to property T::$p of type (A&B)|null
+Cannot assign string to property T::$p of type (A&B)|null
+p ok null
+(A&B)|(B&E)|C|int
+q ok AB
+q ok BE
+q ok C
+Cannot assign D to property T::$q of type (A&B)|(B&E)|C|int
+q ok int
+Cannot assign null to property T::$q of type (A&B)|(B&E)|C|int
+m ok
+m ok
+T::m(): Return value must be of type (A&B)|T, C returned
+T::m(): Argument #1 ($x) must be of type (A&B)|C|null, D given
+m ok
+m ok
+m ok
+T::m(): Return value must be of type (A&B)|U, C returned
+T::m(): Argument #1 ($x) must be of type (A&B)|C|null, D given
+T::m(): Return value must be of type (A&B)|U, T returned
+Method [ <user> public method m ] {
+  @@
+
+  - Parameters [2] {
+    Parameter #0 [ <required> (A&B)|C|null $x ]
+    Parameter #1 [ <optional> $y = NULL ]
+  }
+  - Return [ (A&B)|static ]
+}

@@ -2358,10 +2358,11 @@ fn arg_plain(clo: &Closure, i: usize, v: &Value) -> bool {
 }
 
 /// `args_plain` of a function with a typed variadic, by its parameters.
+/// No, for one with parameters past the window: `verify_args` sees them.
 #[cold]
 #[inline(never)]
 fn params_plain(clo: &Closure, w: &[Value], argc: usize) -> bool {
-    clo.code.params.iter().zip(w).enumerate().all(|(i, (p, v))| match &p.ty {
+    clo.code.params.len() <= w.len() && clo.code.params.iter().zip(w).enumerate().all(|(i, (p, v))| match &p.ty {
         None => true,
         Some(ty) if p.variadic => variadic_plain(ty, v),
         Some(_) if i >= argc || v.is_undef() => true,

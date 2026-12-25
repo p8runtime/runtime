@@ -155,15 +155,16 @@ fn plainly(e: &mut Emit, ty: &p8_runtime::types::TypeDecl, r: u32) -> ir::Value 
 }
 
 /// `Op::VerifyArgs`: every argument plainly of its parameter's declared
-/// type (`args_plain`), by its tag; anything else, a variadic one's
+/// type (`args_plain`), by its tag; anything else, a variadic one's and
+/// those of a function with parameters past the 256-register window
 /// included, the interpreter's (the instruction run whole).
 pub fn verify_args(e: &mut Emit, _: &Insn) -> R {
     let f = e.func;
-    if f.params.iter().any(|p| p.ty.is_some() && p.variadic) {
+    if f.params.len() > 256 || f.params.iter().any(|p| p.ty.is_some() && p.variadic) {
         return Err(NotNative);
     }
     let mut all = None;
-    for (i, p) in f.params.iter().enumerate().take(256) {
+    for (i, p) in f.params.iter().enumerate() {
         if let Some(ty) = &p.ty {
             let ok = plainly(e, ty, i as u32);
             all = Some(match all {

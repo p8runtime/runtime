@@ -1905,25 +1905,30 @@ impl Context<'_> {
         for (i, p) in func.code.params.iter().enumerate() {
             let Some(ty) = &p.ty else { continue };
             if p.variadic {
-                // Each extra argument, by the same type; a coerced one is
-                // written back into the list in place (ZEND_RECV_VARIADIC
-                // checks the list it built, no copy).
+                // Each extra argument, by the same type, in order; a coerced
+                // one goes to the caller's variable when it was passed by
+                // reference, else back into the list in place
+                // (ZEND_RECV_VARIADIC checks the list it built, no copy):
+                // those before a refused one too, as its trace shows them.
                 let Some(list) = regs[base + i].cloned_array() else { continue };
                 let mut coerced_args = Vec::new();
+                let mut refused = None;
                 for (k, v) in list.iter() {
                     let coerced = match self.check_type(ty, &v.deref(), strict)? {
                         Err(()) => self.stringable(regs, ty, &v.deref(), strict)?.map(Some).ok_or(()),
                         other => other,
                     };
-                    match coerced {
-                        Ok(Some(converted)) => coerced_args.push((k, converted)),
-                        Ok(None) => {}
-                        Err(()) => {
+                    match (coerced, v.as_reference()) {
+                        (Ok(Some(converted)), Some(cell)) => *cell.borrow_mut() = converted,
+                        (Ok(Some(converted)), None) => coerced_args.push((k, converted)),
+                        (Ok(None), _) => {}
+                        (Err(()), _) => {
                             let pos = match k {
                                 Key::Int(j) => i as i64 + j + 1,
                                 Key::Str(_) => i as i64 + 1,
                             };
-                            return Err(self.arg_type_error(pos as usize, None, ty, &v.deref(), called_at(self)));
+                            refused = Some((pos as usize, v.deref()));
+                            break;
                         }
                     }
                 }
@@ -1933,6 +1938,9 @@ impl Context<'_> {
                     for (k, converted) in coerced_args {
                         checked.insert(k, converted);
                     }
+                }
+                if let Some((pos, v)) = refused {
+                    return Err(self.arg_type_error(pos, None, ty, &v, called_at(self)));
                 }
                 continue;
             }
@@ -2000,10 +2008,11 @@ impl Context<'_> {
             .collect();
         let mut mask = ty.mask;
         if is_static && let Some(called) = called {
+            // After the classes named, before the builtin types.
             mask &= !p8_runtime::types::T_STATIC;
-            classes.insert(0, p8_runtime::frozen::Text::from(called.name.as_bytes()));
+            classes.push(p8_runtime::frozen::Text::from(called.name.as_bytes()));
         }
-        p8_runtime::types::TypeDecl::new(mask, classes.clone(), classes, ty.intersection).shown_resolved()
+        p8_runtime::types::TypeDecl::new(mask, classes.clone(), classes, ty.groups.clone()).shown_resolved()
     }
 
     /// `(object) $v`: an object as is; an array's entries as a stdClass's

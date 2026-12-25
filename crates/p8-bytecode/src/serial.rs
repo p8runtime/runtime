@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 /// The layout's version: change it when the layout changes in a way the
 /// key (see the file cache) would not notice.
-pub const FORMAT: u32 = 33;
+pub const FORMAT: u32 = 34;
 
 /// How deeply nested arrays and closures may be read (each level is a
 /// native stack frame).
@@ -590,7 +590,7 @@ record!(MethodDef { func, visibility, is_static, is_abstract, is_final });
 record!(Site { name, sym, fallback, display, user_call });
 record!(Param { name, by_ref, has_default, variadic, ty, default, default_const, default_src, default_ns, promoted, attrs });
 record!(Handler { start, end, target, slot, depth });
-record!(TypeDecl { mask, classes, lower, written, intersection });
+record!(TypeDecl { mask, classes, lower, written, groups });
 
 // The enums: one byte each (an instruction, its fields after). Every
 // match is exhaustive, so a variant added and not here does not compile.
