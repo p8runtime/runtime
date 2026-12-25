@@ -1,0 +1,5 @@
+#!/bin/sh
+# Stands in for php in runs.rs: `sh-engine -d name=value ... file` runs the
+# file as a shell script, so a test can end any way a process can.
+for file; do :; done
+exec /bin/sh "$file"

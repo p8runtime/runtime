@@ -8,28 +8,36 @@
 //! whatever it left running in the background is killed when it exits. A
 //! runaway test (unbounded allocation, a command that never ends) froze the
 //! build machine on 23 Oct before this.
+//!
+//! Matching output is a pass only from a run that ended by itself with all
+//! its output read. As in run-tests.php, an exit status says nothing: a PHP
+//! fatal error (255) is judged by what it printed.
 
-use crate::matcher::{ExpectationType, match_output};
+use crate::matcher::{Expectation, find, match_output, replace, trim};
 use crate::parser::PhptTest;
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::io::Read;
-use std::os::unix::process::CommandExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
 pub enum TestResult {
     Passed,
-    Failed { expected: String, actual: String },
+    Failed { expected: Vec<u8>, actual: Vec<u8> },
     /// Failed, but the test is marked `--XFAIL--` in php-src.
     ExpectedFailure { reason: String },
     Skipped { reason: String },
+    /// The test itself could not be used (run-tests.php's BORK), or not run.
     Error { error: String },
 }
 
-/// Output kept per test run; anything past this is discarded.
-const MAX_OUTPUT: usize = 1 << 20;
+/// Output kept per test run. A run that prints more cannot pass: what it
+/// printed past this is not known.
+const MAX_OUTPUT: usize = 16 << 20;
 
 /// The settings php-src's run-tests.php gives every test (its
 /// `$ini_overwrites`, as of the target's release, 8.6); a test's --INI--
@@ -94,9 +102,80 @@ pub struct PhptExecutor {
 }
 
 struct Output {
-    text: String,
-    /// Why the run was killed, if it was.
-    killed: Option<String>,
+    /// What it printed and, as run-tests.php adds it, `Termsig=N` when a
+    /// signal ended it.
+    text: Vec<u8>,
+    ended: Ended,
+}
+
+/// How a run ended.
+#[derive(Debug, PartialEq, Eq)]
+enum Ended {
+    /// By itself, whatever its exit status.
+    Normally,
+    /// By a signal, or as a shell reports one (128 + N). A few tests expect
+    /// this: their expectation has a `Termsig=N` line.
+    BySignal(i32),
+    /// Its output is not a whole run's: the runner killed it, cut its output
+    /// short, or the engine panicked.
+    Broken(String),
+}
+
+/// The exit status of a Rust program whose main thread panicked.
+const PANICKED: i32 = 101;
+
+impl Ended {
+    fn from_status(status: ExitStatus) -> Ended {
+        match (status.signal(), status.code()) {
+            (Some(signal), _) => Ended::BySignal(signal),
+            (None, Some(code @ 129..160)) => Ended::BySignal(code - 128),
+            (None, Some(PANICKED)) => Ended::Broken(format!("the engine panicked (exit status {PANICKED})")),
+            _ => Ended::Normally,
+        }
+    }
+
+    /// Why the output cannot stand for a whole run, unless it can.
+    fn why(&self) -> Option<String> {
+        match self {
+            Ended::Normally => None,
+            Ended::BySignal(signal) => Some(format!("ended by signal {signal}")),
+            Ended::Broken(why) => Some(why.clone()),
+        }
+    }
+}
+
+/// What a --SKIPIF-- script's output says about its test.
+#[derive(Debug, PartialEq, Eq)]
+enum SkipAnswer {
+    Run,
+    Skip(String),
+    /// The test is expected to fail, for this reason.
+    XFail(String),
+    /// Anything else it printed: run-tests.php runs no such test.
+    Invalid,
+}
+
+fn skip_answer(output: &[u8]) -> SkipAnswer {
+    let output = trim(output);
+    let after = |word: &str| {
+        let head = output.get(..word.len())?;
+        head.eq_ignore_ascii_case(word.as_bytes()).then(|| String::from_utf8_lossy(trim(&output[word.len()..])).into_owned())
+    };
+    if output.is_empty() || output.starts_with(b"nocache") {
+        return SkipAnswer::Run;
+    }
+    if let Some(reason) = after("skip") {
+        return SkipAnswer::Skip(reason);
+    }
+    if let Some(reason) = after("xfail") {
+        return SkipAnswer::XFail(reason);
+    }
+    // `warn` is a word of its own: PHP's "Warning: ..." is no answer.
+    let warns = after("warn").is_some_and(|reason| !reason.is_empty()) && output[4].is_ascii_whitespace();
+    if warns || after("info").is_some_and(|reason| !reason.is_empty()) || after("xleak").is_some() || after("flaky").is_some() {
+        return SkipAnswer::Run;
+    }
+    SkipAnswer::Invalid
 }
 
 impl PhptExecutor {
@@ -126,9 +205,9 @@ impl PhptExecutor {
         // Every run loads Core: an empty answer means the probe did not
         // finish (a loaded machine), and would skip every --EXTENSIONS-- test.
         for _ in 0..3 {
-            let out = self.run_section(&PhptTest::default(), &probe, &code)?;
-            if out.killed.is_none() && !out.text.trim().is_empty() {
-                self.loaded_extensions = out.text.lines().map(str::to_string).collect();
+            let out = self.run_section(&PhptTest::default(), &probe, code.as_bytes(), Stderr::Merged)?;
+            if out.ended == Ended::Normally && !trim(&out.text).is_empty() {
+                self.loaded_extensions = String::from_utf8_lossy(&out.text).lines().map(str::to_string).collect();
                 return Ok(());
             }
         }
@@ -148,7 +227,7 @@ impl PhptExecutor {
         // php-src's open_basedir suite counts on open_basedir to stop it:
         // without it, it chmods, unlinks and writes outside its directory
         // (it made php-src/tests unreadable).
-        if test.sections.file.contains("open_basedir.inc") && test.sections.ini.iter().any(|(k, v)| k.trim() == "open_basedir" && !v.trim().is_empty()) {
+        if find(&test.sections.file, b"open_basedir.inc").is_some() && test.sections.ini.iter().any(|(k, v)| k == b"open_basedir" && !v.is_empty()) {
             return TestResult::Skipped { reason: "open_basedir is not enforced yet".to_string() };
         }
         if let Some(section) = test.sections.unsupported.first() {
@@ -171,99 +250,81 @@ impl PhptExecutor {
             Err(e) => return TestResult::Error { error: e.to_string() },
         };
 
+        let mut xfail = test.sections.xfail.clone();
         if let Some(code) = &test.sections.skipif {
             let path = sibling(&base, "skip.php");
-            match self.run_section(test, &path, code) {
-                Ok(out) => {
-                    let trimmed = out.text.trim_start();
-                    if trimmed.len() >= 4 && trimmed[..4].eq_ignore_ascii_case("skip") {
-                        return TestResult::Skipped {
-                            reason: trimmed[4..].trim().to_string(),
-                        };
-                    }
+            let out = match self.run_section(test, &path, code, Stderr::Merged) {
+                Ok(out) => out,
+                Err(error) => return TestResult::Error { error },
+            };
+            if let Some(why) = out.ended.why() {
+                return TestResult::Error { error: format!("--SKIPIF--: {why}\n{}", String::from_utf8_lossy(&out.text)) };
+            }
+            match skip_answer(&out.text) {
+                SkipAnswer::Run => {}
+                SkipAnswer::Skip(reason) => return TestResult::Skipped { reason },
+                SkipAnswer::XFail(reason) => xfail = Some(reason),
+                SkipAnswer::Invalid => {
+                    return TestResult::Error { error: format!("invalid output from --SKIPIF--: {}", String::from_utf8_lossy(&out.text)) };
                 }
-                Err(e) => return TestResult::Error { error: e },
             }
         }
 
         let path = sibling(&base, "php");
-        let result = match self.run_section(test, &path, &test.sections.file) {
-            Ok(Output { text, killed: Some(why) }) => TestResult::Failed {
-                expected: "(completion)".into(),
-                actual: format!("{why}\n{text}"),
-            },
-            Ok(out) => self.judge(test, out.text),
+        let result = match self.run_section(test, &path, &test.sections.file, Stderr::Merged) {
+            Ok(out) => judge(test, xfail, out),
             Err(e) => TestResult::Error { error: e },
         };
 
         if let Some(code) = &test.sections.clean {
-            let _ = self.run_section(test, &sibling(&base, "clean.php"), code);
+            let out = self.run_section(test, &sibling(&base, "clean.php"), code, Stderr::Dropped);
+            if matches!(result, TestResult::Passed)
+                && let Some(error) = clean_error(out)
+            {
+                return TestResult::Error { error };
+            }
         }
         result
     }
 
-    fn judge(&self, test: &PhptTest, actual: String) -> TestResult {
-        let s = &test.sections;
-        let expected = if let Some(e) = &s.expect {
-            ExpectationType::Exact(e.clone())
-        } else if let Some(e) = &s.expectf {
-            ExpectationType::Format(e.clone())
-        } else if let Some(e) = &s.expectregex {
-            ExpectationType::Regex(e.clone())
-        } else {
-            return TestResult::Error {
-                error: "no EXPECT/EXPECTF/EXPECTREGEX section".into(),
-            };
-        };
-        if match_output(&actual, expected.clone()) {
-            return TestResult::Passed;
-        }
-        if let Some(reason) = &s.xfail {
-            return TestResult::ExpectedFailure {
-                reason: reason.clone(),
-            };
-        }
-        let expected = match expected {
-            ExpectationType::Exact(s) | ExpectationType::Format(s) | ExpectationType::Regex(s) => s,
-        };
-        TestResult::Failed { expected, actual }
-    }
-
-    /// Write `code` to `path`, run it, delete it; stdout and stderr are merged
-    /// in order, like a terminal would show them.
-    fn run_section(&self, test: &PhptTest, path: &Path, code: &str) -> Result<Output, String> {
+    /// Write `code` to `path`, run it, delete it.
+    fn run_section(&self, test: &PhptTest, path: &Path, code: &[u8], stderr: Stderr) -> Result<Output, String> {
         std::fs::write(path, code).map_err(|e| format!("write {}: {}", path.display(), e))?;
-        let out = self.spawn(test, path);
+        let out = self.spawn(test, path, stderr);
         let _ = std::fs::remove_file(path);
         out
     }
 
-    fn spawn(&self, test: &PhptTest, path: &Path) -> Result<Output, String> {
+    fn spawn(&self, test: &PhptTest, path: &Path, stderr: Stderr) -> Result<Output, String> {
         let (mut reader, writer) = std::io::pipe().map_err(|e| e.to_string())?;
         let mut cmd = Command::new(&self.php);
         // Its own process group, so everything it starts can be watched and killed.
         cmd.process_group(0);
-        let dir = path.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-        let section = test.sections.ini.iter().map(|(k, v)| (k.as_str(), v.as_str()));
-        for (name, value) in RUN_TESTS_INI.iter().copied().chain(section) {
-            cmd.arg("-d").arg(format!("{}={}", name, value.replace("{PWD}", &dir)));
+        let dir = path.parent().map(|d| d.as_os_str().as_bytes()).unwrap_or_default();
+        let defaults = RUN_TESTS_INI.iter().map(|(k, v)| (k.as_bytes(), v.as_bytes()));
+        let section = test.sections.ini.iter().map(|(k, v)| (k.as_slice(), v.as_slice()));
+        for (name, value) in defaults.chain(section) {
+            let setting = [name, b"=", &replace(value, b"{PWD}", dir)].concat();
+            cmd.arg("-d").arg(std::ffi::OsString::from_vec(setting));
         }
-        cmd.arg(path)
-            .stdin(Stdio::null())
-            .stdout(writer.try_clone().map_err(|e| e.to_string())?)
-            .stderr(writer);
+        cmd.arg(path).stdin(Stdio::null());
+        match stderr {
+            Stderr::Merged => cmd.stderr(writer.try_clone().map_err(|e| e.to_string())?),
+            Stderr::Dropped => cmd.stderr(Stdio::null()),
+        };
+        cmd.stdout(writer);
         if let Some(dir) = path.parent() {
             cmd.current_dir(dir);
         }
         if let Some(args) = &test.sections.args {
-            cmd.args(args.split_whitespace());
+            cmd.args(args.split(u8::is_ascii_whitespace).filter(|a| !a.is_empty()).map(OsStr::from_bytes));
         }
         // As run-tests.php does: tests that start PHP again find it here.
         let php = self.php.to_string_lossy();
         cmd.env("TEST_PHP_EXECUTABLE", &*php)
             .env("TEST_PHP_EXECUTABLE_ESCAPED", format!("'{}'", php.replace('\'', "'\\''")));
         for (key, value) in &test.sections.env {
-            cmd.env(key, value);
+            cmd.env(OsStr::from_bytes(key), OsStr::from_bytes(value));
         }
         let mut child = cmd
             .spawn()
@@ -275,23 +336,28 @@ impl PhptExecutor {
         // can't fill memory or disk; the timeout still ends it.
         let collector = std::thread::spawn(move || {
             let mut buf = Vec::new();
+            let mut printed = 0;
             let mut chunk = [0u8; 64 * 1024];
             while let Ok(n) = reader.read(&mut chunk) {
                 if n == 0 {
                     break;
                 }
+                printed += n;
                 let room = MAX_OUTPUT.saturating_sub(buf.len());
                 buf.extend_from_slice(&chunk[..n.min(room)]);
             }
-            buf
+            (buf, printed)
         });
         let group = child.id();
         let start = Instant::now();
         let mut watched = start;
-        let mut killed = None;
+        let mut ended;
         loop {
             match child.try_wait() {
-                Ok(Some(_)) => break,
+                Ok(Some(status)) => {
+                    ended = Ended::from_status(status);
+                    break;
+                }
                 Ok(None) => {}
                 Err(e) => {
                     kill_group(group);
@@ -299,15 +365,17 @@ impl PhptExecutor {
                     return Err(e.to_string());
                 }
             }
+            let mut killed = None;
             if start.elapsed() >= self.limits.timeout {
                 killed = Some(format!("timed out after {:?}", self.limits.timeout));
             } else if watched.elapsed() >= WATCH_EVERY {
                 watched = Instant::now();
                 killed = self.over_limit(group);
             }
-            if killed.is_some() {
+            if let Some(why) = killed {
                 kill_group(group);
                 let _ = child.wait();
+                ended = Ended::Broken(why);
                 break;
             }
             std::thread::sleep(Duration::from_millis(5));
@@ -315,11 +383,14 @@ impl PhptExecutor {
         // Whatever it left running in the background goes too; until it
         // does, the output pipe stays open.
         kill_group(group);
-        let bytes = collector.join().unwrap_or_default();
-        Ok(Output {
-            text: String::from_utf8_lossy(&bytes).into_owned(),
-            killed,
-        })
+        let (mut text, printed) = collector.join().map_err(|_| "reading the output failed".to_string())?;
+        if let Ended::BySignal(signal) = ended {
+            text.extend_from_slice(format!("\nTermsig={signal}\n").as_bytes());
+        }
+        if printed > MAX_OUTPUT && !matches!(ended, Ended::Broken(_)) {
+            ended = Ended::Broken(format!("output cut short: {printed} bytes, {MAX_OUTPUT} kept"));
+        }
+        Ok(Output { text, ended })
     }
 
     /// Why the process group `group` must be stopped, if it is over a limit.
@@ -333,6 +404,63 @@ impl PhptExecutor {
         }
         None
     }
+}
+
+/// Where a section's stderr goes: into its output, in order, as a terminal
+/// would show it, or nowhere (run-tests.php does not read --CLEAN--'s).
+#[derive(Clone, Copy)]
+enum Stderr {
+    Merged,
+    Dropped,
+}
+
+fn judge(test: &PhptTest, xfail: Option<String>, out: Output) -> TestResult {
+    let s = &test.sections;
+    let expected = if let Some(e) = &s.expect {
+        Expectation::Exact(e.clone())
+    } else if let Some(e) = &s.expectf {
+        Expectation::Format(e.clone())
+    } else if let Some(e) = &s.expectregex {
+        Expectation::Regex(e.clone())
+    } else {
+        return TestResult::Error {
+            error: "no EXPECT/EXPECTF/EXPECTREGEX section".into(),
+        };
+    };
+    // A signal passes only where the expectation names it: `%A` at its end
+    // would match the Termsig line.
+    let signal_expected = matches!(out.ended, Ended::BySignal(_)) && find(expected.text(), b"Termsig=").is_some();
+    if let Some(why) = out.ended.why().filter(|_| !signal_expected) {
+        return TestResult::Failed {
+            expected: expected.text().to_vec(),
+            actual: [why.as_bytes(), b"\n", &out.text].concat(),
+        };
+    }
+    match match_output(&out.text, &expected) {
+        Ok(true) => TestResult::Passed,
+        Ok(false) => match xfail {
+            Some(reason) => TestResult::ExpectedFailure { reason },
+            None => TestResult::Failed { expected: expected.text().to_vec(), actual: out.text },
+        },
+        Err(error) => TestResult::Error { error },
+    }
+}
+
+/// Why a test that passed does not count: its --CLEAN-- printed something
+/// (run-tests.php: "invalid output from CLEAN") or did not finish.
+fn clean_error(clean: Result<Output, String>) -> Option<String> {
+    let out = match clean {
+        Ok(out) => out,
+        Err(e) => return Some(format!("--CLEAN--: {e}")),
+    };
+    if let Some(why) = out.ended.why() {
+        return Some(format!("--CLEAN--: {why}"));
+    }
+    // (PHP's truth: "0" is no output.)
+    if out.text.is_empty() || out.text == b"0" {
+        return None;
+    }
+    Some(format!("invalid output from --CLEAN--: {}", String::from_utf8_lossy(&out.text)))
 }
 
 /// The processes in a process group and their resident memory in bytes,

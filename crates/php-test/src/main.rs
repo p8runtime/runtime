@@ -219,9 +219,9 @@ fn run_suite(cli: &Cli, php: PathBuf, dir: &Path) -> anyhow::Result<()> {
         for (&i, result) in picked.iter().zip(&ran) {
             let (exp, actual) = match result {
                 TestResult::Passed => continue,
-                TestResult::Failed { expected, actual } => (expected.as_str(), actual.as_str()),
-                TestResult::ExpectedFailure { reason } | TestResult::Skipped { reason } => ("", reason.as_str()),
-                TestResult::Error { error } => ("", error.as_str()),
+                TestResult::Failed { expected, actual } => (expected.as_slice(), actual.as_slice()),
+                TestResult::ExpectedFailure { reason } | TestResult::Skipped { reason } => (&b""[..], reason.as_bytes()),
+                TestResult::Error { error } => (&b""[..], error.as_bytes()),
             };
             let base = out.join(&suite.tests[i]);
             std::fs::create_dir_all(base.parent().expect("a test path has a folder"))?;
