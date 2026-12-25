@@ -147,10 +147,10 @@ session.auto_start => Off => Off
 session.cache_expire => 180 => 180
 session.cache_limiter => nocache => nocache
 session.cookie_domain => no value => no value
-session.cookie_httponly => Off => Off
+session.cookie_httponly => On => On
 session.cookie_lifetime => 0 => 0
 session.cookie_path => / => /
-session.cookie_samesite => no value => no value
+session.cookie_samesite => Lax => Lax
 session.cookie_secure => Off => Off
 session.gc_divisor => 100 => 100
 session.gc_maxlifetime => 1440 => 1440
@@ -164,14 +164,14 @@ session.serialize_handler => php => php
 session.sid_bits_per_character => 4 => 4
 session.sid_length => 32 => 32
 session.upload_progress.cleanup => On => On
-session.upload_progress.enabled => On => On
+session.upload_progress.enabled => Off => Off
 session.upload_progress.freq => 1% => 1%
 session.upload_progress.min_freq => 1 => 1
 session.upload_progress.name => PHP_SESSION_UPLOAD_PROGRESS => PHP_SESSION_UPLOAD_PROGRESS
 session.upload_progress.prefix => upload_progress_ => upload_progress_
 session.use_cookies => On => On
 session.use_only_cookies => On => On
-session.use_strict_mode => Off => Off
+session.use_strict_mode => On => On
 session.use_trans_sid => Off => Off
 NULL
 bool(true)

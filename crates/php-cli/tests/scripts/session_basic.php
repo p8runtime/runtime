@@ -1,7 +1,7 @@
 <?php
 // The files handler: start, write, read back, the status transitions, the
 // settings. Nothing about the save path is printed.
-ob_start();
+ob_start(); ini_set('session.use_strict_mode', '0');
 $dir = sys_get_temp_dir() . '/p8_session_basic_' . getmypid();
 mkdir($dir);
 

@@ -1,7 +1,7 @@
 <?php
 // Under the CLI no header goes out, but the checks do: output sent before the
 // session starts, and the cookie or cache headers that cannot follow it.
-ini_set('session.gc_probability', '0');
+ini_set('session.gc_probability', '0'); ini_set('session.use_strict_mode', '0');
 $dir = sys_get_temp_dir() . '/p8_session_head_' . getmypid();
 mkdir($dir);
 session_save_path($dir);
