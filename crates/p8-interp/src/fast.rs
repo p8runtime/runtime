@@ -3321,9 +3321,9 @@ fn step_ref(cell: &RefCell<Value>, step: fn(i64, i64) -> Option<i64>) -> Option<
 }
 
 /// `a cmp b` for anything but two ints: through references, numbers as
-/// `num_test`, and every other pair of defined values that decide it by
-/// themselves (`test_values`). None for the rest: an undefined variable,
-/// `<=>`, arrays and objects to be walked (`step`'s).
+/// `num_test`, and every other pair of defined values as `test_values`.
+/// None for the rest: an undefined variable, `<=>`, an object to be cast,
+/// values inside themselves (`step`'s).
 #[cold]
 #[inline(never)]
 pub(crate) fn test(cmp: Cmp, x: &Value, y: &Value) -> Option<bool> {

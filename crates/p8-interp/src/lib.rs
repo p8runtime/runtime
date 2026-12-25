@@ -5522,14 +5522,13 @@ impl Context<'_> {
         let w = &regs[base..base + clo.code.nregs as usize];
         let (x, y) = (Self::val(w, clo, a), Self::val(w, clo, b));
         // Two defined, non-reference registers: looked at in place.
-        if !(x.is_undef() || x.is_reference()) && !(y.is_undef() || y.is_reference())
-            && let Some(holds) = test_values(cmp, x, y)
-        {
+        let in_place = !(x.is_undef() || x.is_reference()) && !(y.is_undef() || y.is_reference());
+        if in_place && let Some(holds) = test_values(cmp, x, y) {
             return Ok(holds);
         }
         let x = self.operand(w, clo, a);
         let y = self.operand(w, clo, b);
-        match test_values(cmp, &x, &y) {
+        match if in_place { None } else { test_values(cmp, &x, &y) } {
             Some(holds) => Ok(holds),
             None => self.compared(regs, |cx| test_walked(cx, cmp, &x, &y)),
         }
@@ -7857,21 +7856,24 @@ fn float_op(op: BinOp, x: f64, y: f64) -> Option<Value> {
     }))
 }
 
-/// Whether `x cmp y` holds (`<=>`: whether it is nonzero), when the two
-/// decide it by themselves; else `test_walked`'s.
+/// Whether `x cmp y` holds (`<=>`: whether it is nonzero), when that runs
+/// no PHP code, says nothing and throws nothing; else `test_walked`'s.
 #[inline]
 fn test_values(cmp: Cmp, x: &Value, y: &Value) -> Option<bool> {
+    let same = |x: &Value, y: &Value| x.identical_in_place(y).or_else(|| compare::identical_alone(x, y));
+    let order = |x: &Value, y: &Value| x.compare_in_place(y).or_else(|| compare::order_alone(x, y));
+    let equal = |x: &Value, y: &Value| x.equal_in_place(y).or_else(|| compare::order_alone(x, y).map(|o| o == Some(Ordering::Equal)));
     Some(match cmp {
-        Cmp::Eq => x.equal_in_place(y)?,
-        Cmp::NotEq => !x.equal_in_place(y)?,
-        Cmp::Identical => x.identical_in_place(y)?,
-        Cmp::NotIdentical => !x.identical_in_place(y)?,
-        Cmp::Gt | Cmp::Ge => holds(cmp, y.compare_in_place(x)?),
-        _ => holds(cmp, x.compare_in_place(y)?),
+        Cmp::Eq => equal(x, y)?,
+        Cmp::NotEq => !equal(x, y)?,
+        Cmp::Identical => same(x, y)?,
+        Cmp::NotIdentical => !same(x, y)?,
+        Cmp::Gt | Cmp::Ge => holds(cmp, order(y, x)?),
+        _ => holds(cmp, order(x, y)?),
     })
 }
 
-/// `test_values` for arrays and objects to be walked or cast.
+/// `test_values` for what takes a Ctx: an object cast, an error.
 fn test_walked(ctx: &mut dyn Ctx, cmp: Cmp, x: &Value, y: &Value) -> Result<bool, Throw> {
     Ok(match cmp {
         Cmp::Identical => compare::identical(ctx, x, y)?,

@@ -15,7 +15,7 @@ foreach (['arrays' => [$a, $b], 'objects' => [$x, $y], 'inside' => [[$x], [$y]],
 says('in_array', fn() => in_array($a, [1, $b]));
 says('in_array, strict', fn() => in_array($a, [1, $b], true));
 says('in_array, objects', fn() => in_array($x, [$y]));
-says('array_search', fn() => array_search($x, [0, $y]));
+says('array_search', fn() => array_search($x, [null, $y]));
 says('array_keys', fn() => array_keys([$y], $x));
 says('max', fn() => is_array(max($a, $b)));
 says('min', fn() => min([$x, $y]) instanceof N);
