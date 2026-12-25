@@ -396,9 +396,9 @@ pub fn mb_parse_str(ctx: &mut dyn Ctx, args: &mut [Value]) -> R {
         }
     }
     let mut result = PhpArray::new();
-    for pair in parts.chunks_exact_mut(2) {
-        let value = Value::str(PhpStr::new(std::mem::take(&mut pair[1])));
-        if let Err(o) = input::register_variable(&mut result, &pair[0], value, false, limits.nesting) {
+    for [name, value] in parts.as_chunks_mut::<2>().0 {
+        let value = Value::str(PhpStr::new(std::mem::take(value)));
+        if let Err(o) = input::register_variable(&mut result, name, value, false, limits.nesting) {
             input::warn(ctx, "mb_parse_str", o);
         }
     }

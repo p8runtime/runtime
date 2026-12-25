@@ -254,10 +254,10 @@ struct Uploads {
 
 impl Uploads {
     fn register(&self, dest: &mut PhpArray, name: &[u8], value: Value, override_protection: bool, limits: &Limits, warnings: &mut Vec<String>) {
-        if override_protection || !self.protected.contains(&normalize_protected(name)) {
-            if let Err(o) = register_variable(dest, name, value, false, limits.input.nesting) {
-                say(o, limits, warnings);
-            }
+        if (override_protection || !self.protected.contains(&normalize_protected(name)))
+            && let Err(o) = register_variable(dest, name, value, false, limits.input.nesting)
+        {
+            say(o, limits, warnings);
         }
     }
 }
@@ -479,10 +479,10 @@ fn multipart(body: &[u8], content_type: &[u8], limits: &Limits, too_big: bool, o
         if filename.is_none() && let Some(param) = &param {
             count += 1;
             if count <= limits.input.variables {
-                if !uploads.protected.contains(&normalize_protected(param)) {
-                    if let Err(o) = register_variable(&mut out.post, param, text(data), false, limits.input.nesting) {
-                        say(o, limits, &mut out.warnings);
-                    }
+                if !uploads.protected.contains(&normalize_protected(param))
+                    && let Err(o) = register_variable(&mut out.post, param, text(data), false, limits.input.nesting)
+                {
+                    say(o, limits, &mut out.warnings);
                 }
             } else if count == limits.input.variables + 1 {
                 say(Over::Variables(limits.input.variables), limits, &mut out.warnings);
