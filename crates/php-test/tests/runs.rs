@@ -8,12 +8,16 @@ use std::time::Duration;
 
 /// Runs a test made of `sections`; `name` keeps its files apart.
 fn run(name: &str, sections: &[u8]) -> TestResult {
+    run_with(name, sections, false)
+}
+
+fn run_with(name: &str, sections: &[u8], again: bool) -> TestResult {
     let dir = std::env::current_dir().unwrap().join(".tmp/php-test-runs").join(name);
     std::fs::create_dir_all(&dir).unwrap();
     let test = PhptTest::from_bytes(&[b"--TEST--\nx\n", sections].concat(), dir.join("t.phpt")).unwrap();
     let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/sh-engine");
     let limits = Limits { timeout: Duration::from_secs(20), ..Limits::default() };
-    let result = PhptExecutor::new(engine, limits).run_test(&test);
+    let result = PhptExecutor::new(engine, limits, again).run_test(&test);
     std::fs::remove_dir_all(&dir).unwrap();
     result
 }
@@ -86,7 +90,7 @@ fn a_test_runs_in_the_root_of_its_php_src_checkout() {
     let test = b"--TEST--\nx\n--FILE--\nls run-tests.php\n--EXPECT--\nrun-tests.php\n";
     let test = PhptTest::from_bytes(test, root.join("ext/x/tests/t.phpt")).unwrap();
     let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/sh-engine");
-    let result = PhptExecutor::new(engine, Limits::default()).run_test(&test);
+    let result = PhptExecutor::new(engine, Limits::default(), false).run_test(&test);
     std::fs::remove_dir_all(&root).unwrap();
     assert!(matches!(result, TestResult::Passed), "{result:?}");
     // Outside a checkout: in the test's own folder.
@@ -129,6 +133,14 @@ fn only_the_code_gets_the_ini_and_args_and_has_its_stderr_read() {
     }
     let clean = format!("{ini_and_args}--FILE--\n:\n--CLEAN--\n{report}\n--EXPECT--\n");
     errs("section-clean", clean.as_bytes(), "--CLEAN--: date.timezone=UTC 0 unset\n");
+}
+
+#[test]
+fn only_the_code_runs_again() {
+    let test = b"--SKIPIF--\necho \"$again\"\n--FILE--\necho \"[$again]\"\n--CLEAN--\nprintf \"$again\"\n--EXPECT--\n[yes]\n";
+    let result = run_with("again", test, true);
+    assert!(matches!(result, TestResult::Passed), "{result:?}");
+    fails("not-again", test, "[]");
 }
 
 #[test]

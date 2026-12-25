@@ -14,6 +14,7 @@ pub mod frozen;
 pub mod gc;
 pub mod glob;
 pub mod info;
+pub mod input;
 pub mod ini;
 pub mod lent;
 pub mod number;
@@ -23,6 +24,7 @@ pub mod opcache;
 pub mod ops;
 pub mod os;
 pub mod reflect;
+pub mod room;
 pub mod symbol;
 /// The builtins' declared signatures (for reflection).
 pub use p8_stubs as stubs;

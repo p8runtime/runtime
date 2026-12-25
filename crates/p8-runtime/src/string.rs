@@ -586,6 +586,36 @@ impl PhpStr {
         }
     }
 
+    /// Whether `more` bytes can be appended with nothing asked for: the
+    /// result is not big, or its buffer has the room ([`crate::room`]).
+    #[inline]
+    pub fn may_append(&mut self, more: usize) -> bool {
+        if self.len().saturating_add(more) < crate::room::BIG {
+            return true;
+        }
+        match Rc::get_mut(&mut self.0).map(|s| &s.bytes) {
+            Some(Bytes::Heap(v)) => v.capacity() - v.len() >= more,
+            _ => false,
+        }
+    }
+
+    /// Room to append `more` bytes in place: twice the string's, or just
+    /// enough when the system has not got that. False when it has not got
+    /// enough: the string is as it was.
+    pub fn make_room(&mut self, more: usize) -> bool {
+        if let Some(Inner { bytes: Bytes::Heap(v), .. }) = Rc::get_mut(&mut self.0).map(|s| &mut *s) {
+            return v.try_reserve(more).is_ok() || v.try_reserve_exact(more).is_ok();
+        }
+        let old = self.as_bytes();
+        let mut v = Vec::new();
+        if v.try_reserve_exact(grown(old.len(), more)).is_err() && v.try_reserve_exact(old.len() + more).is_err() {
+            return false;
+        }
+        v.extend_from_slice(old);
+        self.0 = Inner::made(Bytes::Heap(v));
+        true
+    }
+
     /// Append, as `.=` does (in place when this is the only reference).
     pub fn push_bytes(&mut self, bytes: &[u8]) {
         self.writable(bytes.len()).extend_from_slice(bytes);

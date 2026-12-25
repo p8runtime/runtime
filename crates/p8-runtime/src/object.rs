@@ -349,9 +349,53 @@ pub struct Constant {
     pub init: Option<Thunk>,
 }
 
-/// A static property: its cell (shared with subclasses that don't
-/// redeclare it), its visibility, and the declaring class (lowercase).
-pub type Static = (Rc<RefCell<Value>>, Visibility, Vec<u8>);
+/// A static property.
+#[derive(Debug, Clone)]
+pub struct Static {
+    /// What it holds, shared with the subclasses that don't redeclare it.
+    pub cell: Rc<RefCell<Value>>,
+    pub visibility: Visibility,
+    /// The declaring class, lowercase.
+    pub declaring: Vec<u8>,
+    pub default: StaticDefault,
+}
+
+/// What a static property was declared with, whatever it holds by now
+/// (zend's default_static_members_table).
+#[derive(Debug, Clone)]
+pub enum StaticDefault {
+    /// UNDEF: a typed one declared with nothing.
+    Is(Value),
+    /// What its code gives, once it ran (`Class::static_inits`).
+    Code(Rc<std::cell::OnceCell<Value>>),
+}
+
+impl Static {
+    /// A new one of class `declaring`, holding `default` (what its code
+    /// `init` gives comes later).
+    pub fn new(default: Value, init: bool, visibility: Visibility, declaring: Vec<u8>) -> Static {
+        let cell = Rc::new(RefCell::new(default.clone()));
+        let default = if init { StaticDefault::Code(Rc::default()) } else { StaticDefault::Is(default) };
+        Static { cell, visibility, declaring, default }
+    }
+
+    /// The declared value: UNDEF for none (or code that has not run).
+    pub fn default(&self) -> Value {
+        match &self.default {
+            StaticDefault::Is(v) => v.clone(),
+            StaticDefault::Code(v) => v.get().cloned().unwrap_or(Value::UNDEF),
+        }
+    }
+
+    /// Its declared value came out as `v`: it holds that now.
+    pub fn initialize(&self, v: Value) {
+        if let StaticDefault::Code(default) = &self.default {
+            // (A class's code runs once: the first value stays.)
+            let _ = default.set(v.clone());
+        }
+        *self.cell.borrow_mut() = v;
+    }
+}
 
 /// A class's number: no two classes of the process ever have the same
 /// one, so a number that was kept (a call site's cache) can only ever
@@ -720,6 +764,11 @@ impl Ids {
             .collect()
     }
 
+    /// Whether there are any of those.
+    pub fn has_undestructed(&self) -> bool {
+        self.all.borrow().iter().any(|w| w.upgrade().is_some_and(|o| o.class.flags & CLASS_DESTRUCTOR != 0 && !o.destructed.get()))
+    }
+
     /// Every object still alive (for the cycle collector).
     pub fn all_live(&self) -> Vec<Rc<Object>> {
         self.all.borrow().iter().filter_map(std::rc::Weak::upgrade).collect()
@@ -758,12 +807,18 @@ impl Ids {
     /// Object `id` went: its entry empties, so its memory goes with it.
     #[inline]
     fn untrack(&self, id: u32) {
+        self.track(id, std::rc::Weak::new());
+    }
+
+    /// Object `id`'s entry is `w`.
+    #[inline]
+    fn track(&self, id: u32, w: std::rc::Weak<Object>) {
         // (Not while the table is being read: the block then waits for the
         // id to be taken again, as it did before.)
         if let Ok(mut all) = self.all.try_borrow_mut()
-            && let Some(w) = all.get_mut(id as usize)
+            && let Some(at) = all.get_mut(id as usize)
         {
-            *w = std::rc::Weak::new();
+            *at = w;
         }
     }
 }
@@ -781,10 +836,42 @@ pub struct Cold {
 
 /// What an object of a builtin class holds beyond its properties (a
 /// Closure's function and bindings), for the code that knows its type.
-pub struct Data(pub Rc<dyn std::any::Any>);
+pub struct Data(pub Rc<dyn NativeData>);
+
+/// A native class's per-object state, as the cycle collector (gc.rs) needs
+/// to know it: which PHP values it keeps. Neither method has a default, so
+/// that every type answers; one that keeps none says so with
+/// [`holds_nothing!`](crate::holds_nothing).
+pub trait NativeData: std::any::Any {
+    /// Lists every counted handle the state holds, once per handle: an
+    /// object, array or reference, in a [`Value`] or by itself, and state
+    /// it shares with others. One left out only makes what it holds look
+    /// in use; one listed that is not held would have the collector free
+    /// something in use. State being written right now (its RefCell
+    /// borrowed) lists nothing.
+    fn holds(&self, out: &mut crate::gc::Holds);
+
+    /// Lets go of what it lists, as far as it can change it: only called
+    /// when nothing but garbage uses the state. (What it cannot change was
+    /// there when it was made, so a cycle through it also goes through
+    /// something that can.) No PHP code runs here.
+    fn release(&self);
+}
+
+/// `holds_nothing!(A, B)`: native state that keeps no object, array or
+/// reference (see [`NativeData`]).
+#[macro_export]
+macro_rules! holds_nothing {
+    ($($t:ty),+ $(,)?) => {$(
+        impl $crate::object::NativeData for $t {
+            fn holds(&self, _: &mut $crate::gc::Holds) {}
+            fn release(&self) {}
+        }
+    )+};
+}
 
 /// Makes a new object's [`Data`] (a native class's state).
-pub type MakeData = fn() -> Rc<dyn std::any::Any>;
+pub type MakeData = fn() -> Rc<dyn NativeData>;
 
 /// The object's initialization is deferred until a lazy property is used.
 pub const LAZY_UNINIT: u8 = 1;
@@ -875,7 +962,7 @@ impl Object {
 pub type ForwardCalls = fn(&Object) -> Option<Rc<Object>>;
 
 /// A native class's state for a clone (see [`Class::clone_data`]).
-pub type CloneData = fn(&Object) -> Rc<dyn std::any::Any>;
+pub type CloneData = fn(&Object) -> Rc<dyn NativeData>;
 
 impl std::fmt::Debug for Data {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1222,24 +1309,25 @@ impl Object {
 
     /// A new object of `class` beside this one (same id space), holding
     /// `data`: for native code that has an object but no context.
-    pub fn sibling(&self, class: Rc<Class>, data: Option<Rc<dyn std::any::Any>>) -> Rc<Object> {
+    pub fn sibling(&self, class: Rc<Class>, data: Option<Rc<dyn NativeData>>) -> Rc<Object> {
         Object::with_data(class, &self.ids, data)
     }
 
     /// This object's native state, if it is a `T`.
-    pub fn native<T: 'static>(&self) -> Option<&T> {
-        self.data.as_ref().and_then(|d| d.0.downcast_ref::<T>())
+    #[inline]
+    pub fn native<T: NativeData>(&self) -> Option<&T> {
+        self.data.as_ref().and_then(|d| (&*d.0 as &dyn std::any::Any).downcast_ref::<T>())
     }
 
     /// A new object holding `data` (see [`Data`]).
-    pub fn with_data(class: Rc<Class>, ids: &Rc<Ids>, data: Option<Rc<dyn std::any::Any>>) -> Rc<Object> {
+    pub fn with_data(class: Rc<Class>, ids: &Rc<Ids>, data: Option<Rc<dyn NativeData>>) -> Rc<Object> {
         let slots: Props = class.properties.iter().map(|p| p.default.clone()).collect();
         Object::with_slots(class, ids, data, slots)
     }
 
     /// A new object whose slots start as `slots` (one value per declared
     /// property).
-    pub fn with_slots(class: Rc<Class>, ids: &Rc<Ids>, data: Option<Rc<dyn std::any::Any>>, slots: Props) -> Rc<Object> {
+    pub fn with_slots(class: Rc<Class>, ids: &Rc<Ids>, data: Option<Rc<dyn NativeData>>, slots: Props) -> Rc<Object> {
         debug_assert_eq!(slots.len(), class.properties.len());
         Object::made(class, ids, data, || SlotCells::from(slots))
     }
@@ -1248,7 +1336,7 @@ impl Object {
     /// per declared property: the class's defaults, prepared once by
     /// whoever makes many), copied straight into it.
     #[inline]
-    pub fn with_defaults(class: Rc<Class>, ids: &Rc<Ids>, data: Option<Rc<dyn std::any::Any>>, defaults: &[Value]) -> Rc<Object> {
+    pub fn with_defaults(class: Rc<Class>, ids: &Rc<Ids>, data: Option<Rc<dyn NativeData>>, defaults: &[Value]) -> Rc<Object> {
         debug_assert_eq!(defaults.len(), class.properties.len());
         Object::made(class, ids, data, || SlotCells::copied(defaults))
     }
@@ -1257,7 +1345,7 @@ impl Object {
     /// called there, so the slots are written in place, not copied in),
     /// its table entry taken with it.
     #[inline(always)]
-    fn made(class: Rc<Class>, ids: &Rc<Ids>, data: Option<Rc<dyn std::any::Any>>, slots: impl FnOnce() -> SlotCells) -> Rc<Object> {
+    fn made(class: Rc<Class>, ids: &Rc<Ids>, data: Option<Rc<dyn NativeData>>, slots: impl FnOnce() -> SlotCells) -> Rc<Object> {
         Rc::new_cyclic(|me| Object {
             class,
             data: data.map(Data),
@@ -1303,9 +1391,6 @@ impl Object {
     #[cold]
     #[inline(never)]
     fn revive(&mut self) {
-        // (Its entry in the table emptied: no weak reference left to keep
-        // this memory once it has gone; the revived object is untracked.)
-        self.ids.untrack(self.id);
         let cold = std::mem::take(&mut self.cold);
         let lazy = cold.get().and_then(|c| c.lazy_info.borrow_mut().take());
         let revived = Rc::new(Object {
@@ -1318,6 +1403,10 @@ impl Object {
             destructed: Cell::new(true),
             lazy: Cell::new(0),
         });
+        // (Its entry in the table is the revived object's now: no weak
+        // reference is left to keep this memory once it has gone, and the
+        // object is still found if its destructor saves it.)
+        self.ids.track(self.id, Rc::downgrade(&revived));
         let queue = self.ids.queue.as_deref().unwrap_or(&self.ids);
         queue.pending.borrow_mut().push_back(revived);
         queue.due.set(queue.due.get() + 1);

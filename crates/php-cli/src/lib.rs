@@ -76,6 +76,12 @@ pub fn extensions(server: bool) -> Vec<p8::Extension> {
     all
 }
 
+/// `name=value` (a bare name is `name=1`), as php's `-d` takes it.
+pub fn setting(text: &str) -> (String, String) {
+    let (name, value) = text.split_once('=').unwrap_or((text, "1"));
+    (name.trim().to_string(), value.trim().trim_matches('"').to_string())
+}
+
 /// Run `f` with a native stack deep enough for deep PHP recursion: on a
 /// thread with a 64 MiB stack. WASI has no threads; there the binary's
 /// own stack is that size (see build.rs).

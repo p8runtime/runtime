@@ -63,9 +63,11 @@ struct Dir {
     sub_path: Option<Vec<u8>>,
 }
 
-pub fn make() -> Rc<dyn std::any::Any> {
+pub fn make() -> Rc<dyn p8_runtime::object::NativeData> {
     Rc::new(Fs::default())
 }
+
+p8_runtime::holds_nothing!(Fs);
 
 fn state(o: &Object) -> &RefCell<State> {
     &o.native::<Fs>().expect("SplFileInfo state").0

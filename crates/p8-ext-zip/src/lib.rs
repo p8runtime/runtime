@@ -18,7 +18,8 @@ mod procedural;
 use archive::{Archive, Error, Source};
 use p8_runtime::array::{Key, PhpArray};
 use p8_runtime::ext::{ClassHooks, ClassSpec, Constant, Ctx, Extension, Registry, Throw};
-use p8_runtime::object::{CLASS_UNCLONEABLE, Native, Object, Visibility};
+use p8_runtime::gc::Holds;
+use p8_runtime::object::{CLASS_UNCLONEABLE, Native, NativeData, Object, Visibility};
 use p8_runtime::ops::Diag;
 use p8_runtime::stream::{MAXPATHLEN, Resource, Stream, Target};
 use p8_runtime::string::PhpStr;
@@ -85,6 +86,24 @@ impl Drop for Handle {
         if let Some(mut zip) = self.z.get_mut().take() {
             let _ = write_file(&mut zip);
         }
+    }
+}
+
+/// The progress and cancel callbacks. (Letting go of them leaves the
+/// archive open: it is written when the state is dropped.)
+impl NativeData for Handle {
+    fn holds(&self, out: &mut Holds) {
+        if let Ok(z) = self.z.try_borrow()
+            && let Some(zip) = &*z
+        {
+            out.values(zip.progress.iter().map(|(_, v)| v));
+            out.values(&zip.cancel);
+        }
+    }
+
+    fn release(&self) {
+        let callbacks = self.z.try_borrow_mut().ok().and_then(|mut z| z.as_mut().map(|zip| (zip.progress.take(), zip.cancel.take())));
+        drop(callbacks);
     }
 }
 

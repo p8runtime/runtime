@@ -14,7 +14,8 @@ use crate::dom::serialize::Out;
 use crate::dom::tree::{DOC, Doc, Id, Kind, Node};
 use p8_runtime::array::{Key, PhpArray};
 use p8_runtime::ext::{Builtin, ClassHooks, ClassSpec, Ctx, Throw};
-use p8_runtime::object::{Native, Object};
+use p8_runtime::gc::Holds;
+use p8_runtime::object::{Native, NativeData, Object};
 use p8_runtime::string::PhpStr;
 use p8_runtime::value::Value;
 use std::cell::RefCell;
@@ -50,8 +51,23 @@ pub struct Sxe {
     xpath_ns: RefCell<Vec<(Vec<u8>, Vec<u8>)>>,
 }
 
-pub fn make_sxe() -> Rc<dyn std::any::Any> {
+pub fn make_sxe() -> Rc<dyn NativeData> {
     Rc::new(Sxe::default())
+}
+
+/// (The current item; a document refers to its nodes' objects weakly.)
+impl NativeData for Sxe {
+    fn holds(&self, out: &mut Holds) {
+        if let Ok(data) = self.data.try_borrow()
+            && let Some(o) = &*data
+        {
+            out.object(o);
+        }
+    }
+
+    fn release(&self) {
+        drop(self.data.take());
+    }
 }
 
 fn sxe(o: &Object) -> &Sxe {

@@ -8,7 +8,8 @@
 use crate::parser::{Attr, Entity, NsBinding, EntityKind, Options, Parser, Sax, LEVEL_WARNING};
 use p8_runtime::array::{Key, PhpArray};
 use p8_runtime::ext::{Builtin, ClassSpec, Ctx, Throw};
-use p8_runtime::object::{CLASS_FINAL, CLASS_UNCLONEABLE, Native, Object};
+use p8_runtime::gc::Holds;
+use p8_runtime::object::{CLASS_FINAL, CLASS_UNCLONEABLE, Native, NativeData, Object};
 use p8_runtime::string::PhpStr;
 use p8_runtime::value::Value;
 use std::cell::RefCell;
@@ -76,8 +77,29 @@ struct XmlParser {
 #[derive(Default)]
 pub(crate) struct State(RefCell<Option<XmlParser>>);
 
-pub(crate) fn make_state() -> Rc<dyn std::any::Any> {
+pub(crate) fn make_state() -> Rc<dyn NativeData> {
     Rc::new(State::default())
+}
+
+/// The handlers, the object their names are methods of, and the
+/// references xml_parse_into_struct fills (what it is building for them
+/// has only strings and numbers in it).
+impl NativeData for State {
+    fn holds(&self, out: &mut Holds) {
+        let Ok(state) = self.0.try_borrow() else { return };
+        let Some(p) = &*state else { return };
+        out.values(p.handlers.iter().flatten());
+        out.values(&p.object);
+        if let Some(s) = &p.structure {
+            for cell in [&s.values_ref, &s.index_ref].into_iter().flatten() {
+                out.cell(cell);
+            }
+        }
+    }
+
+    fn release(&self) {
+        drop(self.0.take());
+    }
 }
 
 fn with<R>(o: &Object, f: impl FnOnce(&mut XmlParser) -> R) -> R {

@@ -34,6 +34,7 @@ mod x509;
 use p8_runtime::array::{Key as AKey, PhpArray};
 use p8_runtime::ext::{Builtin, ClassSpec, Constant, Ctx, Extension, Registry, Throw};
 use p8_runtime::object::{CLASS_FINAL, CLASS_NOT_SERIALIZABLE, CLASS_UNCLONEABLE, Native, Object};
+use p8_runtime::room;
 use p8_runtime::string::PhpStr;
 use p8_runtime::value::Value;
 use pkey::Key;
@@ -358,6 +359,8 @@ fn output_path(ctx: &mut dyn Ctx, p: &[u8], param: &str) -> Option<std::path::Pa
 /// An OpenSSLCertificate's state: set once, when openssl_x509_read makes it.
 #[derive(Default)]
 struct CertHandle(RefCell<Option<Rc<Cert>>>);
+
+p8_runtime::holds_nothing!(CertHandle, KeyHandle);
 
 fn cert_of(o: &Object) -> Option<Rc<Cert>> {
     o.native::<CertHandle>()?.0.borrow().clone()
@@ -1346,6 +1349,7 @@ fn openssl_pbkdf2(ctx: &mut dyn Ctx, args: &mut [Value]) -> R {
         warn(ctx, "Unknown digest algorithm");
         return Ok(Value::FALSE);
     };
+    room::ask(ctx, room::Size::string(1, len as usize, 0), room::Kind::MustSucceed)?;
     Ok(s(md.pbkdf2(&bytes(args, 0), &bytes(args, 1), iterations.min(i64::from(u32::MAX)) as u32, len as usize)))
 }
 
@@ -1375,6 +1379,7 @@ fn openssl_random_pseudo_bytes(ctx: &mut dyn Ctx, args: &mut [Value]) -> R {
         set_ref(args, 1, Value::FALSE);
         return Err(value_error(ctx, format!("Argument #1 ($length) must be less than or equal to {}", i32::MAX)));
     }
+    room::ask(ctx, room::Size::string(1, len as usize, 0), room::Kind::MustSucceed)?;
     let out = pkey::random(len as usize);
     set_ref(args, 1, Value::TRUE);
     Ok(s(out))

@@ -36,6 +36,33 @@ pub(crate) struct Task {
     pub(crate) deferred_write: Option<(usize, Value)>,
 }
 
+impl Task {
+    /// What it keeps, for the cycle collector (`NativeData::holds`).
+    /// (A finished frame's entry, kept for the next, is not looked in: what
+    /// it might still hold looks in use.)
+    pub(crate) fn holds(&self, out: &mut p8_runtime::gc::Holds) {
+        out.values(&self.regs);
+        for f in &self.frames.slots[..self.frames.len] {
+            for o in [&f.this, &f.owner].into_iter().flatten() {
+                out.object(o);
+            }
+            if let Some(e) = &f.extra {
+                e.holds(out);
+            }
+        }
+        for n in self.natives.iter() {
+            out.values(&n.args);
+            if let Some((_, _, Some(o))) = &n.method {
+                out.object(o);
+            }
+        }
+        if let Some((_, named)) = &self.named_extra {
+            out.values(named.values());
+        }
+        out.values(self.deferred_write.iter().map(|(_, v)| v));
+    }
+}
+
 impl Context<'_> {
     /// Make `task` the running one; `task` becomes the one that was.
     /// The register file must be lent (in `isolate.regs`), as it is

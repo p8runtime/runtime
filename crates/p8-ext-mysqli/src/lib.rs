@@ -99,6 +99,8 @@ pub struct ResultData {
     freed: Cell<bool>,
 }
 
+p8_runtime::holds_nothing!(Link, ResultData);
+
 fn link(o: &Object) -> &Link {
     o.native::<Link>().expect("mysqli state")
 }

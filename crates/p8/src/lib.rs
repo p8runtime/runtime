@@ -679,6 +679,14 @@ impl Isolate {
         self.inner.interrupt_handle()
     }
 
+    /// Every built-in class and how many static properties it has (None:
+    /// it could not be made). An isolate keeps these classes from request
+    /// to request, so each must have none: hosts test their extensions
+    /// with this.
+    pub fn built_in_statics(&mut self) -> Vec<(String, Option<usize>)> {
+        self.inner.built_in_statics()
+    }
+
     /// Start a request whose output goes to `host`. The context borrows the
     /// isolate until it is dropped, which ends the request.
     pub fn new_context<'i>(&'i mut self, host: &'i mut dyn Host) -> Context<'i> {
@@ -756,8 +764,9 @@ impl Context<'_> {
             post_max_size: number(&self.inner, "post_max_size", 8 << 20),
             upload_max_filesize: number(&self.inner, "upload_max_filesize", 2 << 20),
             max_file_uploads: number(&self.inner, "max_file_uploads", 20),
-            max_input_vars: number(&self.inner, "max_input_vars", 1000),
-            max_input_nesting_level: number(&self.inner, "max_input_nesting_level", 64),
+            input: p8_runtime::input::Limits::of(&self.inner),
+            separators: p8_runtime::input::separators(&self.inner),
+            display_errors: p8_runtime::input::displays_errors(&self.inner),
             max_multipart_body_parts: number(&self.inner, "max_multipart_body_parts", -1),
             file_uploads: ini(&self.inner, "file_uploads").is_none_or(|v| ini_bool(&v)),
             upload_tmp_dir: ini(&self.inner, "upload_tmp_dir").filter(|d| !d.is_empty()).map(PathBuf::from),
@@ -771,14 +780,13 @@ impl Context<'_> {
         self.uploads = parsed.uploads;
 
         // $_SERVER: the host's variables, the authentication ones, the time, argv.
-        let mut warnings = Vec::new();
         let mut server = PhpArray::new();
         for (name, value, known) in &request.server {
             let value = Value::str(PhpStr::from(value.as_slice()));
             if *known {
                 server.insert(Key::Str(PhpStr::from(name.as_slice())), value);
             } else {
-                request::register_variable(&mut server, name, value, false, limits.max_input_nesting_level, &mut warnings);
+                let _ = p8_runtime::input::register_variable(&mut server, name, value, false, limits.input.nesting);
             }
         }
         if let Some(auth) = header("authorization") {
@@ -811,7 +819,7 @@ impl Context<'_> {
         }
         let mut globals = p8_interp::RequestGlobals { server, get: parsed.get, post: parsed.post, cookie: parsed.cookie, files: parsed.files, request: parsed.request };
         // A router that declined the request left its arrays as they were.
-        if let Some(Carried(Some(old))) = carried {
+        if let Some(Carried(old)) = carried {
             globals = old;
         }
 
@@ -836,13 +844,11 @@ impl Context<'_> {
         self.inner.serve(globals, 200, headers, false);
     }
 
-    /// Whether the main script returned `false` (a router script declining
-    /// the request): the request arrays it left, for the script that serves
-    /// the request instead ([`Context::serve`]).
+    /// Whether the router script run ([`Context::run_router`]) returned
+    /// `false`, declining the request: the request arrays it left, for the
+    /// script that serves the request instead ([`Context::serve`]).
     pub fn declined(&mut self) -> Option<Carried> {
-        let declined = self.inner.take_main_return().is_some_and(|v| v.as_bool() == Some(false));
-        let carried = self.inner.take_carry();
-        declined.then_some(Carried(carried))
+        self.inner.take_carry().map(Carried)
     }
 
     /// The last error that reached PHP's default handler: type, message,
@@ -855,6 +861,15 @@ impl Context<'_> {
     /// changes it).
     pub fn status(&self) -> i64 {
         self.inner.response().status
+    }
+
+    /// [`Context::run`] for a router script (`php -S`'s): when it returns
+    /// `false`, the request arrays outlive it, with the objects they hold,
+    /// for [`Context::declined`]. A script run any other way leaves nothing,
+    /// whatever it returns.
+    pub fn run_router(&mut self, script: &Script) -> i32 {
+        self.inner.hand_on();
+        self.run(script)
     }
 
     /// Run a script's top-level code; returns the exit status. The script
@@ -940,4 +955,4 @@ fn ini_bool(text: &str) -> bool {
 /// What a router script that declined a request left of the request's
 /// variables: the script that serves the request then sees them as they
 /// were left ([`Context::serve`]).
-pub struct Carried(Option<p8_interp::RequestGlobals>);
+pub struct Carried(p8_interp::RequestGlobals);

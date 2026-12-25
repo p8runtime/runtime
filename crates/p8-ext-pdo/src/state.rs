@@ -5,7 +5,8 @@ use crate::driver::{Connection, Driver};
 use crate::sqlstate;
 use p8_runtime::array::{Key, PhpArray};
 use p8_runtime::ext::{Ctx, Throw};
-use p8_runtime::object::Object;
+use p8_runtime::gc::Holds;
+use p8_runtime::object::{NativeData, Object};
 use p8_runtime::string::PhpStr;
 use p8_runtime::value::Value;
 use std::cell::{Cell, RefCell};
@@ -129,6 +130,39 @@ impl Dbh {
 #[derive(Default)]
 pub struct PdoData {
     pub dbh: RefCell<Option<Rc<Dbh>>>,
+}
+
+/// What a connection keeps for the script. (A PDO object and its
+/// statements share it: each lists the connection, which lists this once.)
+impl NativeData for Dbh {
+    fn holds(&self, out: &mut Holds) {
+        if let Ok(conn) = self.conn.try_borrow() {
+            conn.holds(out);
+        }
+        if let Ok(class) = self.stmt_class.try_borrow()
+            && let Some(args) = class.as_ref().and_then(|c| c.ctor_args.as_ref())
+        {
+            out.array(args);
+        }
+    }
+
+    fn release(&self) {
+        drop(self.stmt_class.take());
+    }
+}
+
+impl NativeData for PdoData {
+    fn holds(&self, out: &mut Holds) {
+        if let Ok(dbh) = self.dbh.try_borrow()
+            && let Some(dbh) = &*dbh
+        {
+            out.shared(dbh);
+        }
+    }
+
+    fn release(&self) {
+        drop(self.dbh.take());
+    }
 }
 
 pub fn pdo_data(o: &Object) -> &PdoData {

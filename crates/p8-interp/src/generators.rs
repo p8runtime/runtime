@@ -13,7 +13,8 @@ use crate::{Closure, Context, NO_RET, Next};
 use p8_bytecode::Reg;
 use p8_runtime::array::{Key, PhpArray};
 use p8_runtime::ext::Throw;
-use p8_runtime::object::{Class, Object, Slot};
+use p8_runtime::gc::Holds;
+use p8_runtime::object::{Class, NativeData, Object, Slot};
 use p8_runtime::symbol::{Sym, known};
 use p8_runtime::value::Value;
 use std::cell::RefCell;
@@ -69,7 +70,44 @@ pub(crate) struct GenState {
 pub(crate) struct Gen(RefCell<GenState>);
 
 pub(crate) fn gen_of(o: &Object) -> Option<&Gen> {
-    o.data.as_ref().and_then(|d| d.0.downcast_ref::<Gen>())
+    o.native::<Gen>()
+}
+
+/// (While it runs its frame has the registers, `$this` and the rest: they
+/// are held from the call stack then.)
+impl NativeData for Gen {
+    fn holds(&self, out: &mut Holds) {
+        let Ok(s) = self.0.try_borrow() else { return };
+        out.values(&s.regs);
+        out.values([&s.current, &s.key]);
+        out.values(&s.returned);
+        for o in [&s.this, &s.closure].into_iter().flatten() {
+            out.object(o);
+        }
+        match &s.delegate {
+            Some(Delegate::Array(a, _)) => out.array(a),
+            Some(Delegate::Generator(o) | Delegate::Iterator(o, _)) => out.object(o),
+            None => {}
+        }
+        match &s.passed {
+            Some(Ok(v)) => out.value(v),
+            Some(Err(o)) => out.object(o),
+            None => {}
+        }
+        if let Some(e) = &s.extra {
+            e.holds(out);
+        }
+    }
+
+    fn release(&self) {
+        let Ok(mut state) = self.0.try_borrow_mut() else { return };
+        let s = &mut *state;
+        s.finished = true;
+        let values = (std::mem::take(&mut s.regs), std::mem::take(&mut s.current), std::mem::take(&mut s.key), s.returned.take());
+        let rest = (s.this.take(), s.closure.take(), s.delegate.take(), s.passed.take(), s.extra.take());
+        drop(state);
+        drop((values, rest));
+    }
 }
 
 /// The Closure object a Generator was made by calling, if any.

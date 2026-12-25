@@ -1961,7 +1961,7 @@ impl Context<'_> {
                     // operands.
                     Op::DeclareClass => {
                         ops!(a, b, c, imm);
-                        out!(imm as u16, |cx, _, clo, _, _, at, class| cx.declare_class_ops(clo, at, class));
+                        out!(imm as u16, |cx, regs, clo, _, _, at, class| cx.declare_class_ops(regs, clo, at, class));
                     }
                     Op::DeclareFunction => {
                         ops!(a, b, c, imm);
@@ -2885,6 +2885,10 @@ fn prop_op(o: &Rc<Object>, entry: &Cell<PropSite>, consts: &[Value], site: usize
         return Some(new);
     }
     let x = cell.peek(|v| scalar(v).then(|| v.clone()))?;
+    // (A big string's room is asked for: `Context::operate`.)
+    if op == BinOp::Concat && p8_runtime::ops::string_len_hint(&x).saturating_add(p8_runtime::ops::string_len_hint(y)) >= p8_runtime::room::BIG {
+        return None;
+    }
     let mut diags = Vec::new();
     let new = p8_runtime::ops::binary(op, &x, y, &mut diags).ok().filter(|_| diags.is_empty())?;
     if p.ty_decl.as_ref().is_some_and(|t| !t.quick(&new)) {

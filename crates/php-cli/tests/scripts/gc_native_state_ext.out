@@ -1,0 +1,13 @@
+CURLOPT_WRITEFUNCTION              in use: node, then freed (3)
+CURLOPT_HEADERFUNCTION             in use: node, then freed (3)
+CURLOPT_READFUNCTION               in use: node, then freed (3)
+CURLOPT_XFERINFOFUNCTION           in use: node, then freed (3)
+CURLOPT_PRIVATE                    in use: node, then freed (2)
+CurlHandle, cloned                 in use: node, then freed (5)
+CurlMultiHandle                    in use: node, then freed (3)
+CurlShareHandle                    in use: node, then freed
+2 beside a ZipArchive
+    cancel, node
+    progress, node
+bool(true)
+Socket                             in use: node, then freed (3)

@@ -1,0 +1,12 @@
+[write wrapped://global x]
+(buffer: last
+[shutdown]
+[holder plain]
+[wrapper wrapped://global]
+[holder in a cycle]
+[wrapper wrapped://cycle]
+[wrapper wrapped://static])
+[close wrapped://static]
+[close wrapped://cycle]
+[flush wrapped://global]
+[close wrapped://global]

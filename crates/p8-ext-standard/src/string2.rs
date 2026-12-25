@@ -8,7 +8,9 @@
 use crate::{arg, str_arg};
 use p8_runtime::array::{Key, PhpArray};
 use p8_runtime::ext::{Builtin, Ctx, Fault, FastBuiltin, Throw};
+use p8_runtime::input::{self, url_decode};
 use p8_runtime::lent;
+use p8_runtime::room;
 use p8_runtime::string::PhpStr;
 use p8_runtime::value::{Kind, Value};
 use std::cmp::Ordering;
@@ -420,24 +422,6 @@ pub(crate) fn url_encode(s: &[u8], raw: bool) -> Vec<u8> {
     out
 }
 
-fn url_decode(s: &[u8], raw: bool) -> Vec<u8> {
-    let mut out = Vec::with_capacity(s.len());
-    let mut i = 0;
-    while i < s.len() {
-        match s[i] {
-            b'+' if !raw => out.push(b' '),
-            b'%' if i + 2 < s.len() && s[i + 1].is_ascii_hexdigit() && s[i + 2].is_ascii_hexdigit() => {
-                let h = std::str::from_utf8(&s[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()).unwrap_or(0);
-                out.push(h);
-                i += 2;
-            }
-            c => out.push(c),
-        }
-        i += 1;
-    }
-    out
-}
-
 fn urlencode(_: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
     bytes(url_encode(str_arg(args, 0).as_bytes(), false))
 }
@@ -506,53 +490,15 @@ fn http_build_query(_: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw>
 }
 
 /// parse_str(string $string, array &$result)
-fn parse_str(_: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
+fn parse_str(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
     let s = str_arg(args, 0);
-    let mut out = PhpArray::new();
-    for pair in s.as_bytes().split(|&c| c == b'&').filter(|p| !p.is_empty()) {
-        let (name, value) = match pair.iter().position(|&c| c == b'=') {
-            Some(e) => (url_decode(&pair[..e], false), url_decode(&pair[e + 1..], false)),
-            None => (url_decode(pair, false), Vec::new()),
-        };
-        // name[a][b][] → nested; spaces and dots in the base become _.
-        let base_end = name.iter().position(|&c| c == b'[').unwrap_or(name.len());
-        let base: Vec<u8> = name[..base_end].iter().map(|&c| if c == b' ' || c == b'.' { b'_' } else { c }).collect();
-        if base.is_empty() {
-            continue;
-        }
-        let mut path: Vec<Option<Vec<u8>>> = Vec::new();
-        let mut rest = &name[base_end..];
-        while let Some(r) = rest.strip_prefix(b"[") {
-            let Some(close) = r.iter().position(|&c| c == b']') else { break };
-            let k = &r[..close];
-            path.push(if k.is_empty() { None } else { Some(k.to_vec()) });
-            rest = &r[close + 1..];
-        }
-        fn set(into: &mut PhpArray, key: Option<Vec<u8>>, path: &[Option<Vec<u8>>], value: Value) {
-            let Some((next, more)) = path.split_first() else {
-                match key {
-                    Some(k) => into.insert(Key::from_string(PhpStr::new(k)), value),
-                    None => {
-                        let _ = into.push(value);
-                    }
-                }
-                return;
-            };
-            let k = match key {
-                Some(k) => Key::from_string(PhpStr::new(k)),
-                None => {
-                    let _ = into.push(Value::array(PhpArray::new()));
-                    Key::Int(into.len() as i64 - 1)
-                }
-            };
-            let mut child = match into.get(&k).and_then(Value::as_array) {
-                Some(a) => a.clone(),
-                None => PhpArray::new(),
-            };
-            set(&mut child, next.clone(), more, value);
-            into.insert(k, Value::array(child));
-        }
-        set(&mut out, Some(base), &path, Value::str(PhpStr::new(value)));
+    if s.as_bytes().contains(&0) {
+        return Err(ctx.throw("ValueError", "parse_str(): Argument #1 ($string) must not contain any null bytes".into()));
+    }
+    let (mut out, mut over) = (PhpArray::new(), Vec::new());
+    input::treat_data(&mut out, s.as_bytes(), &input::separators(ctx), false, input::Limits::of(ctx), &mut |o| over.push(o));
+    for o in over {
+        input::warn(ctx, "parse_str", o);
     }
     if let Some(cell) = args.get(1).and_then(Value::as_reference) {
         *cell.borrow_mut() = Value::array(out);
@@ -619,7 +565,7 @@ fn chunk_split(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
         return Err(ctx.throw("ValueError", "chunk_split(): Argument #2 ($length) must be greater than 0".into()));
     }
     let sep = if args.len() > 2 { str_arg(args, 2) } else { PhpStr::from("\r\n") };
-    let mut out = Vec::new();
+    let mut out = room::string(ctx, s.len().div_ceil(len as usize), sep.len(), s.len(), room::Kind::MayFail)?;
     for c in s.as_bytes().chunks(len as usize) {
         out.extend_from_slice(c);
         out.extend_from_slice(sep.as_bytes());
@@ -641,7 +587,15 @@ fn wordwrap(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
     }
     let (text, br) = (s.as_bytes(), brk.as_bytes());
     let width = width.max(0) as usize;
-    // php's general algorithm.
+    // php's general algorithm, and what it allocates for a break of
+    // several bytes or a forced cut (each line's break).
+    if br.len() > 1 || cut {
+        let (n, each, more) = match text.len().checked_div(width) {
+            Some(lines) => (lines + 1, br.len(), text.len()),
+            None => (text.len(), br.len().saturating_add(1), 0),
+        };
+        room::ask(ctx, room::Size::string(n, each, more), room::Kind::MayFail)?;
+    }
     let mut out = Vec::with_capacity(text.len());
     let (mut last_start, mut last_space) = (0usize, 0usize);
     let mut current = 0;

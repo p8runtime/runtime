@@ -31,18 +31,20 @@ use std::path::{Path, PathBuf};
 #[global_allocator]
 static ALLOC: rusty_alloc_api::RustyAlloc = rusty_alloc_api::RustyAlloc;
 
-const USAGE: &str = "usage: p8 [--dump] [-l] [--repeat N] [-d name=value]... [--package <file> [--package-check hash|stat|trust]] [-f] <file> [--] [args...]
+const USAGE: &str = "usage: p8 [--dump] [-l] [--repeat N | --again] [-d name=value]... [--package <file> [--package-check hash|stat|trust]] [-f] <file> [--] [args...]
        p8 -v   (p8's version)
        p8 [-d name=value]... -r <code> [--] [args...]
        p8 [-d name=value]... [--] [args...]   (the script on stdin)
        p8 -S <addr>:<port> [-t docroot] [-q] [router.php]
        p8 -S <addr>:<port> --stdio <client addr>:<port> [-t docroot] [-q] [router.php]   (one request on stdin, its response on stdout)
        p8 compile [dir] [--package <file>] [--cli] [--bake <file>]   (every PHP file under dir, default the current directory, compiled into dir/.p8/package, for p8 serve; --package: written there instead; --cli: for `p8 --package <file> <script>` runs instead; --bake: also a copy of p8 that runs scripts with it, implies --cli)
-       p8 compile [dir] --native <file> [--native-host <libp8_native.a>]   (also an executable with the package and its functions as machine code; implies --cli)
+       p8 compile [dir] --native <file> [--native-host <libp8_native.a>]   (also an executable with the package and its functions as machine code, which runs scripts: <file> script.php; implies --cli)
+       p8 compile [dir] --native <file> --serve [--native-host <libp8_native.a>]   (the same, for a server: <file> serve [dir], with p8 serve's options)
        p8 serve [dir] [--listen <addr>:<port>] [--workers N] [-d name=value]...   (dir, default the current directory, served over HTTP from dir/.p8/package; default 127.0.0.1:8000, two workers per core)";
 
 // (Shared with the native executables `p8 compile --native` builds.)
-use php_cli::{Stdout, extensions, file_cache, on_deep_stack, opcache, server};
+use php_cli::server::{self, Serve, package_of};
+use php_cli::{Stdout, extensions, file_cache, on_deep_stack, opcache};
 
 /// The package a run takes compiled files from: the one `--package` names,
 /// else the one appended to this executable (`--bake`), if any. One that
@@ -60,11 +62,6 @@ fn open_package(platform: &p8::Platform, path: Option<&str>, check: p8::PackageC
             }
         },
     }
-}
-
-/// A project's package: `<dir>/.p8/package`.
-fn package_of(dir: &str) -> PathBuf {
-    Path::new(dir).join(".p8").join("package")
 }
 
 /// `p8 compile`: every PHP file under the project's folder compiled into a
@@ -112,12 +109,7 @@ fn main() {
     };
     let status = match command {
         Command::Compile(compile) => write_package(&compile),
-        Command::Serve(Serve { dir, listen, workers, ini }) => {
-            let project = server::Project { package: package_of(&dir) };
-            let workers = workers.unwrap_or_else(default_workers);
-            let config = server::Config { address: listen, docroot: Some(dir), router: None, quiet: 0, ini, project: Some(project), workers };
-            on_deep_stack(move || server::run(config))
-        }
+        Command::Serve(serve) => serve.run(None),
         Command::Php(cli) => php(cli),
     };
     std::process::exit(status);
@@ -126,7 +118,7 @@ fn main() {
 /// What php's command line asks for: the script run, `-S` served, `-l`
 /// or `--dump`. Returns the exit status.
 fn php(cli: Cli) -> i32 {
-    let Cli { dump, lint, path, code, ini, args, serve, stdio, docroot, repeat, quiet, version, package, check } = cli;
+    let Cli { dump, lint, path, code, ini, args, serve, stdio, docroot, repeat, again, quiet, version, package, check } = cli;
     if version {
         println!("p8 {} (cli), compatible with PHP {}", p8::P8_VERSION, p8::PHP_VERSION);
         return 0;
@@ -214,12 +206,14 @@ fn php(cli: Cli) -> i32 {
         let argv: Vec<String> = std::iter::once(argv0).chain(args).collect();
         // --repeat N: the same script as N requests on this one isolate (a
         // warm server's view): the first one's output goes to stdout, the
-        // others' nowhere; each request's time to stderr.
+        // others' nowhere; each request's time to stderr. --again: two, and
+        // only what the second one prints (it must be what the first did).
+        let shown = if again { 2 } else { 1 };
         let mut status = 0;
         for request in 1..=repeat {
             let started = std::time::Instant::now();
             let mut discard = Discard;
-            let host: &mut dyn p8::Host = if request == 1 { &mut stdout } else { &mut discard };
+            let host: &mut dyn p8::Host = if request == shown { &mut stdout } else { &mut discard };
             let mut context = isolate.new_context(host);
             for (name, value) in &ini {
                 context.set_ini(name, value);
@@ -231,7 +225,7 @@ fn php(cli: Cli) -> i32 {
             };
             status = php_cli::ended(&context, status);
             drop(context);
-            if repeat > 1 {
+            if repeat > 1 && !again {
                 eprintln!("request {request}: {:.3} ms", started.elapsed().as_secs_f64() * 1e3);
             }
         }
@@ -261,33 +255,8 @@ enum Command {
     Php(Cli),
 }
 
-/// `p8 serve [dir] [--listen <addr>:<port>] [--workers N] [-d name=value]...`.
-#[derive(Debug, PartialEq)]
-struct Serve {
-    dir: String,
-    listen: String,
-    /// Requests run at once (default: [`default_workers`]).
-    workers: Option<usize>,
-    /// `-d name=value` settings for every request, in order.
-    ini: Vec<(String, String)>,
-}
-
-/// How many workers `p8 serve` runs unless `--workers` says: two per core.
-/// A PHP request blocks its thread while it waits (a database, a file, a
-/// remote call), so more workers than cores keep the cores busy, as
-/// php-fpm runs more children than cores (APS 8: its worker count, as
-/// threads); an idle worker's isolate holds no heap of its own.
-fn default_workers() -> usize {
-    std::thread::available_parallelism().map_or(1, |n| n.get()).saturating_mul(2).max(2)
-}
-
-/// `name=value` (a bare name is `name=1`), as php's `-d` takes it.
-fn setting(text: &str) -> (String, String) {
-    let (name, value) = text.split_once('=').unwrap_or((text, "1"));
-    (name.trim().to_string(), value.trim().trim_matches('"').to_string())
-}
-
-/// `p8 compile [dir] [--package <file>] [--cli] [--bake <file>]`.
+/// `p8 compile [dir] [--package <file>] [--cli] [--bake <file>] [--native
+/// <file> [--serve]]`.
 #[derive(Debug, PartialEq)]
 struct Compile {
     dir: String,
@@ -300,15 +269,14 @@ struct Compile {
     /// scripts as `p8 --package` does (so `--cli` is implied).
     bake: Option<String>,
     /// `--native <file>`: also write an executable with the package and its
-    /// functions as machine code (`php_cli::native`; `--cli` is implied).
+    /// functions as machine code (`php_cli::native`): one that runs scripts
+    /// (`--cli` is implied), or with `--serve` one that serves a project
+    /// (`<file> serve [dir]`, as `p8 serve`).
     native: Option<String>,
     /// `--native-host <file>`: the runtime library it is linked with
     /// (default: libp8_native.a beside p8).
     native_host: Option<String>,
 }
-
-/// Where `p8 serve` listens unless `--listen` says otherwise.
-const LISTEN: &str = "127.0.0.1:8000";
 
 impl Command {
     fn parse(args: impl Iterator<Item = String>) -> Option<Command> {
@@ -317,7 +285,7 @@ impl Command {
             Some("compile") => {
                 args.next();
                 let (mut dir, mut package, mut cli, mut bake) = (None, None, false, None);
-                let (mut native, mut native_host) = (None, None);
+                let (mut native, mut native_host, mut serve) = (None, None, false);
                 while let Some(arg) = args.next() {
                     match arg.as_str() {
                         "--package" if package.is_none() => package = Some(args.next()?),
@@ -325,30 +293,25 @@ impl Command {
                         "--bake" if bake.is_none() => bake = Some(args.next()?),
                         "--native" if native.is_none() => native = Some(args.next()?),
                         "--native-host" if native_host.is_none() => native_host = Some(args.next()?),
+                        "--serve" => serve = true,
                         _ if !arg.starts_with('-') && dir.is_none() => dir = Some(arg),
                         _ => return None,
                     }
                 }
-                if native_host.is_some() && native.is_none() {
+                if (native_host.is_some() || serve) && native.is_none() {
                     return None;
                 }
-                let cli = cli || bake.is_some() || native.is_some();
+                let cli = cli || bake.is_some();
+                // One package: for scripts or for a server, not both.
+                if serve && cli {
+                    return None;
+                }
+                let cli = cli || (native.is_some() && !serve);
                 Some(Command::Compile(Compile { dir: dir.unwrap_or_else(|| ".".to_string()), package, cli, bake, native, native_host }))
             }
             Some("serve") => {
                 args.next();
-                let (mut dir, mut listen, mut workers, mut ini) = (None, None, None, Vec::new());
-                while let Some(arg) = args.next() {
-                    match arg.as_str() {
-                        "--listen" if listen.is_none() => listen = Some(args.next()?),
-                        "--workers" if workers.is_none() => workers = Some(args.next()?.parse().ok().filter(|&n: &usize| n > 0)?),
-                        "-d" => ini.push(setting(&args.next()?)),
-                        other if other.starts_with("-d") && other.len() > 2 => ini.push(setting(&other[2..])),
-                        _ if !arg.starts_with('-') && dir.is_none() => dir = Some(arg),
-                        _ => return None,
-                    }
-                }
-                Some(Command::Serve(Serve { dir: dir.unwrap_or_else(|| ".".to_string()), listen: listen.unwrap_or_else(|| LISTEN.to_string()), workers, ini }))
+                Serve::parse(args).map(Command::Serve)
             }
             _ => Cli::parse(args).map(Command::Php),
         }
@@ -379,6 +342,9 @@ struct Cli {
     docroot: Option<String>,
     /// --repeat N: run the script as N requests on one isolate (1: once).
     repeat: usize,
+    /// --again: run the script as two requests on one isolate, and show
+    /// what the second prints (`php-test --again`).
+    again: bool,
     /// -q: how many times (a quieter -S log).
     quiet: u8,
     /// -v / --version: say which p8 this is and run nothing.
@@ -397,14 +363,11 @@ impl Cli {
         let mut dump = false;
         let mut lint = false;
         let mut ini = Vec::new();
-        let mut setting = |text: &str| {
-            let (name, value) = text.split_once('=').unwrap_or((text, "1"));
-            ini.push((name.trim().to_string(), value.trim().trim_matches('"').to_string()));
-        };
+        let mut setting = |text: &str| ini.push(php_cli::setting(text));
         let (mut serve, mut stdio, mut docroot, mut quiet) = (None, None, None, 0);
         let (mut path, mut code, mut dashes) = (None, None, false);
         let mut version = false;
-        let mut repeat = 1;
+        let (mut repeat, mut again) = (1, false);
         let (mut package, mut check) = (None, p8::PackageCheck::Hash);
         while let Some(arg) = args.next_if(|a| a.starts_with('-') && a != "-") {
             match arg.as_str() {
@@ -425,6 +388,7 @@ impl Cli {
                 "-t" => docroot = Some(args.next()?),
                 "-q" => quiet += 1,
                 "--repeat" => repeat = args.next()?.parse().ok().filter(|&n| n > 0)?,
+                "--again" => (repeat, again) = (2, true),
                 // php has no long options of these names.
                 "--package" => package = Some(args.next()?),
                 "--package-check" => {
@@ -452,14 +416,15 @@ impl Cli {
         if stdio.is_some() && serve.is_none() {
             return None;
         }
-        Some(Cli { dump, lint, path, code, ini, args: args.collect(), serve, stdio, docroot, repeat, quiet, version, package, check })
+        Some(Cli { dump, lint, path, code, ini, args: args.collect(), serve, stdio, docroot, repeat, again, quiet, version, package, check })
     }
 }
 
 /// What php calls a script read from stdin (its __FILE__ and $argv[0]).
 const STDIN_NAME: &str = "Standard input code";
 
-/// Where the output of `--repeat`'s later requests goes: nowhere.
+/// Where the output of the requests `--repeat` and `--again` don't show
+/// goes: nowhere.
 struct Discard;
 
 impl p8::Host for Discard {
@@ -468,7 +433,8 @@ impl p8::Host for Discard {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cli, Command, Compile, LISTEN, Serve};
+    use super::{Cli, Command, Compile, Serve};
+    use php_cli::server::{LISTEN, default_workers};
 
     fn parse(args: &[&str]) -> Option<(bool, Option<String>)> {
         Cli::parse(args.iter().map(|a| a.to_string())).map(|c| (c.dump, c.path))
@@ -495,6 +461,8 @@ mod tests {
         let repeated = Cli::parse(["--repeat", "5", "t.php"].iter().map(|a| a.to_string())).expect("parsed");
         assert_eq!((repeated.repeat, repeated.path.as_deref()), (5, Some("t.php")));
         assert_eq!(Cli::parse(["t.php"].iter().map(|a| a.to_string())).map(|c| c.repeat), Some(1));
+        let again = Cli::parse(["--again", "t.php"].iter().map(|a| a.to_string())).expect("parsed");
+        assert!(again.repeat == 2 && again.again && !repeated.again);
         assert!(Cli::parse(["--repeat", "0", "t.php"].iter().map(|a| a.to_string())).is_none());
         assert!(Cli::parse(["--repeat", "x", "t.php"].iter().map(|a| a.to_string())).is_none());
         let lint = Cli::parse(["-l", "t.php"].iter().map(|a| a.to_string())).expect("parsed");
@@ -543,6 +511,12 @@ mod tests {
         let native = Compile { dir: "site".into(), package: None, cli: true, bake: None, native: Some("app".into()), native_host: Some("lib.a".into()) };
         assert_eq!(command(&["compile", "site", "--native", "app", "--native-host", "lib.a"]), Some(Command::Compile(native)));
         assert_eq!(command(&["compile", "site", "--native-host", "lib.a"]), None);
+        // --serve: a native executable that serves, so not --cli's package.
+        let served = Compile { dir: "site".into(), package: None, cli: false, bake: None, native: Some("app".into()), native_host: None };
+        assert_eq!(command(&["compile", "site", "--native", "app", "--serve"]), Some(Command::Compile(served)));
+        assert_eq!(command(&["compile", "site", "--serve"]), None);
+        assert_eq!(command(&["compile", "site", "--native", "app", "--serve", "--cli"]), None);
+        assert_eq!(command(&["compile", "site", "--native", "app", "--serve", "--bake", "b"]), None);
         let serve = |dir: &str, listen: &str, workers: Option<usize>, ini: &[(&str, &str)]| {
             Some(Command::Serve(Serve { dir: dir.into(), listen: listen.into(), workers, ini: ini.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect() }))
         };
@@ -550,7 +524,7 @@ mod tests {
         assert_eq!(command(&["serve", "site", "--listen", "0.0.0.0:80"]), serve("site", "0.0.0.0:80", None, &[]));
         assert_eq!(command(&["serve", "--listen", "[::1]:9000", "site"]), serve("site", "[::1]:9000", None, &[]));
         assert_eq!(command(&["serve", "site", "--workers", "3", "-d", "max_execution_time=1", "-dprecision=5"]), serve("site", LISTEN, Some(3), &[("max_execution_time", "1"), ("precision", "5")]));
-        assert!(super::default_workers() >= 2);
+        assert!(default_workers() >= 2);
         for wrong in [
             &["compile", "a", "b"][..],
             &["compile", "--listen", "x:1"],

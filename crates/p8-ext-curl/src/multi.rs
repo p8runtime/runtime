@@ -6,7 +6,8 @@
 use crate::{Handle, Sink, UNCLONEABLE_FINAL, arg, c, exec, handle, strerror, this_arg, verify_handlers};
 use p8_runtime::array::{Key, PhpArray};
 use p8_runtime::ext::{Builtin, ClassSpec, Ctx, Throw};
-use p8_runtime::object::{Native, Object};
+use p8_runtime::gc::Holds;
+use p8_runtime::object::{Native, NativeData, Object};
 use p8_runtime::string::PhpStr;
 use p8_runtime::value::Value;
 use std::cell::{Cell, RefCell};
@@ -32,6 +33,22 @@ pub struct Multi {
 #[derive(Default)]
 pub struct Share {
     errno: Cell<i64>,
+}
+
+p8_runtime::holds_nothing!(Share);
+
+/// The handles added to it, in each list they are on.
+impl NativeData for Multi {
+    fn holds(&self, out: &mut Holds) {
+        let (Ok(easy), Ok(waiting), Ok(done)) = (self.easy.try_borrow(), self.waiting.try_borrow(), self.done.try_borrow()) else { return };
+        for o in easy.iter().chain(waiting.iter()).chain(done.iter().map(|(o, _)| o)) {
+            out.object(o);
+        }
+    }
+
+    fn release(&self) {
+        drop((self.easy.take(), self.waiting.take(), self.done.take()));
+    }
 }
 
 fn multi(o: &Object) -> &Multi {

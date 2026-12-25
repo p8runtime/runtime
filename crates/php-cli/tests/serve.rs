@@ -130,6 +130,24 @@ impl Serve {
         }
     }
 
+    /// Ask the server to stop, as a service manager does.
+    fn terminate(&self) {
+        let killed = Command::new("kill").args(["-TERM", &self.child.id().to_string()]).status().expect("kill");
+        assert!(killed.success());
+    }
+
+    /// The exit status of a server that is stopping (within 20 s).
+    fn exit_code(&mut self) -> Option<i32> {
+        let started = Instant::now();
+        loop {
+            if let Some(status) = self.child.try_wait().expect("wait") {
+                return status.code();
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "the server did not stop: {:?}", self.log());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// The lines that are not the date-stamped server log (what p8 says
     /// about the package).
     fn notes(&self) -> Vec<String> {
@@ -352,19 +370,10 @@ fn sigterm_lets_requests_in_progress_finish() {
     let slow = std::thread::spawn(move || fetch(port, "/slow.php"));
     serve.wait_for("Accepted", 1);
     std::thread::sleep(Duration::from_millis(300));
-    let killed = Command::new("kill").args(["-TERM", &serve.child.id().to_string()]).status().expect("kill");
-    assert!(killed.success());
+    serve.terminate();
     let (head, body, _) = slow.join().expect("the slow request");
     assert!(head.starts_with("HTTP/1.1 200 OK\r\n") && body == "slow", "{head}{body}");
-    let started = Instant::now();
-    let status = loop {
-        if let Some(status) = serve.child.try_wait().expect("wait") {
-            break status;
-        }
-        assert!(started.elapsed() < Duration::from_secs(20), "the server did not stop: {:?}", serve.log());
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    assert_eq!(status.code(), Some(0), "{:?}", serve.log());
+    assert_eq!(serve.exit_code(), Some(0), "{:?}", serve.log());
     serve.wait_for("p8 stopped", 1);
     assert!(TcpStream::connect(("127.0.0.1", port)).is_err(), "nothing listens after it stopped");
 }
@@ -705,6 +714,53 @@ fn the_memory_limit_fatal_error_is_answered_and_its_worker_goes_on() {
     assert_eq!(fetch(hidden.port, "/small.php").1, "small 100");
 }
 
+/// A size a script asks for that cannot be had ends its own request, with
+/// PHP's fatal error and its shutdown functions: another worker answers
+/// normal pages all the while, and the worker that ran it goes on. With no
+/// memory_limit the system refuses it, and the request ends there.
+#[test]
+fn a_size_too_big_ends_its_request_and_no_other() {
+    let ask = "<?php register_shutdown_function(function () { echo ' [shutdown]'; });
+$n = 1 << 58; // More than any address space has.
+switch ($_GET['f']) {
+    case 'str_repeat': str_repeat('ab', $n); break;
+    case 'str_pad': str_pad('a', $n); break;
+    case 'array_fill': array_fill(0, 1 << 30, 0); break;
+    case 'fixed': new SplFixedArray($n); break;
+    case 'fread': fread(fopen(__FILE__, 'r'), $n); break;
+    case 'memory': ftruncate(fopen('php://memory', 'w+'), $n); break;
+    case 'overflow': str_repeat('abcd', PHP_INT_MAX); break;
+}
+echo 'NOT REFUSED';";
+    let dir = site("sizes", &[("ask.php", ask), ("small.php", SMALL)]);
+    let serve = Serve::start_with(&dir, &["--workers", "2"]);
+    let port = serve.port;
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    let normal = std::thread::spawn(move || {
+        let mut n = 0;
+        while stopped.try_recv().is_err() {
+            assert_eq!(fetch(port, "/small.php").1, "small 100");
+            n += 1;
+        }
+        n
+    });
+    for f in ["str_repeat", "str_pad", "array_fill", "fixed", "fread", "memory", "overflow"] {
+        let body = fetch(port, &format!("/ask.php?f={f}")).1;
+        let wanted = if f == "overflow" { "Possible integer overflow in memory allocation (4 * 9223372036854775807 + 32)" } else { "Allowed memory size of 134217728 bytes exhausted (tried to allocate " };
+        assert!(body.contains(wanted) && body.ends_with("[shutdown]") && !body.contains("NOT REFUSED"), "{f}: {body}");
+    }
+    stop.send(()).expect("the other requests go on");
+    assert!(normal.join().expect("every normal page was answered") > 0);
+    drop(serve);
+
+    let unlimited = Serve::start_with(&dir, &["--workers", "1", "-d", "memory_limit=-1"]);
+    for f in ["str_repeat", "fixed", "memory"] {
+        assert!(raw(unlimited.port, &format!("/ask.php?f={f}")).is_empty(), "{f}");
+        assert_eq!(fetch(unlimited.port, "/small.php").1, "small 100", "after {f}");
+    }
+    assert_eq!(count(&unlimited, "Out of memory"), 3, "{:?}", unlimited.log());
+}
+
 /// A method call site's cache is its request's: three pages run the same
 /// compiled function (lib.php's `run`, compiled once for the worker) on a
 /// class A of their own, one after another on one worker. Each request's
@@ -765,6 +821,383 @@ echo $sum, ' ', count($words), ' ', total($shapes, fn(Shape $s) => $s->area());"
     assert!(after <= warm + 4096, "resident memory grew from {warm} KiB to {after} KiB over 1,500 requests");
 }
 
+/// The objects a request leaves in cycles are freed when it ends, as PHP
+/// empties its object table: one worker answers the same page again and
+/// again, and its resident memory after the last request is what it was
+/// after the first few, within 8 MiB (each page leaves about 2 MiB or
+/// more). Whatever the objects are held by, and however the page ends.
+#[test]
+fn a_worker_frees_the_objects_each_request_leaves() {
+    let cycles = "<?php class N { public $me; public $pad; public $cb; static $all = []; }
+function plain() { for ($i = 0; $i < 6000; $i++) { $o = new N; $o->me = $o; $o->pad = [$i]; } }
+function g($o) { yield $o; }
+";
+    let pages = [
+        ("plain", "plain(); echo 'ok';", "ok"),
+        ("closure", "for ($i = 0; $i < 6000; $i++) { $f = function () use (&$f, $i) {}; unset($f); } echo 'ok';", "ok"),
+        ("bound", "for ($i = 0; $i < 6000; $i++) { $o = new N; $o->cb = (function () { return $this; })->bindTo($o); } echo 'ok';", "ok"),
+        ("generator", "for ($i = 0; $i < 6000; $i++) { $o = new N; $o->cb = g($o); $o->cb->current(); } echo 'ok';", "ok"),
+        // (Reached from their own class: PHP's singletons.)
+        ("static", "for ($i = 0; $i < 6000; $i++) { $o = new N; $o->pad = [$i]; N::$all[] = $o; } echo 'ok';", "ok"),
+        // (A destructor that keeps its object, which then keeps itself.)
+        ("saved", "class S extends N { function __destruct() { $this->me = $this; } } for ($i = 0; $i < 6000; $i++) { $o = new S; $o->pad = [$i]; } echo 'ok';", "ok"),
+        ("exit", "plain(); exit('ok');", "ok"),
+        ("uncaught", "plain(); throw new Exception('thrown');", "thrown"),
+        // (After a fatal error no destructor runs.)
+        ("fatal", "class D extends N { function __destruct() { echo 'DESTRUCTED'; } } for ($i = 0; $i < 6000; $i++) { $o = new D; $o->me = $o; $o->pad = [$i]; } eval('function g() {}');", "Cannot redeclare function g()"),
+    ];
+    let files: Vec<(String, String)> = pages.iter().map(|(name, code, _)| (format!("{name}.php"), format!("{cycles}{code}"))).collect();
+    let files: Vec<(&str, &str)> = files.iter().map(|(n, c)| (n.as_str(), c.as_str())).collect();
+    let dir = site("leaves", &files);
+    for (name, _, wanted) in pages {
+        let serve = Serve::start_with(&dir, &["--workers", "1"]);
+        let request = |n: usize| {
+            for _ in 0..n {
+                let body = fetch(serve.port, &format!("/{name}.php")).1;
+                assert!(body.contains(wanted) && !body.contains("DESTRUCTED"), "{name}: {body}");
+            }
+        };
+        request(5);
+        let warm = resident_kib(serve.child.id());
+        request(30);
+        let after = resident_kib(serve.child.id());
+        assert!(after <= warm + 8192, "{name}: resident memory grew from {warm} KiB to {after} KiB over 30 requests");
+    }
+}
+
+/// The same for a request that runs out of time (fewer of them, each
+/// leaving more).
+#[test]
+fn a_worker_frees_the_objects_of_a_request_past_its_time() {
+    let page = "<?php class N { public $me; public $pad; }
+for ($i = 0; $i < 60000; $i++) { $o = new N; $o->me = $o; $o->pad = [$i]; } while (true) {}";
+    let dir = site("leaves_time", &[("page.php", page)]);
+    let serve = Serve::start_with(&dir, &["--workers", "1", "-d", "max_execution_time=1"]);
+    let request = |n: usize| {
+        for _ in 0..n {
+            let body = fetch(serve.port, "/page.php").1;
+            assert!(body.contains("Maximum execution time of 1 second exceeded"), "{body}");
+        }
+    };
+    request(2);
+    let warm = resident_kib(serve.child.id());
+    request(4);
+    let after = resident_kib(serve.child.id());
+    assert!(after <= warm + 16384, "resident memory grew from {warm} KiB to {after} KiB over 4 requests");
+}
+
+/// What the worker keeps between requests is whole after a request whose
+/// every object was emptied: compiled code and its constants, enum cases,
+/// builtin classes. Each request sees its own, from the start.
+#[test]
+fn emptying_a_requests_objects_leaves_what_the_worker_keeps() {
+    let lib = "<?php enum Suit: string { case Hearts = 'h'; case Spades = 's'; const Wild = self::Spades; }
+const LIST_OF = ['a' => [1, 2, 'three'], 'suit' => Suit::Hearts];
+final class Conf { const DEFAULTS = ['x' => ['y' => 'z']]; public static ?Conf $one = null; public array $seen = self::DEFAULTS; public Suit $suit = Suit::Hearts; public $self;
+static function get(): Conf { return self::$one ??= new Conf; } }
+function tally() { static $n = 0, $o = new ArrayObject; $o[] = ++$n; return count($o); }\n";
+    let page = "<?php require __DIR__ . '/lib.php';
+echo Conf::$one === null ? 'new ' : 'KEPT ';
+$c = Conf::get(); $c->self = $c; $c->seen['x']['more'] = $c; $GLOBALS['c'] = $c;
+echo json_encode(Conf::DEFAULTS), json_encode(LIST_OF), ' ', Suit::from('h')->name, ' ', Suit::Wild->value, ' ', $c->suit === Suit::Hearts ? 'same' : 'OTHER', ' ', tally(), tally(), ' ';
+$f = fn(Suit $s = Suit::Spades) => $s->name; echo $f(), ' ', count(Suit::cases()), ' ';
+$it = new ArrayIterator(['k' => 'v']); foreach ($it as $k => $v) { echo $k, $v; } echo ' ', (new DateTime('2001-02-03'))->format('Y');";
+    let dir = site("keeps", &[("lib.php", lib), ("page.php", page)]);
+    let want = r#"new {"x":{"y":"z"}}{"a":[1,2,"three"],"suit":"h"} Hearts s same 12 Spades 2 kv 2001"#;
+    let out = run(env!("CARGO_BIN_EXE_p8"), &["compile", dir.to_str().expect("utf-8")]);
+    for package in [true, false] {
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        if !package {
+            std::fs::remove_dir_all(dir.join(".p8")).expect("the package");
+        }
+        let serve = Serve::start_with(&dir, &["--workers", "1"]);
+        for _ in 0..5 {
+            assert_eq!(fetch(serve.port, "/page.php").1, want, "package: {package}");
+        }
+    }
+}
+
+/// What a request holds open in a cycle is closed when it ends: a
+/// transaction is rolled back, so the next request can write; after a
+/// fatal error too, where an archive is still written (as PHP 8.6.1 does).
+#[test]
+fn what_a_request_leaves_open_is_closed_when_it_ends() {
+    let open = "<?php class Holder { public $me; public $h; static $all = []; function __construct($h) { $this->me = $this; $this->h = $h; self::$all[] = $this; } }
+$db = new PDO('sqlite:' . __DIR__ . '/data.db'); $db->exec('CREATE TABLE IF NOT EXISTS t (n)'); $db->beginTransaction(); $db->exec('INSERT INTO t VALUES (1)');
+new Holder($db); $z = new ZipArchive; $z->open(__DIR__ . '/a.zip', ZipArchive::CREATE | ZipArchive::OVERWRITE); $z->addFromString('a', $_GET['how']); new Holder($z);
+new Holder($f = fopen(__DIR__ . '/a.txt', 'w')); fwrite($f, $_GET['how']); unset($db, $z, $f); echo 'open';
+if ($_GET['how'] === 'fatal') { eval('class Holder {}'); }";
+    let next = "<?php $db = new PDO('sqlite:' . __DIR__ . '/data.db', null, null, [PDO::ATTR_TIMEOUT => 0]);
+echo $db->query('SELECT count(*) FROM t')->fetchColumn(), $db->exec('DELETE FROM t WHERE n = 2; INSERT INTO t VALUES (2); DELETE FROM t'), ' ';
+$z = new ZipArchive; echo $z->open(__DIR__ . '/a.zip') === true ? $z->getFromName('a') : 'none', ' ', file_get_contents(__DIR__ . '/a.txt');";
+    let dir = site("left_open", &[("open.php", open), ("next.php", next)]);
+    let serve = Serve::start_with(&dir, &["--workers", "1"]);
+    for how in ["end", "fatal", "end"] {
+        let body = fetch(serve.port, &format!("/open.php?how={how}")).1;
+        assert!(body.starts_with("open"), "{body}");
+        let body = fetch(serve.port, "/next.php").1;
+        assert!(body.starts_with('0') && body.ends_with(&format!(" {how} {how}")), "{how}: {body}");
+    }
+}
+
+/// A million objects, each holding the next, left at the end of a
+/// request: freed one after another, not one inside the other, which would
+/// take the worker's whole native stack.
+#[test]
+fn a_long_list_left_at_the_end_leaves_the_worker_serving() {
+    let list = "<?php class N { public $next; public $prev; static $kept; }
+$head = $o = new N; for ($i = 1; $i < 1000000; $i++) { $x = new N; $o->next = $x; if (isset($_GET['both'])) $x->prev = $o; $o = $x; }
+unset($x, $o); if (isset($_GET['static'])) { N::$kept = $head; unset($head); } echo 'built';";
+    let closures = "<?php $f = null; for ($i = 0; $i < 300000; $i++) { $f = function () use ($f) {}; } echo 'built';";
+    let dir = site("long_list", &[("list.php", list), ("closures.php", closures)]);
+    let serve = Serve::start_with(&dir, &["--workers", "1", "-d", "memory_limit=-1"]);
+    for path in ["/list.php", "/list.php?both", "/list.php?static", "/closures.php", "/list.php"] {
+        assert_eq!(fetch(serve.port, path).1, "built", "{path}");
+    }
+}
+
+/// `p8 -S`: what a router leaves in the request's arrays is there for the
+/// script that serves the request, objects too, whole; what else the
+/// router made is freed.
+#[test]
+fn what_a_router_hands_on_outlives_its_request() {
+    let router = "<?php class Node { public $name; public $me; public $list; } $o = new Node; $o->name = 'from the router'; $o->me = $o; $o->list = [$o, 'x' => ['y']];
+$_SERVER['handed'] = $o; $_GET['all'] = ['in' => [$o]]; $other = new Node; $other->me = $other; return false;";
+    let page = "<?php $o = $_SERVER['handed'] ?? null; echo $o?->name, ' ', $o?->me === $o ? 'same' : 'OTHER', ' ', $o?->list['x'][0], ' ', ($_GET['all']['in'][0] ?? null) === $o ? 'same' : 'OTHER';";
+    let dir = site("router_objects", &[("router.php", router), ("page.php", page)]);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_p8"));
+    command.args(["-S", "127.0.0.1:0", "-t", dir.to_str().expect("utf-8"), dir.join("router.php").to_str().expect("utf-8")]);
+    let serve = Serve::spawn(command);
+    for _ in 0..3 {
+        assert_eq!(fetch(serve.port, "/page.php").1, "from the router same y same");
+    }
+}
+
+/// A native executable's workers free the objects each request leaves too.
+#[test]
+fn a_native_worker_frees_the_objects_each_request_leaves() {
+    let page = "<?php class N { public $me; public $pad; public $cb; }
+function cycle($i) { $o = new N; $o->me = $o; $o->pad = [$i]; $o->cb = function () use ($o) { return $this ?? $o; }; return $i; }
+function leave($n) { $s = 0; for ($i = 0; $i < $n; $i++) { $s = $s + cycle($i); } return $s; }
+echo leave(6000);";
+    let dir = site("native_leaves", &[("index.php", page)]);
+    let exe = dir.with_file_name("native-leaves-app");
+    native_executable(&dir, &exe);
+    let mut native = serve_native(&exe, &dir, &["--workers", "1"]);
+    let port = native.port;
+    let request = |n: usize| (0..n).for_each(|_| assert_eq!(fetch(port, "/").1, "17997000"));
+    request(5);
+    let warm = resident_kib(native.child.id());
+    request(30);
+    let after = resident_kib(native.child.id());
+    assert!(after <= warm + 8192, "resident memory grew from {warm} KiB to {after} KiB over 30 requests");
+    assert!(native_entries(&mut native) >= 35, "{:?}", native.log());
+}
+
+/// Pages whose main script ends with `return false;`: what a router says
+/// to `p8 -S`, and nothing to a server that has none. One keeps objects in
+/// its own class's static property, one in cycles.
+const RETURNS_FALSE: [(&str, &str); 2] = [
+    (
+        "singleton.php",
+        "<?php class One { static $it; static $all = []; static $n = 1; public $me; public $pad;
+static function get() { return self::$it ??= new self; }
+static function fill($n) { for ($i = 0; $i < $n; $i++) { $o = new One; $o->pad = [$i]; self::$all[] = $o; } return $n; } }
+echo One::$n, count(One::$all), var_export(One::$it, true), isset($left) ? 'left' : 'new';
+One::get()->me = One::get(); One::$n = One::fill(6000); $left = $_GET['left'] = One::get(); return false;",
+    ),
+    (
+        "cycles.php",
+        "<?php class Two { public $me; public $pad; static $n = 1; }
+function leave($n) { for ($i = 0; $i < $n; $i++) { $o = new Two; $o->me = $o; $o->pad = [$i]; } return $n; }
+echo Two::$n, isset($_GET['left']) ? 'left' : 'new'; Two::$n = leave(6000); $_GET['left'] = $o = new Two; $o->me = $o; return false;",
+    ),
+];
+
+/// One worker of `serve` answers each of `RETURNS_FALSE` as if it were the
+/// first, again and again, its resident memory staying what it was.
+fn returning_false_leaves_nothing(serve: &Serve) {
+    for (page, first) in [("/singleton.php", "10NULLnew"), ("/cycles.php", "1new")] {
+        let request = |n: usize| (0..n).for_each(|_| assert_eq!(fetch(serve.port, page).1, first));
+        request(5);
+        let warm = resident_kib(serve.child.id());
+        request(30);
+        let after = resident_kib(serve.child.id());
+        assert!(after <= warm + 8192, "{page}: resident memory grew from {warm} KiB to {after} KiB over 30 requests");
+    }
+}
+
+#[test]
+fn a_page_that_returns_false_leaves_nothing() {
+    let dir = site("returns_false", &RETURNS_FALSE);
+    returning_false_leaves_nothing(&Serve::start_with(&dir, &["--workers", "1"]));
+    // (`p8 -S` without a router script has none to say it to either.)
+    let mut command = Command::new(env!("CARGO_BIN_EXE_p8"));
+    command.args(["-S", "127.0.0.1:0", "-t", dir.to_str().expect("utf-8")]);
+    returning_false_leaves_nothing(&Serve::spawn(command));
+}
+
+#[test]
+fn a_native_page_that_returns_false_leaves_nothing() {
+    let dir = site("native_returns_false", &RETURNS_FALSE);
+    let exe = dir.with_file_name("native-returns-false-app");
+    native_executable(&dir, &exe);
+    let mut native = serve_native(&exe, &dir, &["--workers", "1"]);
+    returning_false_leaves_nothing(&native);
+    assert!(native_entries(&mut native) >= 70, "{:?}", native.log());
+}
+
+/// `p8 compile <dir> --native <exe> --serve`, with the runtime library the
+/// gates build beside p8.
+fn native_executable(dir: &Path, exe: &Path) {
+    let host = Path::new(env!("CARGO_BIN_EXE_p8")).with_file_name("libp8_native.a");
+    assert!(host.is_file(), "{} is missing: build it with `cargo build --release --locked -p p8-native`", host.display());
+    let path = |p: &Path| p.to_str().expect("utf-8").to_string();
+    let out = run(env!("CARGO_BIN_EXE_p8"), &["compile", &path(dir), "--native", &path(exe), "--serve", "--native-host", &path(&host)]);
+    assert!(out.status.success() && exe.is_file(), "{}{}", text(&out.stdout), text(&out.stderr));
+}
+
+/// `<exe> serve <dir>` of a native executable, on a free port, which says
+/// when it stops how much machine code ran.
+fn serve_native(exe: &Path, dir: &Path, extra: &[&str]) -> Serve {
+    let mut command = Command::new(exe);
+    command.args(["--native-counts", "serve", dir.to_str().expect("utf-8"), "--listen", "127.0.0.1:0"]).args(extra);
+    Serve::spawn(command)
+}
+
+/// Stop a native server: how many times its machine code was entered.
+fn native_entries(serve: &mut Serve) -> u64 {
+    serve.terminate();
+    assert_eq!(serve.exit_code(), Some(0), "{:?}", serve.log());
+    let line = &serve.wait_for("p8 native: ", 1)[0];
+    line.split(", ").find_map(|part| part.strip_suffix(" entries")).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("no count in {line:?}"))
+}
+
+/// A native executable's `serve` is `p8 serve`: every byte of its answers
+/// but the date is the same (pages, a posted form's page, errors, a
+/// redirect, files, hidden files, nothing there), request after request,
+/// compiling nothing, with the pages' functions run as machine code. What
+/// one request leaves (statics, globals, classes) no other sees.
+#[test]
+fn a_native_executable_serves_what_p8_serve_does() {
+    let lib = "<?php
+class Counter { public static $n = 0; static function up() { return ++self::$n; } }
+function seen() { static $calls = 0; return ++$calls; }
+function total($n) { $s = 0; for ($i = 0; $i < $n; $i++) { $s = $s + $i; } return $s; }
+function page($title) { return \"<h1>\" . htmlspecialchars($title) . '</h1>' . total(1000) . ' ' . Counter::up() . ' ' . seen() . ' ' . (isset($GLOBALS['left']) ? 'left' : 'clean'); }
+function fails($x) { if ($x) { throw new RuntimeException('no ' . $x); } return $x; }
+function away() { header('Location: /elsewhere', true, 303); exit; }
+";
+    let files = [
+        ("lib.php", lib),
+        ("index.php", "<?php require __DIR__ . '/lib.php'; echo page($_GET['t'] ?? '<home>'), $_SERVER['PATH_INFO'] ?? ''; $left = 1;"),
+        ("fails.php", "<?php require __DIR__ . '/lib.php'; try { fails('a'); } catch (RuntimeException $e) { echo $e->getMessage(); } fails('b');"),
+        ("away.php", "<?php require __DIR__ . '/lib.php'; away();"),
+        ("style.css", "body { color: red }"),
+        (".env", "secret"),
+    ];
+    let dir = site("native", &files);
+    let exe = dir.with_file_name("native-app");
+    native_executable(&dir, &exe);
+    let plain = Serve::start(&dir);
+    let mut native = serve_native(&exe, &dir, &[]);
+    let answer = |port: u16, path: &str| {
+        let response = text(&raw(port, path));
+        response.lines().filter(|l| !l.starts_with("Date: ")).collect::<Vec<_>>().join("\n")
+    };
+    let paths = ["/", "/?t=a%26b", "/deep/path", "/fails.php", "/away.php", "/style.css", "/.env", "/.p8/package", "/lib.php", "/none.txt"];
+    for path in paths.iter().chain(&paths) {
+        assert_eq!(answer(native.port, path), answer(plain.port, path), "{path}");
+    }
+    assert!(answer(native.port, "/").ends_with("<h1>&lt;home&gt;</h1>499500 1 1 clean"), "{}", answer(native.port, "/"));
+    assert!(answer(native.port, "/fails.php").contains("Uncaught RuntimeException: no b"));
+    assert_eq!(status(native.port, "/.env").0, 404);
+    let ran = native.wait_for(" files compiled from source", 1);
+    assert!(ran.iter().all(|line| line.contains(" - 0 files compiled from source")), "{ran:?}");
+    assert!(native_entries(&mut native) >= 20, "{:?}", native.log());
+}
+
+/// Many requests at once on a native executable's workers, which share its
+/// machine code: each gets its own answer.
+#[test]
+fn a_native_executables_workers_share_its_code() {
+    let page = "<?php function work($n) { $s = 0; for ($i = 0; $i < 20000; $i++) { $s = ($s * 31 + $i + $n) % 1000003; } return $s; }
+function text($n) { $t = ''; for ($i = 0; $i < 200; $i++) { $t .= $n . ','; } return md5($t); }
+echo work((int) $_GET['n']), ' ', text($_GET['n']);";
+    let dir = site("native_workers", &[("index.php", page)]);
+    let exe = dir.with_file_name("native-workers-app");
+    native_executable(&dir, &exe);
+    let plain = Serve::start(&dir);
+    let mut native = serve_native(&exe, &dir, &["--workers", "4"]);
+    let want: Vec<String> = (0..8).map(|n| fetch(plain.port, &format!("/?n={n}")).1).collect();
+    let port = native.port;
+    let threads: Vec<_> = (0..8).map(|n| std::thread::spawn(move || (0..10).map(|_| fetch(port, &format!("/?n={n}")).1).collect::<Vec<_>>())).collect();
+    for (thread, want) in threads.into_iter().zip(&want) {
+        assert!(thread.join().expect("a client").iter().all(|got| got == want));
+    }
+    assert!(native_entries(&mut native) >= 160, "{:?}", native.log());
+}
+
+/// What ends a request inside machine code ends that request only, on a
+/// native executable's one worker: past max_execution_time, past the hard
+/// limit in a runaway recursion (under the default limit and a small one:
+/// nothing is sent, the worker is replaced), an exit().
+#[test]
+fn a_request_that_dies_in_machine_code_leaves_its_worker_serving() {
+    let files = [
+        ("loop.php", "<?php function spin() { $i = 0; while (true) { $i = $i + 1; } } echo 'looping '; spin();"),
+        ("forever.php", "<?php function forever($n) { return forever($n + 1) + 1; } echo forever(0);"),
+        ("hard.php", PAST_HARD),
+        ("small.php", SMALL),
+        ("exit.php", "<?php function leave($n) { if ($n) { return leave($n - 1); } echo 'bye'; exit(3); } leave(5);"),
+    ];
+    let dir = site("native_dies", &files);
+    let exe = dir.with_file_name("native-dies-app");
+    native_executable(&dir, &exe);
+    let mut native = serve_native(&exe, &dir, &["--workers", "1", "-d", "max_execution_time=2"]);
+    let port = native.port;
+    let small = || assert_eq!(fetch(port, "/small.php").1, "small 100");
+    let started = Instant::now();
+    assert!(fetch(port, "/loop.php").1.contains("Maximum execution time of 2 seconds exceeded"));
+    assert!(started.elapsed() < Duration::from_secs(10));
+    small();
+    for dies in ["/forever.php", "/hard.php"] {
+        assert!(raw(port, dies).is_empty(), "{dies}");
+        native.wait_for(&format!("GET {dies} - past the hard memory limit"), 1);
+        small();
+    }
+    assert_eq!(fetch(port, "/exit.php").1, "bye");
+    small();
+    assert!(native_entries(&mut native) >= 400, "{:?}", native.log());
+}
+
+/// A file edited after `p8 compile` is served with its new code (never
+/// machine code); the executable itself, inside the served folder, is not
+/// served, nor is a link to it; and without `serve` it says how it is run.
+#[test]
+fn a_native_server_runs_edited_files_and_does_not_serve_itself() {
+    let dir = site("native_edited", &[("index.php", "<?php function f() { return 'old'; } echo f();"), ("notes.txt", "notes")]);
+    let exe = dir.join("app");
+    native_executable(&dir, &exe);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("app", dir.join("link")).expect("link");
+    let mut native = serve_native(&exe, &dir, &[]);
+    assert_eq!(native.get("/index.php").0, "old");
+    for path in ["/app", "/link", "/./app"] {
+        assert_eq!(status(native.port, path).0, 404, "{path}");
+    }
+    assert_eq!(status(native.port, "/notes.txt"), (200, "notes".to_string()));
+    std::fs::write(dir.join("index.php"), "<?php function f() { return 'new'; } echo f();").expect("edit");
+    let (body, line) = native.get("/index.php");
+    assert_eq!((body.as_str(), compiled(&line)), ("new", 1));
+    assert_eq!(native_entries(&mut native), 1);
+    for wrong in [&["index.php"][..], &["serve", "--workers", "0"], &[]] {
+        let out = run(exe.to_str().expect("utf-8"), wrong);
+        assert_eq!(out.status.code(), Some(64), "{wrong:?}");
+        assert!(text(&out.stderr).starts_with("usage: <this executable> serve [dir]"), "{}", text(&out.stderr));
+    }
+}
+
 /// The cookie of a new session, under `p8 serve` and `p8 -S`: PHP 8.6's
 /// defaults (a made-up id is replaced; HttpOnly; SameSite=Lax), each turned
 /// off by `-d` and by session_start()'s options. The expected headers are
@@ -793,5 +1226,107 @@ echo session_id(); session_destroy();";
     }
     for serve in start(&["-d", "session.use_strict_mode=0", "-d", "session.cookie_httponly=0", "-d", "session.cookie_samesite="]) {
         assert_eq!(cookie(serve.port, "/index.php"), off);
+    }
+}
+
+/// parse_str() and mb_parse_str() leave out the names that PHP leaves out,
+/// in a request too.
+#[test]
+fn parse_str_reads_names_within_the_requests_limits() {
+    let names = r#"<?php
+function levels($v) { $n = 0; while (is_array($v)) { $n++; $v = reset($v); } return $n; }
+foreach (['parse_str', 'mb_parse_str'] as $f) {
+    $f(file_get_contents('php://input'), $o);
+    echo implode(',', array_keys($o)), ' ', levels($o), "\n";
+}
+"#;
+    let dir = site("names", &[("names.php", names), ("page.php", "<?php echo 'page';")]);
+    let serve = Serve::start_with(&dir, &["--workers", "2"]);
+    // What PHP 8.6.1's own server answers.
+    for (levels, expected) in [(64, "a,z 65\na,z 65\n"), (65, "z 1\nz 1\n"), (200_000, "z 1\nz 1\n")] {
+        let body = format!("a{}=1&z=2", "[]".repeat(levels));
+        let mut stream = TcpStream::connect(("127.0.0.1", serve.port)).expect("connect");
+        stream.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+        write!(stream, "PUT /names.php HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}", body.len()).expect("send");
+        assert_eq!(fetch(serve.port, "/page.php").1, "page");
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).expect("a whole response");
+        assert_eq!(text(&response).split_once("\r\n\r\n").expect("a head and a body").1, expected, "{levels} levels");
+    }
+}
+
+/// No built-in class of any extension p8 loads has a static property: a
+/// worker keeps these classes from request to request, and what one
+/// request wrote to a static property the next would read.
+#[test]
+fn no_built_in_class_has_a_static_property() {
+    let mut isolate = p8::Platform::new(&php_cli::extensions(true)).new_isolate();
+    let classes = isolate.built_in_statics();
+    // (Always there, reflection's, two extensions', an enum: all are gone over.)
+    for name in ["Closure", "ReflectionMethod", "DOMDocument", "PDO", "RoundingMode"] {
+        assert!(classes.iter().any(|(n, _)| n == name), "{name} is not among {}", classes.len());
+    }
+    let wrong: Vec<_> = classes.iter().filter(|(_, statics)| *statics != Some(0)).collect();
+    assert!(wrong.is_empty(), "static properties (None: the class cannot be made): {wrong:?}");
+}
+
+/// The built-in classes a request made (reflection's, the extensions':
+/// made when first wanted) are its worker's from then on, and no request
+/// can change what a later one sees of them: not by giving a name they
+/// extend to a class of its own first, nor by writing to all it can reach
+/// of them. `look.php` prints all a request can see of them; it is asked
+/// for on a worker nothing ran on, and after each of the others.
+#[test]
+fn a_built_in_class_kept_for_the_next_request_is_as_new() {
+    let look = r#"<?php
+$out = '';
+foreach (['ReflectionMethod', 'ReflectionNamedType', 'ReflectionEnumBackedCase', 'SplObjectStorage', 'ArrayObject', 'SplFixedArray', 'DateTimeImmutable', 'DatePeriod', 'DOMDocument', 'RoundingMode', 'Fiber', 'WeakMap', 'SplPriorityQueue', 'RecursiveArrayIterator', 'PDO'] as $name) {
+    $c = new ReflectionClass($name);
+    $out .= $c->getName() . ' < ' . implode(' < ', class_parents($name)) . ' : ' . implode(',', class_implements($name)) . "\n";
+    foreach ($c->getMethods() as $m) $out .= $m->class . '::' . $m->name . $m->getNumberOfParameters() . ($m->isDeprecated() ? 'D' : '') . ' ';
+    $out .= "\n" . var_export($c->isEnum() ? array_map(fn($x) => $x->name, $name::cases()) : $c->getConstants(), true);
+    $out .= json_encode([$c->getDefaultProperties(), $c->getStaticProperties(), count($c->getAttributes()), $c->isFinal(), $c->isInternal(), get_class_vars($name)], JSON_PARTIAL_OUTPUT_ON_ERROR) . "\n";
+}
+$a = new ArrayObject([1, 2]); $s = new SplObjectStorage; $s[$a] = 1; $w = new WeakMap;
+$out .= count($a) . count($s) . count($w) . json_encode(get_object_vars($a)) . (new DateTimeImmutable('2026-01-02 UTC'))->format(DateTimeInterface::ATOM);
+echo $out, class_exists('Mine') || class_exists('Another') ? ' theirs' : ' ', implode(' ', array_filter(get_declared_classes(), fn($c) => !(new ReflectionClass($c))->isInternal()));
+"#;
+    let taken = r#"<?php
+class Mine { public static $n = 1; public $mine = 'mine'; const MINE = 1; function mine() {} }
+interface Marker { const MARK = 1; }
+foreach (['ReflectionFunctionAbstract', 'ReflectionType', 'ReflectionClassConstant', 'DOMNode', 'ArrayIterator', 'SplHeap'] as $n) @class_alias('Mine', $n);
+foreach (['Reflector', 'SplObserver', 'RecursiveIterator', 'SeekableIterator'] as $n) @class_alias('Marker', $n);
+foreach (['ReflectionMethod', 'ReflectionNamedType', 'ReflectionEnumBackedCase', 'DOMDocument', 'RecursiveArrayIterator', 'SplPriorityQueue', 'SplMinHeap', 'SplObjectStorage'] as $n) class_exists($n);
+echo implode(',', class_parents('ReflectionMethod')), ' ', implode(',', class_parents('DOMDocument'));
+"#;
+    let changed = r#"<?php
+$refused = 0;
+function attempt($f) { try { $f(); } catch (Throwable $e) { $GLOBALS['refused']++; } }
+foreach (['ReflectionMethod', 'SplObjectStorage', 'ArrayObject', 'DateTimeImmutable', 'DatePeriod', 'RoundingMode', 'DOMDocument'] as $n) {
+    $c = new ReflectionClass($n);
+    attempt(function () use ($c) { $c->setStaticPropertyValue('x', 1); });
+    attempt(function () use ($n) { $n::$x = 1; });
+    foreach ($c->getConstants() as $v) { if (is_array($v)) { $v[] = 1; } elseif (is_string($v)) { $v[0] = 'X'; $v .= 'more'; } }
+    $d = $c->getDefaultProperties(); foreach ($d as &$v) $v = 'changed'; unset($v);
+}
+#[AllowDynamicProperties] class Sub extends ArrayObject { public static $kept = []; public $own = 1; function count(): int { return 99; } const ATOM = 'mine'; }
+Sub::$kept[] = new Sub([1]); Sub::$kept[0]->dynamic = Sub::$kept;
+$s = new SplObjectStorage; $s[$s] = $s;
+class_alias('ArrayObject', 'Another');
+$f = new Fiber(function () { Fiber::suspend(1); }); $f->start();
+$w = new WeakMap; $w[RoundingMode::HalfOdd] = $w; $w[$s] = 1;
+echo $refused, ' ', count(Sub::$kept[0]), ' ', count($w);
+"#;
+    let dir = site("kept_built_ins", &[("look.php", look), ("taken.php", taken), ("changed.php", changed)]);
+    let fresh = fetch(Serve::start_with(&dir, &["--workers", "1"]).port, "/look.php").1;
+    assert!(fresh.contains("ReflectionMethod < ReflectionFunctionAbstract : Reflector\n") && fresh.ends_with("+00:00 "), "{fresh}");
+    // `taken` first, on a worker that has made none of them yet; then both again on one that has.
+    let serve = Serve::start_with(&dir, &["--workers", "1"]);
+    for _ in 0..2 {
+        let parents = fetch(serve.port, "/taken.php").1;
+        assert_eq!(fetch(serve.port, "/look.php").1, fresh);
+        assert_eq!(parents, "ReflectionFunctionAbstract DOMNode");
+        assert_eq!(fetch(serve.port, "/changed.php").1, "14 99 2");
+        assert_eq!(fetch(serve.port, "/look.php").1, fresh);
     }
 }

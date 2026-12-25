@@ -1,0 +1,4 @@
+[P] [T] [I] 
+Fatal error: Class C cannot extend trait P in %s on line 8
+Stack trace:
+#0 {main}

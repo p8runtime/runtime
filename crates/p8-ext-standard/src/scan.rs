@@ -8,6 +8,7 @@
 use crate::{arg, str_arg};
 use p8_runtime::array::{Key, PhpArray};
 use p8_runtime::ext::{Builtin, Ctx, Throw};
+use p8_runtime::room;
 use p8_runtime::stream::{resource, resource_of};
 use p8_runtime::string::PhpStr;
 use p8_runtime::value::Value;
@@ -284,7 +285,17 @@ fn repeat(f: &[u8], at: &mut usize) -> Option<Option<usize>> {
     while *at < f.len() && f[*at].is_ascii_digit() {
         *at += 1;
     }
-    if *at > start { std::str::from_utf8(&f[start..*at]).ok()?.parse().ok().map(Some) } else { None }
+    // (PHP's is an int: no more than INT_MAX.)
+    (*at > start).then(|| Some(f[start..*at].iter().fold(0, |n: usize, d| (n * 10 + usize::from(d - b'0')).min(i32::MAX as usize))))
+}
+
+/// Room for `more` bytes of a pack() code: its result is an int long at
+/// most (INC_OUTPUTPOS), and one allocation.
+fn pack_room(ctx: &mut dyn Ctx, out: &mut Vec<u8>, code: u8, more: usize) -> Result<(), Throw> {
+    if more > (i32::MAX as usize).saturating_sub(out.len()) {
+        return Err(ctx.throw("ValueError", format!("Type {}: integer overflow in format string", code as char)));
+    }
+    room::more(ctx, out, more, room::Kind::MustSucceed)
 }
 
 /// Size and byte order of a fixed-width code (bytes, little endian?).
@@ -342,23 +353,30 @@ fn pack(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
                             Some(Some(n)) => n,
                             None => 1,
                         };
+                        pack_room(ctx, &mut out, code, n)?;
                         let pad = if code == b'A' { b' ' } else { 0 };
-                        let mut field: Vec<u8> = b.iter().copied().take(n).collect();
-                        if code == b'Z' && n > 0 && field.len() == n {
-                            field[n - 1] = 0;
+                        let end = out.len() + n;
+                        out.extend_from_slice(&b[..n.min(b.len())]);
+                        if code == b'Z' && n > 0 && out.len() == end {
+                            out[end - 1] = 0;
                         }
-                        field.resize(n, pad);
-                        out.extend(field);
+                        out.resize(end, pad);
                     }
                 }
             }
-            b'x' => out.extend(std::iter::repeat_n(0, count.flatten().unwrap_or(1))),
+            b'x' => {
+                let n = count.flatten().unwrap_or(1);
+                pack_room(ctx, &mut out, code, n)?;
+                out.extend(std::iter::repeat_n(0, n));
+            }
             b'X' => {
                 let n = count.flatten().unwrap_or(1).min(out.len());
                 out.truncate(out.len() - n);
             }
             b'@' => {
                 let n = count.flatten().unwrap_or(0);
+                let more = n.saturating_sub(out.len());
+                pack_room(ctx, &mut out, code, more)?;
                 out.resize(n, 0);
             }
             b'f' | b'g' | b'G' | b'd' | b'e' | b'E' => {
@@ -367,6 +385,9 @@ fn pack(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
                     Some(Some(n)) => n,
                     None => 1,
                 };
+                if next + n > args.len() {
+                    return Err(ctx.throw("ValueError", format!("Type {}: too few arguments", code as char)));
+                }
                 for _ in 0..n {
                     let x = arg(args, next).to_float();
                     next += 1;
@@ -471,9 +492,26 @@ fn unpack(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
                 let k = if name.is_empty() { Key::Int(1) } else { Key::from_string(PhpStr::from(name)) };
                 out.insert(k, Value::str(PhpStr::new(v)));
             }
-            b'x' => pos += count.flatten().unwrap_or(1),
+            b'x' => {
+                let n = count.flatten().unwrap_or(1);
+                if n > d.len() - pos {
+                    // (It skips one byte at a time until there is none.)
+                    ctx.warn("unpack(): Type x: not enough input values, need 1 values but only 0 were provided");
+                    return Ok(Value::FALSE);
+                }
+                pos += n;
+            }
             b'X' => pos = pos.saturating_sub(count.flatten().unwrap_or(1)),
-            b'@' => pos = offset + count.flatten().unwrap_or(0),
+            b'@' => {
+                // (Counted from the offset the string was read from.)
+                let n = count.flatten().unwrap_or(0);
+                let start = offset.min(d.len());
+                if n <= d.len() - start {
+                    pos = start + n;
+                } else {
+                    ctx.warn("unpack(): Type @: outside of string");
+                }
+            }
             c => {
                 let (size, le, signed, float) = match c {
                     b'f' | b'g' | b'G' => (4, c == b'g' || (c == b'f' && cfg!(target_endian = "little")), true, true),

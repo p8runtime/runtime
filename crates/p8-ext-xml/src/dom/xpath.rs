@@ -19,9 +19,11 @@ pub struct XPathObj {
     register_node_ns: Cell<bool>,
 }
 
-pub fn make_xpath() -> Rc<dyn std::any::Any> {
+pub fn make_xpath() -> Rc<dyn p8_runtime::object::NativeData> {
     Rc::new(XPathObj::default())
 }
+
+p8_runtime::holds_nothing!(XPathObj);
 
 fn obj(o: &Object) -> &XPathObj {
     o.native::<XPathObj>().expect("a DOMXPath")

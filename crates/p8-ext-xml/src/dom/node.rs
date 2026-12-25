@@ -41,9 +41,13 @@ pub struct DomObj {
     pub node: RefCell<Option<NodeRef>>,
 }
 
-pub fn make_node() -> Rc<dyn std::any::Any> {
+pub fn make_node() -> Rc<dyn p8_runtime::object::NativeData> {
     Rc::new(DomObj::default())
 }
+
+// (A node and its document: the document refers to its nodes' objects
+// weakly.)
+p8_runtime::holds_nothing!(DomObj);
 
 pub fn data(o: &Object) -> &DomObj {
     o.native::<DomObj>().expect("a DOM node object")

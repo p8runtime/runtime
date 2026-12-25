@@ -1,11 +1,12 @@
 //! A web request's variables: $_GET, $_POST, $_COOKIE, $_FILES and
 //! $_REQUEST, parsed the way PHP's SAPI layer does.
 //!
-//! Reference: $PHP_SRC_PATH/main/php_variables.c (php_register_variable_ex,
-//! php_default_treat_data, add_post_vars, php_autoglobal_merge),
+//! Reference: $PHP_SRC_PATH/main/php_variables.c (add_post_vars,
+//! php_autoglobal_merge; the rest is `p8_runtime::input`),
 //! $PHP_SRC_PATH/main/rfc1867.c (multipart/form-data and uploads)
 
-use p8_runtime::array::{Key, PhpArray};
+use p8_runtime::array::PhpArray;
+use p8_runtime::input::{self, Over, c_str, is_space, register_variable, treat_data, url_decode};
 use p8_runtime::string::PhpStr;
 use p8_runtime::value::Value;
 use std::collections::HashSet;
@@ -16,8 +17,10 @@ pub struct Limits {
     pub post_max_size: i64,
     pub upload_max_filesize: i64,
     pub max_file_uploads: i64,
-    pub max_input_vars: i64,
-    pub max_input_nesting_level: i64,
+    pub input: input::Limits,
+    /// arg_separator.input
+    pub separators: Vec<u8>,
+    pub display_errors: bool,
     pub max_multipart_body_parts: i64,
     pub file_uploads: bool,
     pub upload_tmp_dir: Option<PathBuf>,
@@ -50,17 +53,24 @@ pub struct Input<'a> {
 
 const STARTUP: &str = "PHP Request Startup: ";
 
+/// Report a limit of [`input`] passed while the request starts.
+fn say(over: Over, limits: &Limits, warnings: &mut Vec<String>) {
+    if matches!(over, Over::Variables(_)) || !limits.display_errors {
+        warnings.push(format!("{STARTUP}{over}"));
+    }
+}
+
 /// Parse everything a request carries into the superglobals' arrays.
 pub fn parse(input: &Input, limits: &Limits) -> Parsed {
     let mut out = Parsed::default();
     if let Some(query) = input.query.filter(|q| !q.is_empty()) {
-        treat_data(&mut out.get, query, b"&", false, limits, &mut out.warnings);
+        treat_data(&mut out.get, query, &limits.separators, false, limits.input, &mut |o| say(o, limits, &mut out.warnings));
     }
     if input.method == "POST" && let Some(ct) = input.content_type {
         post(input, ct, limits, &mut out);
     }
     if let Some(cookie) = input.cookie.filter(|c| !c.is_empty()) {
-        treat_data(&mut out.cookie, cookie, b";", true, limits, &mut out.warnings);
+        treat_data(&mut out.cookie, cookie, b";", true, limits.input, &mut |o| say(o, limits, &mut out.warnings));
     }
     let order = limits.request_order.as_deref().unwrap_or(&limits.variables_order);
     let mut seen = [false; 3];
@@ -91,64 +101,6 @@ fn autoglobal_merge(dest: &mut PhpArray, src: &PhpArray) {
     }
 }
 
-/// The part of a string before its first NUL (what C sees).
-fn c_str(s: &[u8]) -> &[u8] {
-    &s[..s.iter().position(|&c| c == 0).unwrap_or(s.len())]
-}
-
-fn key(bytes: &[u8]) -> Key {
-    Key::from_string(PhpStr::from(bytes))
-}
-
-/// php_url_decode / php_raw_url_decode.
-fn url_decode(s: &[u8], raw: bool) -> Vec<u8> {
-    let mut out = Vec::with_capacity(s.len());
-    let mut i = 0;
-    while i < s.len() {
-        match s[i] {
-            b'+' if !raw => out.push(b' '),
-            b'%' if i + 2 < s.len() && s[i + 1].is_ascii_hexdigit() && s[i + 2].is_ascii_hexdigit() => {
-                let h = |c: u8| (c as char).to_digit(16).unwrap_or(0) as u8;
-                out.push(h(s[i + 1]) << 4 | h(s[i + 2]));
-                i += 2;
-            }
-            c => out.push(c),
-        }
-        i += 1;
-    }
-    out
-}
-
-/// php_default_treat_data() for the query string and cookies: `name=value`
-/// pairs split on `separators`.
-fn treat_data(dest: &mut PhpArray, data: &[u8], separators: &[u8], cookie: bool, limits: &Limits, warnings: &mut Vec<String>) {
-    let mut count = 0;
-    for var in data.split(|c| separators.contains(c)).filter(|v| !v.is_empty()) {
-        let mut var = c_str(var);
-        if cookie {
-            // Leading spaces go, needed for "a=1; b=2".
-            while var.first().is_some_and(|&c| is_space(c)) {
-                var = &var[1..];
-            }
-            if var.is_empty() || var.first() == Some(&b'=') {
-                continue;
-            }
-        }
-        let eq = var.iter().position(|&c| c == b'=');
-        count += 1;
-        if count > limits.max_input_vars {
-            warnings.push(format!("{STARTUP}Input variables exceeded {}. To increase the limit change max_input_vars in php.ini.", limits.max_input_vars));
-            break;
-        }
-        let (name, value) = match eq {
-            Some(e) => (&var[..e], url_decode(&var[e + 1..], cookie)),
-            None => (var, Vec::new()),
-        };
-        let name = if cookie { name.to_vec() } else { url_decode(name, false) };
-        register_variable(dest, &name, Value::str(PhpStr::new(value)), cookie, limits.max_input_nesting_level, warnings);
-    }
-}
-
 /// POST: urlencoded or multipart; anything else is left for php://input.
 fn post(input: &Input, content_type: &[u8], limits: &Limits, out: &mut Parsed) {
     // The type ends at the first of ";, ".
@@ -172,180 +124,18 @@ fn post(input: &Input, content_type: &[u8], limits: &Limits, out: &mut Parsed) {
                     None => (pair, Vec::new()),
                 };
                 count += 1;
-                if count > limits.max_input_vars {
-                    out.warnings.push(format!("{STARTUP}Input variables exceeded {}. To increase the limit change max_input_vars in php.ini.", limits.max_input_vars));
+                if count > limits.input.variables {
+                    say(Over::Variables(limits.input.variables), limits, &mut out.warnings);
                     break;
                 }
                 let name = url_decode(name, false);
-                register_variable(&mut out.post, &name, Value::str(PhpStr::new(value)), false, limits.max_input_nesting_level, &mut out.warnings);
+                if let Err(o) = register_variable(&mut out.post, &name, Value::str(PhpStr::new(value)), false, limits.input.nesting) {
+                    say(o, limits, &mut out.warnings);
+                }
             }
         }
         b"multipart/form-data" => multipart(input.body, content_type, limits, too_big, out),
         _ => {}
-    }
-}
-
-/// php_register_variable_ex(): `name` may be `a[b][]`. `cookie` marks the
-/// cookie array (the first of a name wins).
-pub fn register_variable(dest: &mut PhpArray, name: &[u8], value: Value, cookie: bool, max_nesting: i64, warnings: &mut Vec<String>) {
-    let name = c_str(name);
-    let name = &name[name.iter().position(|&c| c != b' ').unwrap_or(name.len())..];
-    // No spaces or dots in the variable name (up to the first bracket).
-    let mut var = name.to_vec();
-    let mut bracket = None;
-    for (i, c) in var.iter_mut().enumerate() {
-        if *c == b' ' || *c == b'.' {
-            *c = b'_';
-        } else if *c == b'[' {
-            bracket = Some(i);
-            break;
-        }
-    }
-    let base_len = bracket.unwrap_or(var.len());
-    if base_len == 0 {
-        return;
-    }
-    // `index` is a slice of `var`: the key in the current table.
-    let mut index: Option<(usize, usize)> = Some((0, base_len));
-    if let Some(open) = bracket
-        && nesting_exceeded(&var, open, max_nesting)
-    {
-        // Too many levels: the variable goes (PHP says so only when it is
-        // not displaying errors, which the CLI does).
-        dest.remove(&key(&var[..base_len]));
-        return;
-    }
-    let mut table: &mut PhpArray = dest;
-    let mut top = true;
-    if let Some(mut ip) = bracket {
-        loop {
-            ip += 1;
-            let index_s = ip;
-            if ip < var.len() && is_space(var[ip]) {
-                ip += 1;
-            }
-            let new_index: Option<(usize, usize)>;
-            if var.get(ip) == Some(&b']') {
-                new_index = None;
-            } else {
-                match var[ip.min(var.len())..].iter().position(|&c| c == b']') {
-                    None => {
-                        // Not an index: the bracket becomes an underscore and
-                        // the rest is part of the name.
-                        var[index_s - 1] = b'_';
-                        for c in &mut var[index_s..] {
-                            if matches!(*c, b' ' | b'.' | b'[') {
-                                *c = b'_';
-                            }
-                        }
-                        let start = index.map_or(0, |(s, _)| s);
-                        let full = if index.is_some() { Some((start, var.len())) } else { None };
-                        plain_var(table, &var, full, value, cookie && top, name, warnings);
-                        return;
-                    }
-                    Some(rel) => {
-                        let close = ip + rel;
-                        new_index = Some((index_s, close));
-                        ip = close;
-                    }
-                }
-            }
-            // Make (or find) the array at the current index.
-            let k = index.map(|(s, e)| key(c_str(&var[s..e])));
-            if let Some((s, e)) = index
-                && forbidden_name(&var[s..e], name)
-            {
-                return;
-            }
-            let child = match child_array(table, k) {
-                Some(c) => c,
-                None => return,
-            };
-            table = child;
-            top = false;
-            index = new_index;
-            ip += 1;
-            if var.get(ip) == Some(&b'[') {
-                continue;
-            }
-            break;
-        }
-    }
-    plain_var(table, &var, index, value, cookie && top, name, warnings);
-}
-
-/// Whether `a[b][c]...` (the first `[` at `open`) nests deeper than
-/// `max` levels, counting the way the parser walks it.
-fn nesting_exceeded(var: &[u8], open: usize, max: i64) -> bool {
-    let mut ip = open;
-    let mut nest = 0;
-    loop {
-        nest += 1;
-        if nest > max {
-            return true;
-        }
-        ip += 1;
-        if ip < var.len() && is_space(var[ip]) {
-            ip += 1;
-        }
-        if var.get(ip) != Some(&b']') {
-            match var[ip.min(var.len())..].iter().position(|&c| c == b']') {
-                Some(rel) => ip += rel,
-                None => return false,
-            }
-        }
-        ip += 1;
-        if var.get(ip) != Some(&b'[') {
-            return false;
-        }
-    }
-}
-
-fn is_space(c: u8) -> bool {
-    matches!(c, b' ' | b'\t' | b'\n' | b'\x0b' | b'\x0c' | b'\r')
-}
-
-/// php_is_forbidden_variable_name(): mangling must not make `__Host-` or
-/// `__Secure-` out of something that was not.
-fn forbidden_name(mangled: &[u8], pre: &[u8]) -> bool {
-    [&b"__Host-"[..], &b"__Secure-"[..]].iter().any(|p| mangled.starts_with(p) && !pre.starts_with(p))
-}
-
-/// The array under `k` in `table` (appended when `k` is None), made if it
-/// is not one.
-fn child_array(table: &mut PhpArray, k: Option<Key>) -> Option<&mut PhpArray> {
-    let k = match k {
-        Some(k) => k,
-        None => {
-            let next = table.next_key().unwrap_or(0);
-            table.push(Value::array(PhpArray::new())).ok()?;
-            Key::Int(next)
-        }
-    };
-    if !table.get(&k).is_some_and(Value::is_array) {
-        table.insert(k.clone(), Value::array(PhpArray::new()));
-    }
-    table.get_mut(&k).and_then(Value::array_mut)
-}
-
-fn plain_var(table: &mut PhpArray, var: &[u8], index: Option<(usize, usize)>, value: Value, cookie_top: bool, pre: &[u8], _warnings: &mut Vec<String>) {
-    match index {
-        None => {
-            let _ = table.push(value);
-        }
-        Some((s, e)) => {
-            let name = c_str(&var[s..e]);
-            if forbidden_name(name, pre) {
-                return;
-            }
-            let k = key(name);
-            // A cookie of the same name already seen wins (rfc2965: the
-            // more specific path comes first).
-            if cookie_top && table.contains_key(&k) {
-                return;
-            }
-            table.insert(k, value);
-        }
     }
 }
 
@@ -464,8 +254,10 @@ struct Uploads {
 
 impl Uploads {
     fn register(&self, dest: &mut PhpArray, name: &[u8], value: Value, override_protection: bool, limits: &Limits, warnings: &mut Vec<String>) {
-        if override_protection || !self.protected.contains(&normalize_protected(name)) {
-            register_variable(dest, name, value, false, limits.max_input_nesting_level, warnings);
+        if (override_protection || !self.protected.contains(&normalize_protected(name)))
+            && let Err(o) = register_variable(dest, name, value, false, limits.input.nesting)
+        {
+            say(o, limits, warnings);
         }
     }
 }
@@ -552,7 +344,7 @@ fn multipart(body: &[u8], content_type: &[u8], limits: &Limits, too_big: bool, o
     }
     let mut body_parts = limits.max_multipart_body_parts;
     if body_parts < 0 {
-        body_parts = limits.max_input_vars + limits.max_file_uploads;
+        body_parts = limits.input.variables + limits.max_file_uploads;
     }
     let body_parts_limit = body_parts;
     // The boundary.
@@ -686,12 +478,14 @@ fn multipart(body: &[u8], content_type: &[u8], limits: &Limits, too_big: bool, o
         // A normal form field.
         if filename.is_none() && let Some(param) = &param {
             count += 1;
-            if count <= limits.max_input_vars {
-                if !uploads.protected.contains(&normalize_protected(param)) {
-                    register_variable(&mut out.post, param, text(data), false, limits.max_input_nesting_level, &mut out.warnings);
+            if count <= limits.input.variables {
+                if !uploads.protected.contains(&normalize_protected(param))
+                    && let Err(o) = register_variable(&mut out.post, param, text(data), false, limits.input.nesting)
+                {
+                    say(o, limits, &mut out.warnings);
                 }
-            } else if count == limits.max_input_vars + 1 {
-                warn_startup(out, &format!("Input variables exceeded {}. To increase the limit change max_input_vars in php.ini.", limits.max_input_vars));
+            } else if count == limits.input.variables + 1 {
+                say(Over::Variables(limits.input.variables), limits, &mut out.warnings);
             }
             if param.eq_ignore_ascii_case(b"MAX_FILE_SIZE") {
                 let t = String::from_utf8_lossy(data);

@@ -10,7 +10,8 @@ use crate::classes::{Code, MethodFrame};
 use crate::{Closure, Context, Next};
 use p8_bytecode::Function;
 use p8_runtime::ext::Throw;
-use p8_runtime::object::{Class, Native, Object};
+use p8_runtime::gc::Holds;
+use p8_runtime::object::{Class, Native, NativeData, Object};
 use p8_runtime::string::PhpStr;
 use p8_runtime::array::{Key, PhpArray};
 use p8_runtime::value::{Kind, Value};
@@ -68,7 +69,24 @@ impl Clone for ClosureFunc {
 
 /// The closure data of a Closure object.
 pub(crate) fn closure_data(o: &Object) -> Option<&ClosureData> {
-    o.data.as_ref().and_then(|d| d.0.downcast_ref::<ClosureData>())
+    o.native::<ClosureData>()
+}
+
+/// (The code it runs is the context's as much as its own, and its static
+/// variables with it: not listed.)
+impl NativeData for ClosureData {
+    fn holds(&self, out: &mut Holds) {
+        if let Some(this) = &self.this {
+            out.object(this);
+        }
+        if let Ok(captured) = self.captured.try_borrow() {
+            out.values(&*captured);
+        }
+    }
+
+    fn release(&self) {
+        drop(self.captured.take());
+    }
 }
 
 /// What a callable value calls.

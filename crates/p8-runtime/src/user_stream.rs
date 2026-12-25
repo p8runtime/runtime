@@ -16,6 +16,7 @@
 use crate::array::{Key, PhpArray};
 use crate::ext::{Ctx, Throw};
 use crate::object::{CLASS_ABSTRACT, CLASS_ALLOW_DYNAMIC, CLASS_INTERFACE, CLASS_TRAIT, Class, Object, Visibility};
+use crate::room;
 use crate::stream::{Stream, Target};
 use crate::string::PhpStr;
 use crate::value::Value;
@@ -488,12 +489,12 @@ pub fn adopt(ctx: &mut dyn Ctx, resource: &Value) {
     }
 }
 
-/// The request's end: the streams still open close (flushed first), as
-/// PHP frees its resources.
+/// The request's end: the streams still open close (flushed first), the
+/// last opened first, as PHP frees its resources (zend_close_rsrc_list).
 pub fn close_open(ctx: &mut dyn Ctx) -> Result<(), Throw> {
     let Some(st) = ctx.ext_data(KEY).as_mut().and_then(|s| s.downcast_mut::<State>()) else { return Ok(()) };
     let open = std::mem::take(&mut st.open);
-    for o in open.iter().filter_map(Weak::upgrade) {
+    for o in open.iter().rev().filter_map(Weak::upgrade) {
         free(ctx, &o, &mut [])?;
     }
     Ok(())
@@ -678,9 +679,13 @@ pub fn read_all(ctx: &mut dyn Ctx, s: &mut Stream, max: Option<usize>) -> Result
     if let Some(max) = max {
         buf_len = buf_len.min(max);
     }
+    room::ask(ctx, room::Size::string(1, buf_len, 0), room::Kind::MayFail)?;
     loop {
         match read(ctx, &func, s, buf_len - out.len())? {
-            Some(b) if !b.is_empty() => out.extend(b),
+            Some(b) if !b.is_empty() => {
+                room::more(ctx, &mut out, b.len(), room::Kind::MayFail)?;
+                out.extend(b);
+            }
             _ => break,
         }
         if out.len() + STEP / 4 >= buf_len {

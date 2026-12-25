@@ -8,7 +8,8 @@
 
 use crate::writer::{Res, Writer, valid_name};
 use p8_runtime::ext::{Builtin, ClassSpec, Ctx, Throw};
-use p8_runtime::object::{Native, Object};
+use p8_runtime::gc::Holds;
+use p8_runtime::object::{Native, NativeData, Object};
 use p8_runtime::string::PhpStr;
 use p8_runtime::value::Value;
 use std::cell::RefCell;
@@ -33,8 +34,23 @@ struct Open {
 #[derive(Default)]
 pub(crate) struct State(RefCell<Option<Open>>);
 
-pub(crate) fn make_state() -> Rc<dyn std::any::Any> {
+pub(crate) fn make_state() -> Rc<dyn NativeData> {
     Rc::new(State::default())
+}
+
+/// (What it wrote was flushed by `destroy`, which runs before this.)
+impl NativeData for State {
+    fn holds(&self, out: &mut Holds) {
+        if let Ok(open) = self.0.try_borrow()
+            && let Some(Open { sink: Sink::Stream(v), .. }) = &*open
+        {
+            out.value(v);
+        }
+    }
+
+    fn release(&self) {
+        drop(self.0.take());
+    }
 }
 
 /// Move what the writer holds to its sink: the bytes moved, or None

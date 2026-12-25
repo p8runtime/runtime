@@ -6,6 +6,7 @@ use crate::enc::{self, BAD, Enc, Kind, Subst};
 use crate::unicode::{self, Mode, Turkish};
 use p8_runtime::array::{Key, PhpArray};
 use p8_runtime::ext::{Builtin, Ctx, Throw};
+use p8_runtime::room;
 use p8_runtime::string::PhpStr;
 use p8_runtime::value::{Kind as ValueKind, Value};
 
@@ -1518,6 +1519,8 @@ fn mb_str_pad(ctx: &mut dyn Ctx, args: &mut [Value]) -> R {
         0 => (total, 0),
         _ => (total / 2, total - total / 2),
     };
+    // (Its characters' bytes: whole paddings, and part of one.)
+    room::ask(ctx, room::Size::string((l / pad_len).saturating_add(r / pad_len).saturating_add(2), pad.len(), input.len()), room::Kind::MayFail)?;
     let sb = subst(ctx);
     let padding = |n: usize| {
         let mut v = Vec::new();
