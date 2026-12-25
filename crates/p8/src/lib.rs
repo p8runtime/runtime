@@ -679,6 +679,14 @@ impl Isolate {
         self.inner.interrupt_handle()
     }
 
+    /// Every built-in class and how many static properties it has (None:
+    /// it could not be made). An isolate keeps these classes from request
+    /// to request, so each must have none: hosts test their extensions
+    /// with this.
+    pub fn built_in_statics(&mut self) -> Vec<(String, Option<usize>)> {
+        self.inner.built_in_statics()
+    }
+
     /// Start a request whose output goes to `host`. The context borrows the
     /// isolate until it is dropped, which ends the request.
     pub fn new_context<'i>(&'i mut self, host: &'i mut dyn Host) -> Context<'i> {
