@@ -218,15 +218,15 @@ impl<'c> Walk<'c> {
     /// `o` as the type of `other`, a number or a string; None for one that
     /// is no string (it is the greater).
     fn cast(&mut self, o: &Rc<Object>, other: &Value) -> Result<Option<Value>, Halt> {
+        if other.is_str() && o.class.method(b"__tostring").is_none() {
+            return Ok(None);
+        }
         // (Before anything is said or run.)
         let ctx = self.ctx()?;
         if !ctx.registers_lent() {
             return Err(ctx.run_again_lent().into());
         }
         if other.is_str() {
-            if o.class.method(b"__tostring").is_none() {
-                return Ok(None);
-            }
             let method = Value::array(PhpArray::from_list(vec![Value::object(Rc::clone(o)), Value::str("__toString")]));
             return Ok(Some(Value::str(ctx.call(&method, &mut [])?.to_php_string().unwrap_or_else(PhpStr::empty))));
         }
