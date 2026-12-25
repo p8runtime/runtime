@@ -548,9 +548,36 @@ struct Settings {
     router: Option<String>,
     ini: Vec<(String, String)>,
     limit: u64,
-    /// `p8 serve`: each request's log line says how many files it
-    /// compiled from source (none, for a project served from its package).
-    project: bool,
+    /// `p8 serve`: the folder its package is in, which is never served.
+    /// Each request's log line then says how many files it compiled from
+    /// source (none, for a project served from its package).
+    project: Option<PathBuf>,
+}
+
+impl Settings {
+    /// `p8 serve`: whether a request for `vpath` (normalized) is answered
+    /// as if there were nothing there: a hidden name in the path, or a
+    /// link to a hidden file of the served folder or to p8's package. Links
+    /// that leave the folder are followed: whoever made one meant to serve
+    /// what it leads to (Laravel's public/storage). `php -S` hides nothing.
+    fn hides(&self, vpath: &[u8], resolved: &Resolved) -> bool {
+        let Some(package_dir) = &self.project else { return false };
+        if is_hidden(vpath) {
+            return true;
+        }
+        let Some(file) = &resolved.path_translated else { return false };
+        let Ok(file) = p8::canonicalize(to_path(file)) else { return true };
+        file.strip_prefix(&self.docroot).is_ok_and(|inside| is_hidden(inside.as_os_str().as_encoded_bytes())) || p8::canonicalize(package_dir).is_ok_and(|dir| file.starts_with(dir))
+    }
+}
+
+/// Whether a path under the served folder has a name that starts with a
+/// dot (`.env`, `.git/config`). `/.well-known/` (RFC 8615) is public, but
+/// not a hidden name inside it.
+fn is_hidden(path: &[u8]) -> bool {
+    let mut names = path.split(|&c| c == b'/').filter(|name| !name.is_empty()).peekable();
+    names.next_if_eq(&b".well-known".as_slice());
+    names.any(|name| name[0] == b'.')
 }
 
 /// The engine and the server's settings, for workers to run requests with.
@@ -578,7 +605,7 @@ fn settings(config: &Config, host: String, port: u16, docroot: String) -> Settin
     };
     let limit = ini.iter().rev().find(|(n, _)| n == "max_execution_time").and_then(|(_, v)| v.trim().parse::<u32>().ok()).unwrap_or(0);
     LIMIT_SECONDS.store(limit, Ordering::Relaxed);
-    let project = config.project.is_some();
+    let project = config.project.as_ref().and_then(|project| project.package.parent()).map(Path::to_path_buf);
     Settings { platform: Arc::new(platform), host, port, docroot, router: config.router.clone(), ini, limit: u64::from(limit), project }
 }
 
@@ -656,7 +683,7 @@ pub fn run(config: Config) -> i32 {
     }
 
     let settings = settings(&config, host, port, docroot);
-    let workers = if settings.project { config.workers.max(1) } else { 1 };
+    let workers = if settings.project.is_some() { config.workers.max(1) } else { 1 };
     let (tx, rx) = mpsc::channel::<Incoming>();
     let flight = Arc::new(Flight::default());
     let done = Arc::clone(&flight);
@@ -1083,7 +1110,11 @@ impl Server {
         // other workers compile alongside it.
         let compiled = p8::compiled_on_this_thread();
         let vpath = normalize_vpath(req.path.as_deref().unwrap_or_default());
-        let resolved = translate_vpath(self.s.docroot.as_bytes(), vpath);
+        let resolved = translate_vpath(self.s.docroot.as_bytes(), vpath.clone());
+        if self.s.hides(&vpath, &resolved) {
+            self.error_page(incoming, conn, 404);
+            return;
+        }
         let ext = extension(&resolved.vpath).to_ascii_lowercase();
         let is_static = ext != b"php" || resolved.path_translated.is_none();
         let mut carried = None;
@@ -1118,7 +1149,7 @@ impl Server {
             self.log_died(incoming);
             return;
         }
-        let counted = self.s.project.then(|| match p8::compiled_on_this_thread() - compiled {
+        let counted = self.s.project.is_some().then(|| match p8::compiled_on_this_thread() - compiled {
             1 => "1 file compiled from source".to_string(),
             n => format!("{n} files compiled from source"),
         });
