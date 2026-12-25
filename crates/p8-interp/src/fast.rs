@@ -1961,7 +1961,7 @@ impl Context<'_> {
                     // operands.
                     Op::DeclareClass => {
                         ops!(a, b, c, imm);
-                        out!(imm as u16, |cx, _, clo, _, _, at, class| cx.declare_class_ops(clo, at, class));
+                        out!(imm as u16, |cx, regs, clo, _, _, at, class| cx.declare_class_ops(regs, clo, at, class));
                     }
                     Op::DeclareFunction => {
                         ops!(a, b, c, imm);

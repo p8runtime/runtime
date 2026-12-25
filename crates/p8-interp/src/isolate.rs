@@ -437,6 +437,7 @@ impl Isolate {
             class_origins: HashMap::default(),
             defs_by_name: HashMap::default(),
             declared_order: Vec::new(),
+            linking: Vec::new(),
             binding_file: None,
             loader: None,
             included: p8_runtime::fast::HashSet::default(),
@@ -571,6 +572,11 @@ pub struct Context<'i> {
     /// The classes the script declared, in order, each by the name it is
     /// listed by (an alias by its lowercase name): get_declared_classes().
     pub(crate) declared_order: Vec<(PhpStr, Rc<Class>)>,
+    /// The classes whose parent, traits and interfaces are being looked up
+    /// (each one's autoloader may declare more), and the file of each.
+    /// They have their names already and are not to be found by them, as
+    /// PHP's class table holds a class not linked yet.
+    pub(crate) linking: Vec<(Arc<ClassDef>, Rc<str>)>,
     pub(crate) binding_file: Option<Rc<str>>,
     /// Compiles the files `include` runs (the embedder's compiler).
     pub(crate) loader: Option<Rc<dyn Loader>>,
