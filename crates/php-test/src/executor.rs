@@ -99,6 +99,8 @@ pub struct PhptExecutor {
     php: PathBuf,
     limits: Limits,
     loaded_extensions: HashSet<String>,
+    /// Judge a test by its script's second run on one worker.
+    again: bool,
 }
 
 struct Output {
@@ -179,13 +181,14 @@ fn skip_answer(output: &[u8]) -> SkipAnswer {
 }
 
 impl PhptExecutor {
-    pub fn new(php: PathBuf, limits: Limits) -> Self {
+    pub fn new(php: PathBuf, limits: Limits, again: bool) -> Self {
         // Absolute: each test runs in its own directory, and tests start it again.
         let php = std::fs::canonicalize(&php).unwrap_or(php);
         Self {
             php,
             limits,
             loaded_extensions: HashSet::new(),
+            again,
         }
     }
 
@@ -311,6 +314,9 @@ impl PhptExecutor {
         for (name, value) in settings {
             let setting = [name, b"=", &replace(value, b"{PWD}", dir)].concat();
             cmd.arg("-d").arg(std::ffi::OsString::from_vec(setting));
+        }
+        if self.again && section == Section::File {
+            cmd.arg("--again");
         }
         cmd.arg(path).stdin(Stdio::null());
         // The test's stderr goes into its output, in order, as a terminal shows them.
