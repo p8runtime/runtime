@@ -420,6 +420,7 @@ impl Context<'_> {
                                 pending_at!(pc, at);
                             }
                         }
+                        Ctl::Past(n) => pc += usize::from(n),
                         Ctl::Jump(target) => {
                             if back!(target) {
                                 cold!($m);
@@ -448,6 +449,7 @@ impl Context<'_> {
                                 pending_at!(pc, at);
                             }
                         }
+                        Ctl::Past(n) => pc += usize::from(n),
                         Ctl::Jump(target) => {
                             if back!(target) {
                                 // (`out_of_line` raises the interrupt.)

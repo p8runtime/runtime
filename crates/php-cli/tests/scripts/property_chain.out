@@ -1,0 +1,101 @@
+plain: ["leaf",[7,[1,2],14,true],"leaf","leaf"]
+this: ["leaf","leaf","same"]
+itself: ["holder",true,"holder"]
+uninitialised: Error Typed property Leaf::$typed must not be accessed before initialization, line 37
+protected: Error Cannot access protected property Leaf::$hidden, line 43
+plain: ["leaf",[7,[1,2],14,true],"leaf","leaf"]
+this: ["leaf","leaf","same"]
+itself: ["holder",true,"holder"]
+uninitialised: Error Typed property Leaf::$typed must not be accessed before initialization, line 37
+protected: Error Cannot access protected property Leaf::$hidden, line 43
+plain: ["leaf",[7,[1,2],14,true],"leaf","leaf"]
+this: ["leaf","leaf","same"]
+itself: ["holder",true,"holder"]
+uninitialised: Error Typed property Leaf::$typed must not be accessed before initialization, line 37
+protected: Error Cannot access protected property Leaf::$hidden, line 43
+deep: ["next","last",7]
+deep: ["next","last",7]
+deep: ["next","last",7]
+another class: "g"
+another class, quiet: "g"
+another class, this: "g"
+another class: "g"
+another class, quiet: "g"
+another class, this: "g"
+null: [Attempt to read property "c" on null, line 61]null
+null, quiet: "nothing"
+null, this: [Attempt to read property "c" on null, line 36]null
+null: [Attempt to read property "c" on null, line 61]null
+null, quiet: "nothing"
+null, this: [Attempt to read property "c" on null, line 36]null
+an int: [Attempt to read property "c" on int, line 61]null
+an int, quiet: "nothing"
+an int, this: [Attempt to read property "c" on int, line 36]null
+an int: [Attempt to read property "c" on int, line 61]null
+an int, quiet: "nothing"
+an int, this: [Attempt to read property "c" on int, line 36]null
+an array: [Attempt to read property "c" on array, line 61]null
+an array, quiet: "nothing"
+an array, this: [Attempt to read property "c" on array, line 36]null
+an array: [Attempt to read property "c" on array, line 61]null
+an array, quiet: "nothing"
+an array, this: [Attempt to read property "c" on array, line 36]null
+a hook: [get c]"hooked"
+a hook, quiet: [get c]"hooked"
+a hook, this: [get c]"hooked"
+a hook: [get c]"hooked"
+a hook, quiet: [get c]"hooked"
+a hook, this: [get c]"hooked"
+__get: [__get c]"magic c"
+__get, quiet: [__get c]"magic c"
+__get, this: [__get c]"magic c"
+__get: [__get c]"magic c"
+__get, quiet: [__get c]"magic c"
+__get, this: [__get c]"magic c"
+__isset: [__get c]"quiet c"
+__isset, quiet: [__isset c][__get c]"quiet c"
+__isset, this: [__get c]"quiet c"
+__isset: [__get c]"quiet c"
+__isset, quiet: [__isset c][__get c]"quiet c"
+__isset, this: [__get c]"quiet c"
+no such property: [Undefined property: stdClass::$c, line 61]null
+no such property, quiet: "nothing"
+no such property, this: [Undefined property: stdClass::$c, line 36]null
+no such property: [Undefined property: stdClass::$c, line 61]null
+no such property, quiet: "nothing"
+no such property, this: [Undefined property: stdClass::$c, line 36]null
+a dynamic property: "dynamic"
+a dynamic property, quiet: "dynamic"
+a dynamic property, this: "dynamic"
+a dynamic property: "dynamic"
+a dynamic property, quiet: "dynamic"
+a dynamic property, this: "dynamic"
+a hooked holder: [get b]"from hook"
+a hooked holder, quiet: [get b]"from hook"
+a hooked holder: [get b]"from hook"
+a hooked holder, quiet: [get b]"from hook"
+a magic holder: [__get b]"made"
+a magic holder, quiet: [__get b]"made"
+a magic holder: [__get b]"made"
+a magic holder, quiet: [__get b]"made"
+null itself: [Attempt to read property "b" on null, line 61][Attempt to read property "c" on null, line 61]null
+undefined variable: [Undefined variable $nothing, line 105][Attempt to read property "b" on null, line 105][Attempt to read property "c" on null, line 105]null
+second unset: [Undefined property: Leaf::$c, line 61][Undefined property: Leaf::$c, line 36][null,null,"nothing"]
+first unset: [Undefined property: Holder::$b, line 61][Attempt to read property "c" on null, line 61]["nothing",null]
+references: ["through","through"]
+reference changed: ["changed","changed"]
+ghost: [init lazy]["lazy","lazy","lazy"]
+proxy: [proxy lazy]["lazy","lazy","lazy"]
+lazy holder: [init holder]["in lazy","in lazy"]
+destroyed after the read: [make][gone temporary]"temporary"
+destroyed after the read: [make][gone temporary]"temporary"
+destroyed after the read: [make][gone temporary]"temporary"
+a holder made for it: [read]"fresh"
+a holder made for it: [read]"fresh"
+a holder made for it: [read]"fresh"
+a destructor at the write: [swap][swap][swap]["before","swapped 0","swapped 0","swapped 1","swapped 1","swapped 2"]
+a copy: [[1,2,3],[1,2]]
+branches: "leaf+leaf+leaf+leaf+leaf+leaf+leaf+leaf-leaf-"
+a generator: ["firstholder","secondholder","thirdholder"]
+done
+[gone g][gone fresh][gone fresh][gone fresh]

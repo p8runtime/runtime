@@ -19,7 +19,7 @@
 
 use super::*;
 use crate::fast::{Src, WINDOW, Wrote, clear, copied, identical_rest, is_owner, is_set, isset_elem, loose_eq_rest, owner_write, put, put_var, read_ref, ref_object, set_int_elem, test, truth, write_ref};
-use crate::sites::{Plain, PropSite, cached_prop, dynamic_prop, plain_slot, refill_prop, typed_write};
+use crate::sites::{Pair, Plain, PropSite, cached_pair, cached_prop, dynamic_prop, plain_slot, refill_prop, typed_write};
 use p8_bytecode::insn::args;
 use p8_bytecode::insn::kind::Kind;
 use p8_bytecode::insn::kinds::*;
@@ -32,6 +32,9 @@ pub(crate) enum Ctl {
     Next(bool),
     /// Go past the next instruction too (the `Free` of an UNUSED result).
     Skip(bool),
+    /// Go this many instructions on (a pair done as one); nothing was
+    /// released.
+    Past(u8),
     /// Go to the target (a backward one is where an interrupt is noticed).
     Jump(u32),
     /// Return this value from the frame (`ret!` in the loop: the caller's
@@ -594,6 +597,41 @@ pub(crate) fn fetch_prop<S: spec::FetchProp>(hx: Hx, args::FetchProp { dst, obj,
     let released = match found {
         Some(v) => put(&mut hx.w[r(dst)], v),
         None => match fetch_prop_miss(hx.w, hx.clo, hx.top, dst, if this { p8_bytecode::THIS } else { obj as Reg }, site) {
+            Some(released) => released,
+            None => return Ctl::Cold,
+        },
+    };
+    Ctl::Next(released)
+}
+
+/// `$a->b->c` (FETCH_PROP_PAIR): both reads when their entries answer, the
+/// object between them neither copied nor released, and past the second
+/// read (and the Free of `tmp`, which stays undefined). Only while neither
+/// register holds memory: a value either read would release may have a
+/// destructor, which runs between the two. Anything else is the first read
+/// alone, as `fetch_prop` does it, and the loop goes on with the second.
+#[inline(always)]
+pub(crate) fn fetch_prop_pair<S: spec::FetchPropPair>(hx: Hx, args::FetchPropPair { dst, obj, tmp, site, then }: args::FetchPropPair) -> Ctl {
+    let this = S::Obj::ID == THIS;
+    let found = match (hx.clo.props.get(site as usize), hx.clo.props.get(then as usize)) {
+        (Some(first), Some(second)) if hx.w[r(tmp)].is_plain() && hx.w[r(dst)].is_plain() => match if this { hx.top.this.as_ref() } else { hx.w[r(obj)].as_object() } {
+            Some(o) => cached_pair(first.get(), second.get(), o, || hx.top.scope.as_ref()),
+            None => None,
+        },
+        _ => None,
+    };
+    let released = match found {
+        Some(Pair::Both(v)) => {
+            // (Both registers are plain: neither store releases anything.)
+            let _ = put(&mut hx.w[r(dst)], v);
+            if dst == tmp {
+                return Ctl::Past(2);
+            }
+            let _ = clear(&mut hx.w[r(tmp)]);
+            return Ctl::Past(3);
+        }
+        Some(Pair::First(v)) => put(&mut hx.w[r(tmp)], v),
+        None => match fetch_prop_miss(hx.w, hx.clo, hx.top, tmp, if this { p8_bytecode::THIS } else { obj as Reg }, site) {
             Some(released) => released,
             None => return Ctl::Cold,
         },
