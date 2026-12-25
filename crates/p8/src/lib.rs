@@ -695,8 +695,17 @@ impl Isolate {
     /// Keep the classes a request links for the next one that declares the
     /// same: for a server's worker, before any request. (Not one that runs
     /// a router script, whose request hands its arrays on to the next.)
+    ///
+    /// When a PHP file that already ran is replaced by one with other code,
+    /// the next request links its classes again, once; a file written for
+    /// the first time (a template compiled when first shown) costs nothing.
     pub fn keep_classes(&mut self) {
         self.inner.keep_classes();
+    }
+
+    /// How many linked classes this isolate keeps now.
+    pub fn kept_classes(&self) -> usize {
+        self.inner.kept_classes()
     }
 
     /// Every built-in class and how many static properties it has (None:

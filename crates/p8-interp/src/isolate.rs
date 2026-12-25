@@ -305,6 +305,11 @@ impl Isolate {
         self.kept.keep = true;
     }
 
+    /// How many linked classes are kept.
+    pub fn kept_classes(&self) -> usize {
+        self.kept.linked()
+    }
+
     /// Let go of what was made of the code run so far (the classes kept,
     /// the literals): some of it is no longer what its file has. (Nothing
     /// of a changed file is ever found again; this is for the memory.)

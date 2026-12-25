@@ -86,6 +86,10 @@ impl Kept {
         &self.codes
     }
 
+    pub(crate) fn linked(&self) -> usize {
+        self.linked
+    }
+
     /// The index of `func`, and whether it is new.
     pub(crate) fn add_code(&mut self, func: Arc<Function>) -> (u32, bool) {
         let next = self.codes.len() as u32;

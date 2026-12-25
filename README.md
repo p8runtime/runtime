@@ -28,6 +28,11 @@ Links are followed, including ones that lead out of the folder, as Laravel's
 `public/storage` does. A link to a hidden file inside the folder, or to p8's
 package, is not served.
 
+Each `p8 serve` worker keeps the classes it has set up for its next requests.
+When a PHP file that already ran is replaced by one with other code, the
+request after that sets them up again, once; a new file (a template compiled
+when it is first shown) costs nothing.
+
 `p8 -S` is PHP's development server and hides nothing, as in PHP.
 
 ## Test
