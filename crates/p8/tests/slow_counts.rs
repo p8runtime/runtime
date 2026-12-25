@@ -682,6 +682,48 @@ fn misses_run_out_of_line_on_their_operands() {
     assert_eq!(out, "910 20 40 20 20 0");
 }
 
+/// Arrays and objects compared, element by element and property by
+/// property, as a condition and as a value: inline, for nothing in them has
+/// to be cast. (An object beside a number, or one with a `__toString()`
+/// beside a string, is cast: its notice or its code runs out of line.)
+#[test]
+fn arrays_and_objects_are_compared_in_the_loop() {
+    let out = flat(
+        "class P { public $v = 1; public $w = ['x' => [1]]; }
+         $a = [1, ['k' => [2]]]; $b = $a; $b[1]['k'][] = 3; array_pop($b[1]['k']); $c = $a; $r = &$c;
+         $p = new P; $q = new P; $d = (object) ['x' => 1]; $e = (object) ['x' => 1]; $t = 0;
+         for ($i = 0; $i < $n; $i++) {
+             if ($a == $b) $t++;
+             if ($a === $b) $t++;
+             if (!($a < $b)) $t++;
+             if ($a <= $b) $t++;
+             if ($r == $b) $t++;
+             if ($a != $p) $t++;
+             if ($p == $q) $t++;
+             if ($d == $e) $t++;
+             if ($p != $d) $t++;
+             if ($p == true) $t++;
+             if ($p != 'str') $t++;
+             if ($p > 'str') $t++;
+             $x = $a == $b; $y = $p == $q; $z = $p != 'str';
+             $t += $x + $y + $z;
+         }
+         echo $t / $n;",
+    );
+    assert_eq!(out, "15");
+}
+
+/// Those that are cast, a condition each: one instruction out of line.
+#[test]
+fn an_object_cast_to_compare_it_leaves_the_loop_once() {
+    let body = "class S { function __toString(): string { return '5'; } }
+         $s = new S; $list = [$s]; $five = ['5']; $t = 0;
+         for ($i = 0; $i < $n; $i++) { if ($s == '5') $t++; if ($list == $five) $t++; }
+         echo $t / $n;";
+    let (a, b) = (run(body, 20), run(body, 120));
+    assert_eq!((a.0.as_str(), b.1 - a.1), ("2", 2 * 100));
+}
+
 /// The tenth batch (#376), each iteration: `.` of a Stringable (both
 /// sides, a literal on either) and in an interpolated string, `K + $a` and
 /// `$a + K` of arrays (a union, not symmetric), `-` and `*` of numeric
