@@ -1,7 +1,7 @@
 traits 121311 
-Deprecated: Calling static trait method T::up is deprecated, it should only be called on a class using the trait in Standard input code on line 16
+Deprecated: Calling static trait method T::up is deprecated, it should only be called on a class using the trait in %s on line 16
 1
-Deprecated: Calling static trait method T::up is deprecated, it should only be called on a class using the trait in Standard input code on line 16
+Deprecated: Calling static trait method T::up is deprecated, it should only be called on a class using the trait in %s on line 16
 24
 instances 11 12 11 13
 aliases 121121
@@ -37,7 +37,7 @@ anonymous 12
 private alias 112
 parent 10230
 fresh copy 
-Deprecated: Calling static trait method T::up is deprecated, it should only be called on a class using the trait in Standard input code on line 60
+Deprecated: Calling static trait method T::up is deprecated, it should only be called on a class using the trait in %s on line 60
 1
 22 22 called at once
 11u11
