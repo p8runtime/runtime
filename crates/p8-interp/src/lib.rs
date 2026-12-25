@@ -6213,7 +6213,11 @@ impl Context<'_> {
                 let r = ops::binary(op, &old, &val, &mut self.diags);
                 self.report_diags();
                 let new = r.map_err(|e| self.op_error(e))?;
-                arr.insert(key.clone(), new.clone());
+                // Through the reference the element holds, as `=` writes.
+                match arr.get(key).and_then(Value::as_reference) {
+                    Some(cell) => *cell.borrow_mut() = new.clone(),
+                    None => arr.insert(key.clone(), new.clone()),
+                }
                 new
             }
             // A level on the way: its element (made null if missing),
