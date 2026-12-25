@@ -898,6 +898,17 @@ pub fn rotate_quarter(im: &Img, quarters: i32) -> Img {
     out
 }
 
+/// The size of a `w` by `h` image turned by `degrees`: libgd's bounding
+/// box (the width comes out one less than the height's formula). A quarter
+/// turn's is not this, but has no more pixels than the image.
+pub fn rotated_size(w: i32, h: i32, degrees: f64) -> (i32, i32) {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let (w, h) = (f64::from(w), f64::from(h));
+    let nw = ((w * cos.abs() + h * sin.abs()).floor() as i32 - 1).max(1);
+    let nh = ((w * sin.abs() + h * cos.abs()).floor() as i32).max(1);
+    (nw, nh)
+}
+
 /// gdImageRotateInterpolated: any angle, bilinear, on a truecolor result.
 pub fn rotate(src: &Img, degrees: f64, bg: i32) -> Img {
     let mut s = src.clone();
@@ -915,11 +926,8 @@ pub fn rotate(src: &Img, degrees: f64, bg: i32) -> Img {
         return out;
     }
     let rad = degrees.to_radians();
-    let (sin, cos) = rad.sin_cos();
     let (sw, sh) = (s.w, s.h);
-    // libgd's bounding box: the width comes out one less than the height's formula.
-    let nw = ((f64::from(sw) * cos.abs() + f64::from(sh) * sin.abs()).floor() as i32 - 1).max(1);
-    let nh = ((f64::from(sw) * sin.abs() + f64::from(sh) * cos.abs()).floor() as i32).max(1);
+    let (nw, nh) = rotated_size(sw, sh, degrees);
     let mut out = Img::new(nw, nh, true);
     out.save_alpha = true;
     out.blend = false;

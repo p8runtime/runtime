@@ -10,6 +10,7 @@ use p8_runtime::array::{Key, PhpArray};
 use p8_runtime::ext::{Builtin, Ctx, Fault, FastBuiltin, Throw};
 use p8_runtime::input::{self, url_decode};
 use p8_runtime::lent;
+use p8_runtime::room;
 use p8_runtime::string::PhpStr;
 use p8_runtime::value::{Kind, Value};
 use std::cmp::Ordering;
@@ -564,7 +565,7 @@ fn chunk_split(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
         return Err(ctx.throw("ValueError", "chunk_split(): Argument #2 ($length) must be greater than 0".into()));
     }
     let sep = if args.len() > 2 { str_arg(args, 2) } else { PhpStr::from("\r\n") };
-    let mut out = Vec::new();
+    let mut out = room::string(ctx, s.len().div_ceil(len as usize), sep.len(), s.len(), room::Kind::MayFail)?;
     for c in s.as_bytes().chunks(len as usize) {
         out.extend_from_slice(c);
         out.extend_from_slice(sep.as_bytes());
@@ -586,7 +587,15 @@ fn wordwrap(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
     }
     let (text, br) = (s.as_bytes(), brk.as_bytes());
     let width = width.max(0) as usize;
-    // php's general algorithm.
+    // php's general algorithm, and what it allocates for a break of
+    // several bytes or a forced cut (each line's break).
+    if br.len() > 1 || cut {
+        let (n, each, more) = match text.len().checked_div(width) {
+            Some(lines) => (lines + 1, br.len(), text.len()),
+            None => (text.len(), br.len().saturating_add(1), 0),
+        };
+        room::ask(ctx, room::Size::string(n, each, more), room::Kind::MayFail)?;
+    }
     let mut out = Vec::with_capacity(text.len());
     let (mut last_start, mut last_space) = (0usize, 0usize);
     let mut current = 0;

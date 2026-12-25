@@ -135,7 +135,14 @@ impl Run<'_> {
         let sink = handle(&self.this).st.borrow().write.clone();
         match sink {
             Sink::Stdout => self.cx.borrow_mut().echo(data),
-            Sink::Return => self.status.borrow_mut().body.extend_from_slice(data),
+            Sink::Return => {
+                let mut s = self.status.borrow_mut();
+                let room = p8_runtime::room::more(&mut **self.cx.borrow_mut(), &mut s.body, data.len(), p8_runtime::room::Kind::MustSucceed);
+                match room {
+                    Ok(()) => s.body.extend_from_slice(data),
+                    Err(t) => s.thrown = Some(t),
+                }
+            }
             Sink::File(v) => {
                 if !self.write_stream(&v, data) {
                     self.fail(23, "Failure writing output to destination");

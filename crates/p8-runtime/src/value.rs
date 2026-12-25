@@ -759,15 +759,19 @@ impl Value {
     }
 
     /// Append to the string, as `.=` does (in place when it is the only
-    /// holder). False, nothing done, when this is not a string.
+    /// holder). False, nothing done, when this is not a string, or a big
+    /// one that has no room for them (`room::append` makes it).
     pub fn str_push(&mut self, bytes: &[u8]) -> bool {
         match &mut self.0 {
             Repr::Str(s) => {
+                if !s.may_append(bytes.len()) {
+                    return false;
+                }
                 s.push_bytes(bytes);
                 true
             }
             // (One new string of both, as a shared one's append.)
-            Repr::IStr(s) => {
+            Repr::IStr(s) if s.len() + bytes.len() < crate::room::BIG => {
                 self.0 = Repr::Str(Handle::new(PhpStr::concat(s.as_bytes(), bytes)));
                 true
             }
