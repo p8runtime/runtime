@@ -124,6 +124,7 @@ fn declare(
         properties: props,
         slots,
         methods: table,
+        deprecated_methods: Vec::new(),
         constants,
         statics: Default::default(),
         property_order,
@@ -408,9 +409,7 @@ pub(crate) fn declare_spec(
             );
         }
     }
-    if class.methods.values().any(|m| m.deprecation.is_some()) {
-        class.flags |= p8_runtime::object::CLASS_DEPRECATED_METHODS;
-    }
+    class.deprecated_methods = class.methods.values().filter(|m| m.deprecation.is_some()).cloned().collect();
 }
 
 /// What calling builtin method `class::method` raises if PHP declares it

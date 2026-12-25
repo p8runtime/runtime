@@ -5172,6 +5172,7 @@ impl Context<'_> {
                     properties: Vec::new(),
                     slots: p8_runtime::object::Slots::default(),
                     methods: p8_runtime::object::Methods::new(&self.isolate.names),
+                    deprecated_methods: Vec::new(),
                     constants: p8_runtime::object::Constants::default(),
                     statics: Default::default(),
                     property_order: Vec::new(),
@@ -5251,7 +5252,7 @@ impl Context<'_> {
         let Some(scope) = scope.filter(|_| name.as_bytes().first() != Some(&b'$')) else {
             return self.run_native(native, this, args);
         };
-        if scope.flags & p8_runtime::object::CLASS_DEPRECATED_METHODS != 0 {
+        if !scope.deprecated_methods.is_empty() {
             self.method_deprecated(scope, name)?;
         }
         let method = Some((name.clone(), scope.name.clone(), this.cloned()));

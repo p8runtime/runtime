@@ -190,7 +190,7 @@ impl Context<'_> {
     /// The error handler has it before the method runs; Err when it throws.
     #[cold]
     pub(crate) fn method_deprecated(&mut self, scope: &Class, name: &PhpStr) -> Result<(), Throw> {
-        let Some(message) = scope.method(&name.as_bytes().to_ascii_lowercase()).and_then(|m| m.deprecation.clone()) else { return Ok(()) };
+        let Some(message) = scope.deprecated_methods.iter().find(|m| m.name == *name).and_then(|m| m.deprecation.clone()) else { return Ok(()) };
         self.diags.push(p8_runtime::ops::Diag::Deprecated(message.to_string()));
         self.report_diags();
         if self.pending_errors.is_empty() || self.isolate.regs.is_empty() {
@@ -786,6 +786,7 @@ impl Context<'_> {
             properties,
             slots,
             methods,
+            deprecated_methods: Vec::new(),
             constants,
             statics,
             property_order,
