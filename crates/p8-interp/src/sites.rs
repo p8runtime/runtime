@@ -314,8 +314,12 @@ mod grow {
     pub(crate) struct GrowOnly<T>(Vec<T>);
 
     impl<T> GrowOnly<T> {
-        pub(crate) const fn new() -> Self {
-            GrowOnly(Vec::new())
+        /// A new table of `n` entries, each `entry`.
+        pub(crate) fn filled(n: usize, entry: &T) -> Self
+        where
+            T: Clone,
+        {
+            GrowOnly(vec![entry.clone(); n])
         }
 
         /// One more entry, at the end.
@@ -355,10 +359,19 @@ impl Context<'_> {
     /// made when it is first resolved, not now (most of a large
     /// application's functions are never called in a request). Returns
     /// its index in `closures` (and `codes`).
+    /// Code the isolate kept from an earlier request has its index still.
     pub(crate) fn add_code(&mut self, func: Arc<Function>) -> u32 {
-        self.codes.push(func);
-        self.closures.push(Rc::clone(&self.isolate.unbuilt));
-        (self.closures.len() - 1) as u32
+        let (index, new) = self.isolate.kept.add_code(func);
+        if new {
+            self.closures.push(Rc::clone(&self.isolate.unbuilt));
+        }
+        index
+    }
+
+    /// The compiled code at each index of `closures`, made or not.
+    #[inline(always)]
+    pub(crate) fn codes(&self) -> &[Arc<Function>] {
+        self.isolate.kept.codes()
     }
 
     /// The closure at `i`, made now if this is its first use. Every way
@@ -366,9 +379,9 @@ impl Context<'_> {
     /// frame, a callable) goes through here, so `fast` only ever finds
     /// made ones at the indices its call sites cached.
     pub(crate) fn closure_at(&mut self, i: u32) -> Rc<Closure> {
-        let (codes, isolate) = (&self.codes, &*self.isolate);
+        let isolate = &*self.isolate;
         let made = self.closures.made_at(i as usize, &isolate.unbuilt, || {
-            let made = Closure::new(Arc::clone(&codes[i as usize]), isolate);
+            let made = Closure::new(Arc::clone(&isolate.kept.codes()[i as usize]), isolate);
             made.index.set(i);
             made
         });
@@ -1407,7 +1420,7 @@ mod tests {
     #[test]
     fn a_made_entry_of_a_code_table_is_never_replaced() {
         let stand_in = Rc::new("not made");
-        let mut table = super::GrowOnly::new();
+        let mut table = super::GrowOnly::filled(0, &stand_in);
         table.push(Rc::clone(&stand_in));
         table.push(Rc::clone(&stand_in));
         let first = Rc::clone(table.made_at(1, &stand_in, || Rc::new("made")));
@@ -1456,7 +1469,7 @@ mod tests {
         cx.declare_classes(&program.classes);
         assert_eq!(cx.run_main(Arc::clone(&program.main)), 0);
         let made = |name: &str| {
-            let i = cx.codes.iter().position(|c| c.name.as_bytes().eq_ignore_ascii_case(name.as_bytes())).unwrap_or_else(|| panic!("{name} declared"));
+            let i = cx.codes().iter().position(|c| c.name.as_bytes().eq_ignore_ascii_case(name.as_bytes())).unwrap_or_else(|| panic!("{name} declared"));
             !Rc::ptr_eq(&cx.closures[i], &cx.isolate.unbuilt)
         };
         for name in ["called", "by_name", "used", "as_callable"] {

@@ -697,7 +697,7 @@ fn os_unserialize(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]) -> R
     if !bytes.starts_with(b"x:") {
         return Err(bad(ctx, 0));
     }
-    let mut u = crate::serial::Unserializer::new(bytes);
+    let mut u = crate::serial::Unserializer::new(ctx, bytes);
     u.seek(2);
     let count = match u.value(ctx)?.ok().and_then(|v| v.as_int()) {
         Some(n) if n >= 0 => n,
@@ -1023,7 +1023,7 @@ fn dll_unserialize(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]) -> 
         return Ok(Value::NULL);
     }
     let bad = |ctx: &mut dyn Ctx, at: usize| ctx.throw("UnexpectedValueException", format!("Error at offset {at} of {} bytes", bytes.len()));
-    let mut u = crate::serial::Unserializer::new(bytes);
+    let mut u = crate::serial::Unserializer::new(ctx, bytes);
     let flags = match u.value(ctx)?.ok().and_then(|v| v.as_int()) {
         Some(f) => f,
         None => return Err(bad(ctx, 0)),

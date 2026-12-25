@@ -1,0 +1,14 @@
+APP_NAME=Pages
+APP_ENV=production
+APP_KEY=
+APP_DEBUG=false
+APP_URL=http://pages.test
+APP_LOCALE=en
+APP_FALLBACK_LOCALE=en
+LOG_CHANNEL=single
+LOG_LEVEL=warning
+DB_CONNECTION=sqlite
+SESSION_DRIVER=database
+SESSION_LIFETIME=120
+CACHE_STORE=database
+QUEUE_CONNECTION=database

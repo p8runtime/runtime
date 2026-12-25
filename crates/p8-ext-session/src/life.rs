@@ -337,7 +337,7 @@ fn set_var(s: &Shared, name: Vec<u8>, value: Value) {
 fn decode_with(ctx: &mut dyn Ctx, s: &Shared, ser: Serializer, data: &[u8]) -> Res<bool> {
     match ser {
         Serializer::PhpSerialize => {
-            let mut r = Reader::new(data);
+            let mut r = Reader::new(ctx, data);
             let value = r.value(ctx)?;
             let result = value.is_ok();
             let mut value = value.unwrap_or(Value::NULL);
@@ -353,7 +353,7 @@ fn decode_with(ctx: &mut dyn Ctx, s: &Shared, ser: Serializer, data: &[u8]) -> R
             Ok(result || data.is_empty())
         }
         Serializer::PhpBinary => {
-            let mut r = Reader::new(data);
+            let mut r = Reader::new(ctx, data);
             let mut p = 0;
             let mut ok = true;
             while p < data.len() {
@@ -380,7 +380,7 @@ fn decode_with(ctx: &mut dyn Ctx, s: &Shared, ser: Serializer, data: &[u8]) -> R
             Ok(ok)
         }
         Serializer::Php => {
-            let mut r = Reader::new(data);
+            let mut r = Reader::new(ctx, data);
             let mut p = 0;
             let mut ok = true;
             while p < data.len() {
