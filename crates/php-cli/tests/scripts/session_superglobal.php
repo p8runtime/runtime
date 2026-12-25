@@ -1,7 +1,7 @@
 <?php
 // $_SESSION is the session's own array: the same from every scope, and
 // what is written is what it holds when the session is written.
-ob_start();
+ob_start(); ini_set('session.use_strict_mode', '0');
 ini_set('session.gc_probability', '0');
 ini_set('session.cache_limiter', '');
 $dir = sys_get_temp_dir() . '/p8_session_sg_' . getmypid();

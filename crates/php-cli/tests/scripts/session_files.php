@@ -1,7 +1,7 @@
 <?php
 // The files handler: strict mode, regenerating the id, a save path with a
 // depth and a mode, garbage collection by age, and the failures.
-ob_start();
+ob_start(); ini_set('session.use_strict_mode', '0');
 ini_set('session.gc_probability', '0');
 ini_set('session.cache_limiter', '');
 $dir = sys_get_temp_dir() . '/p8_session_files_' . getmypid();

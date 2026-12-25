@@ -638,3 +638,34 @@ echo $sum, ' ', count($words), ' ', total($shapes, fn(Shape $s) => $s->area());"
     eprintln!("resident: {warm} KiB after 500 requests, {after} KiB after 2,000");
     assert!(after <= warm + 4096, "resident memory grew from {warm} KiB to {after} KiB over 1,500 requests");
 }
+
+/// The cookie of a new session, under `p8 serve` and `p8 -S`: PHP 8.6's
+/// defaults (a made-up id is replaced; HttpOnly; SameSite=Lax), each turned
+/// off by `-d` and by session_start()'s options. The expected headers are
+/// what `php -S` of PHP 8.6.1 sends for the same script and settings.
+#[test]
+fn a_session_cookie_has_php_8_6_s_defaults() {
+    let script = "<?php session_id('made-up'); session_start(isset($_GET['off']) ? ['use_strict_mode' => 0, 'cookie_httponly' => 0, 'cookie_samesite' => ''] : []);
+echo session_id(); session_destroy();";
+    let dir = site("session_cookie", &[("index.php", script)]);
+    let doc = dir.to_str().expect("utf-8");
+    let start = |extra: &[&str]| {
+        let mut built_in = Command::new(env!("CARGO_BIN_EXE_p8"));
+        built_in.args(["-S", "127.0.0.1:0", "-t", doc]).args(extra);
+        [Serve::start_with(&dir, extra), Serve::spawn(built_in)]
+    };
+    let cookie = |port: u16, path: &str| {
+        let (head, id, _) = fetch(port, path);
+        let cookies: Vec<&str> = head.lines().filter(|l| l.starts_with("Set-Cookie: ")).collect();
+        assert_eq!(cookies.len(), 1, "{head}");
+        (cookies[0].replace(&id, "ID"), id == "made-up")
+    };
+    let off = ("Set-Cookie: PHPSESSID=ID; path=/".to_string(), true);
+    for serve in start(&[]) {
+        assert_eq!(cookie(serve.port, "/index.php"), ("Set-Cookie: PHPSESSID=ID; path=/; HttpOnly; SameSite=Lax".to_string(), false));
+        assert_eq!(cookie(serve.port, "/index.php?off=1"), off);
+    }
+    for serve in start(&["-d", "session.use_strict_mode=0", "-d", "session.cookie_httponly=0", "-d", "session.cookie_samesite="]) {
+        assert_eq!(cookie(serve.port, "/index.php"), off);
+    }
+}
