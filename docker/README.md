@@ -42,6 +42,11 @@ package written on your own machine is not copied in.
   `/app/.p8/package` and the application can write its uploads.
 - `--listen 0.0.0.0:8000` is needed: `p8 serve` listens on `127.0.0.1:8000`
   by default, which nothing outside the container can reach.
+- Every file in the served folder is public, except names that start with a
+  dot (`.env`, `.git/`, `.p8/`) outside `/.well-known/`. If the project has a
+  public folder of its own (Laravel's `public/`), serve that one, with the
+  whole project compiled into its package: `p8 compile /app --package
+  /app/public/.p8/package`, then `serve /app/public`.
 - To stop it, press Ctrl-C or run `docker stop`.
 
 ## 3. What `p8 compile` in the image buys
