@@ -1255,6 +1255,28 @@ foreach (['parse_str', 'mb_parse_str'] as $f) {
     }
 }
 
+/// unserialize() keeps to unserialize_max_depth in a request too.
+#[test]
+fn unserialize_keeps_to_its_maximum_depth_in_a_request() {
+    let read = r#"<?php
+ini_set('display_errors', 0);
+function levels($v) { $n = 0; while (is_array($v)) { $n++; $v = reset($v); } return $n; }
+echo json_encode(levels(unserialize(file_get_contents('php://input')))), ' ', strlen(error_get_last()['message'] ?? '') > 0 ? 'refused' : 'read';
+"#;
+    let dir = site("max_depth", &[("read.php", read), ("page.php", "<?php echo 'page';")]);
+    let serve = Serve::start_with(&dir, &["--workers", "2"]);
+    for (levels, expected) in [(4096, "4096 read"), (4097, "0 refused"), (200_000, "0 refused")] {
+        let body = format!("{}i:1;{}", "a:1:{i:0;".repeat(levels), "}".repeat(levels));
+        let mut stream = TcpStream::connect(("127.0.0.1", serve.port)).expect("connect");
+        stream.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+        write!(stream, "PUT /read.php HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).expect("send");
+        assert_eq!(fetch(serve.port, "/page.php").1, "page");
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).expect("a whole response");
+        assert_eq!(text(&response).split_once("\r\n\r\n").expect("a head and a body").1, expected, "{levels} levels");
+    }
+}
+
 /// No built-in class of any extension p8 loads has a static property: a
 /// worker keeps these classes from request to request, and what one
 /// request wrote to a static property the next would read.
