@@ -20,6 +20,7 @@ use gd::{Img, argb};
 use p8_runtime::array::{Key, PhpArray};
 use p8_runtime::ext::{Builtin, ClassSpec, Constant, Ctx, Extension, Registry, Throw};
 use p8_runtime::object::{CLASS_FINAL, CLASS_NOT_SERIALIZABLE, CLASS_UNCLONEABLE, Native, Object};
+use p8_runtime::room;
 use p8_runtime::value::Value;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -277,6 +278,26 @@ fn imagetypes(_: &mut dyn Ctx, _: &mut [Value]) -> R {
 
 // ---- creating ----
 
+/// Room for an image of `w` by `h` pixels, asked for before it is made
+/// (PHP makes it a row at a time, so the limit is passed by one row).
+fn ask_pixels(ctx: &mut dyn Ctx, w: i64, h: i64) -> Result<(), Throw> {
+    let pixels = usize::try_from(w).unwrap_or(0).saturating_mul(usize::try_from(h).unwrap_or(0));
+    room::ask(ctx, room::Size { n: pixels, each: size_of::<i32>(), extra: 0 }, room::Kind::MayFail)
+}
+
+/// The image `data` holds, its pixels asked for first; None when it is not
+/// one, or is of more pixels than an image has.
+fn decode(ctx: &mut dyn Ctx, format: Format, data: &[u8]) -> Result<Option<Img>, Throw> {
+    if let Some((w, h)) = codec::size(format, data) {
+        let (w, h) = (i64::from(w), i64::from(h));
+        if w * h > (1 << 28) {
+            return Ok(None);
+        }
+        ask_pixels(ctx, w, h)?;
+    }
+    Ok(codec::decode(format, data))
+}
+
 fn create(ctx: &mut dyn Ctx, args: &[Value], tc: bool) -> R {
     let (w, h) = (int(args, 0), int(args, 1));
     if w <= 0 || w >= i64::from(i32::MAX) {
@@ -290,6 +311,7 @@ fn create(ctx: &mut dyn Ctx, args: &[Value], tc: bool) -> R {
         ctx.warn(&format!("{f}(): Product of memory allocation multiplication would exceed INT_MAX, failing operation gracefully\n"));
         return Ok(Value::FALSE);
     }
+    ask_pixels(ctx, w, h)?;
     let mut im = Img::new(w as i32, h as i32, tc);
     if !tc {
         im.blend = false;
@@ -312,7 +334,7 @@ fn imagecreatefromstring(ctx: &mut dyn Ctx, args: &mut [Value]) -> R {
         ctx.warn("imagecreatefromstring(): Data is not in a recognized format");
         return Ok(Value::FALSE);
     };
-    match codec::decode(format, data.as_bytes()) {
+    match decode(ctx, format, data.as_bytes())? {
         Some(im) => Ok(new_image(ctx, im)),
         None => {
             if format == Format::Webp {
@@ -364,7 +386,7 @@ fn os_error(e: &std::io::Error) -> String {
 fn from_file(ctx: &mut dyn Ctx, args: &[Value], func: &'static str, format: Format) -> R {
     let path = arg(args, 0).to_php_string().unwrap_or_else(p8_runtime::string::PhpStr::empty);
     let Some(data) = read_input(ctx, func, path.as_bytes())? else { return Ok(Value::FALSE) };
-    match codec::decode(format, &data) {
+    match decode(ctx, format, &data)? {
         Some(im) => Ok(new_image(ctx, im)),
         None => {
             if format == Format::Jpeg && !data.starts_with(&[0xff, 0xd8]) {
@@ -913,6 +935,7 @@ fn imagecrop(ctx: &mut dyn Ctx, args: &mut [Value]) -> R {
     if i64::from(w) * i64::from(h) > (1 << 28) {
         return Ok(Value::FALSE);
     }
+    ask_pixels(ctx, i64::from(w), i64::from(h))?;
     let out = read(args, 0, |im| gd::crop(im, x, y, w, h));
     Ok(new_image(ctx, out))
 }
@@ -1017,6 +1040,7 @@ fn imagescale(ctx: &mut dyn Ctx, args: &mut [Value]) -> R {
     if w * h > (1 << 28) {
         return Ok(Value::FALSE);
     }
+    ask_pixels(ctx, w, h)?;
     let out = read(args, 0, |im| gd::scale(im, w as i32, h as i32, mode == 16, mode == 3 || mode == 5 || mode == 0));
     Ok(new_image(ctx, out))
 }
@@ -1031,6 +1055,12 @@ fn imagerotate(ctx: &mut dyn Ctx, args: &mut [Value]) -> R {
     if bg < 0 {
         return Ok(Value::FALSE);
     }
+    let (w, h) = read(args, 0, |im| gd::rotated_size(im.w, im.h, angle));
+    if i64::from(w) * i64::from(h) > (1 << 28) {
+        ctx.warn("imagerotate(): Product of memory allocation multiplication would exceed INT_MAX, failing operation gracefully\n");
+        return Ok(Value::FALSE);
+    }
+    ask_pixels(ctx, i64::from(w), i64::from(h))?;
     let out = read(args, 0, |im| gd::rotate(im, angle, bg));
     Ok(new_image(ctx, out))
 }

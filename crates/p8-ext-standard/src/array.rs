@@ -10,6 +10,7 @@ use p8_runtime::array::{Key, PhpArray};
 use p8_runtime::ext::{Builtin, ClassSpec, Constant, Ctx, Fault, FastBuiltin, Throw};
 use p8_runtime::lent;
 use p8_runtime::object::CLASS_ENUM;
+use p8_runtime::room;
 use p8_runtime::string::{PhpStr, StrView};
 use p8_runtime::value::{Kind, Value};
 use std::cmp::Ordering;
@@ -305,9 +306,17 @@ fn array_fill(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
     if count < 0 {
         return Err(ctx.throw("ValueError", "array_fill(): Argument #2 ($count) must be greater than or equal to 0".into()));
     }
-    let mut out = PhpArray::new();
+    if count > i64::from(i32::MAX) {
+        return Err(ctx.throw("ValueError", "array_fill(): Argument #2 ($count) is too large".into()));
+    }
+    if count > 0 && start > i64::MAX - count + 1 {
+        return Err(ctx.throw("Error", "Cannot add element to the array as the next element is already occupied".into()));
+    }
+    // (A list when the keys start within its first `count` places.)
+    let keyed = !(0..count.max(1)).contains(&start);
+    let mut out = room::array(ctx, if keyed { count } else { start + count } as usize, keyed, room::Kind::MayFail)?;
     for i in 0..count {
-        out.insert(Key::Int(start.wrapping_add(i)), value.clone());
+        out.insert(Key::Int(start + i), value.clone());
     }
     array(out)
 }
@@ -372,14 +381,14 @@ fn array_product(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> 
 fn array_pad(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
     let (a, size, value) = (arr(args, 0), arg(args, 1).to_int(), arg(args, 2));
     let target = size.unsigned_abs() as usize;
-    if target > 1 << 26 {
+    if target > room::MAX_ARRAY {
         return Err(ctx.throw("ValueError", "array_pad(): Argument #2 ($length) must not exceed the maximum allowed array size".into()));
     }
     if target <= a.len() {
         return Ok(Value::array(a));
     }
+    let mut out = room::array(ctx, target, !a.is_packed(), room::Kind::MayFail)?;
     let fill = vec![value; target - a.len()];
-    let mut out = PhpArray::new();
     let append = |out: &mut PhpArray, k: Key, v: Value| match k {
         Key::Int(_) => {
             let _ = out.push(v);

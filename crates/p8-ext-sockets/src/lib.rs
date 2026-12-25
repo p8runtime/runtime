@@ -14,6 +14,7 @@
 
 use p8_runtime::ext::{Builtin, ClassSpec, Constant, Ctx, Extension, Registry, Throw};
 use p8_runtime::object::{CLASS_FINAL, CLASS_NOT_SERIALIZABLE, CLASS_UNCLONEABLE, Object};
+use p8_runtime::room;
 use p8_runtime::string::PhpStr;
 use p8_runtime::value::Value;
 use std::cell::{Cell, RefCell};
@@ -438,7 +439,8 @@ fn read_some(s: &Sock, len: usize, line: bool) -> std::io::Result<Vec<u8>> {
         _ => return Err(std::io::Error::from_raw_os_error(57)),
     };
     if !line {
-        let mut buf = vec![0; len];
+        // (One read has at most what the socket's buffer holds.)
+        let mut buf = vec![0; len.min(1 << 20)];
         let n = stream.read(&mut buf)?;
         buf.truncate(n);
         return Ok(buf);
@@ -469,6 +471,7 @@ fn socket_read(ctx: &mut dyn Ctx, args: &mut [Value]) -> R {
         return Err(ctx.throw("ValueError", "socket_read(): Argument #2 ($length) must be greater than 0".into()));
     }
     let line = args.len() > 2 && arg(args, 2).to_int() == PHP_NORMAL_READ;
+    room::ask(ctx, room::Size::string(1, len as usize, 0), room::Kind::MustSucceed)?;
     match read_some(s, len as usize, line) {
         Ok(b) => Ok(Value::str(PhpStr::from(&b[..]))),
         Err(e) if would_block(&e) => {

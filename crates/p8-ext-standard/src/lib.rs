@@ -6,6 +6,7 @@
 use p8_runtime::array::PhpArray;
 use p8_runtime::ext::{Ob, Builtin, Constant, Ctx, Extension, Fault, FastBuiltin, OrFault, Registry, Throw};
 use p8_runtime::lent;
+use p8_runtime::room;
 use p8_runtime::string::PhpStr;
 use p8_runtime::value::Value;
 use std::rc::Rc;
@@ -300,9 +301,12 @@ fn strlen(_: &mut dyn Ctx, args: &[Value]) -> Result<Value, Fault> {
     } as i64))
 }
 
-fn str_repeat(_: &mut dyn Ctx, args: &[Value]) -> Result<Value, Fault> {
-    let n = lent::int(args, 1).max(0) as usize;
-    Ok(Value::str(PhpStr::new(lent::bytes(args, 0).repeat(n))))
+fn str_repeat(ctx: &mut dyn Ctx, args: &[Value]) -> Result<Value, Fault> {
+    let (s, n) = (lent::bytes(args, 0), lent::int(args, 1).max(0) as usize);
+    if !s.is_empty() {
+        room::ask(ctx, room::Size::string(s.len(), n, 0), room::Kind::MayFail).or_fault(ctx)?;
+    }
+    Ok(Value::str(PhpStr::new(s.repeat(n))))
 }
 
 fn count(ctx: &mut dyn Ctx, args: &[Value]) -> Result<Value, Fault> {
@@ -358,9 +362,13 @@ fn microtime(_: &mut dyn Ctx, args: &[Value]) -> Result<Value, Fault> {
 }
 
 /// number_format(float $num, int $decimals = 0, ?string $decimal_separator = ".", ?string $thousands_separator = ",")
-fn number_format(_: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
+fn number_format(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
     let num = arg(args, 0).to_float();
-    let decimals = arg(args, 1).to_int().max(0) as usize;
+    let places = arg(args, 1).to_int();
+    if i32::try_from(places).is_err() {
+        return Err(ctx.throw("ValueError", format!("number_format(): Argument #2 ($decimals) must be between {} and {}", i32::MIN, i32::MAX)));
+    }
+    let decimals = places.max(0) as usize;
     // ?string $decimal_separator = ".", ?string $thousands_separator = ",":
     // null (or not given) is the default (math.c, PHP_FUNCTION(number_format)).
     let given = |args: &[Value], i: usize| args.get(i).is_some_and(|v| !v.deref().is_null());
@@ -369,9 +377,15 @@ fn number_format(_: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
     // _php_math_round: round half away from zero at `decimals` places
     let factor = 10f64.powi(decimals as i32);
     let rounded = (num.abs() * factor).round() / factor;
-    let text = format!("{:.*}", decimals, rounded);
+    // (More places than a float has: the number as it is.)
+    let rounded = if num.is_finite() && !rounded.is_finite() { num.abs() } else { rounded };
+    // Digits are made for 500 places at most, and zeros follow
+    // (spprintf's FORMAT_CONV_MAX_PRECISION).
+    let made = decimals.min(500);
+    let text = format!("{:.*}", made, rounded);
     let (int_part, frac) = text.split_once('.').unwrap_or((&text, ""));
-    let mut out = Vec::new();
+    let digits = int_part.len() + if decimals > 0 { point.len() + decimals } else { 0 } + usize::from(num < 0.0);
+    let mut out = room::string(ctx, int_part.len().saturating_sub(1) / 3, sep.len(), digits, room::Kind::MustSucceed)?;
     if num < 0.0 && rounded != 0.0 {
         out.push(b'-');
     }
@@ -384,6 +398,7 @@ fn number_format(_: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
     if decimals > 0 {
         out.extend_from_slice(&point);
         out.extend_from_slice(frac.as_bytes());
+        out.resize(out.len() + decimals - made, b'0');
     }
     Ok(Value::str(PhpStr::new(out)))
 }

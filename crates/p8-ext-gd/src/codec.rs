@@ -53,6 +53,28 @@ pub fn png_alpha(a: i32) -> u8 {
     (255 - ((a << 1) + (a >> 6))) as u8
 }
 
+/// The width and height `data` says it has, nothing decoded.
+pub fn size(format: Format, data: &[u8]) -> Option<(u32, u32)> {
+    let of = match format {
+        Format::Png => ImageFormat::Png,
+        Format::Gif => ImageFormat::Gif,
+        Format::Jpeg => ImageFormat::Jpeg,
+        Format::Webp => ImageFormat::WebP,
+        Format::Bmp => {
+            let field = |at: usize| Some(i32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?));
+            if field(14)? >= 40 {
+                return Some((field(18)?.unsigned_abs(), field(22)?.unsigned_abs()));
+            }
+            ImageFormat::Bmp
+        }
+        Format::Wbmp => {
+            let mut at = 2;
+            return Some((get_mbi(data, &mut at)?, get_mbi(data, &mut at)?));
+        }
+    };
+    image::ImageReader::with_format(std::io::Cursor::new(data), of).into_dimensions().ok()
+}
+
 pub fn decode(format: Format, data: &[u8]) -> Option<Img> {
     match format {
         Format::Png => decode_png(data),
