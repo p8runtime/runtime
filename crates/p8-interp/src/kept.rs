@@ -45,6 +45,9 @@ pub(crate) struct Kept {
     /// stays its own), so that a kept class's methods and a function
     /// declared again have one index. Empty without `keep`.
     index: HashMap<usize, u32>,
+    /// The indices that are copies of another index's code
+    /// (`Context::copy_code`): a kept class's methods are among them.
+    pub(crate) copies: HashMap<u32, u32>,
     /// The classes, by their declaration's address.
     classes: HashMap<usize, Vec<Linked>>,
     /// How many `classes` has, and how many of the functions and classes
@@ -129,6 +132,7 @@ impl Kept {
     pub(crate) fn clear(&mut self) {
         self.codes.clear();
         self.index.clear();
+        self.copies.clear();
         self.classes.clear();
         self.with_statics.clear();
         (self.linked, self.evaled) = (0, 0);

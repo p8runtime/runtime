@@ -608,6 +608,7 @@ impl FnBuilder<'_> {
             is_generator: self.is_generator,
             eval,
             own_location: false,
+            statics: self.statics,
             bound: self.bound,
             meta: self.meta,
             decls: self.decls,

@@ -96,8 +96,17 @@ impl Context<'_> {
     }
 
     /// `static $x`: the cell of static `index` of the running function,
-    /// and whether it is new (its initializer runs then).
+    /// and whether it is new (its initializer runs then). A closure's are
+    /// its object's (`ClosureData::statics`), any other code's the code's.
     pub(crate) fn static_var(&mut self, func: &Arc<p8_bytecode::Function>, index: u16) -> (Cell, bool) {
+        let running = self.frames.last().and_then(|f| f.owner.as_ref().map(|o| (o, f.func.code.is_generator)));
+        let made_by = running.and_then(|(o, generator)| if generator { crate::generators::closure_of(o) } else { Some(Rc::clone(o)) });
+        if let Some(statics) = made_by.as_deref().and_then(crate::callable::closure_data).and_then(|d| d.own_statics()) {
+            let mut statics = statics.borrow_mut();
+            let slot = &mut statics[usize::from(index)];
+            let new = slot.is_undef();
+            return (make_ref(slot), new);
+        }
         let statics = &mut self.statics.entry(Arc::as_ptr(func) as usize).or_insert_with(|| crate::isolate::FunctionStatics::new(func)).cells;
         match statics.get(&index) {
             Some(cell) => (Rc::clone(cell), false),

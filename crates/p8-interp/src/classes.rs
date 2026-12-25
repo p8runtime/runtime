@@ -516,14 +516,14 @@ impl Context<'_> {
         for t in &bases.traits {
             trait_properties.extend(t.property_order.iter().cloned());
             let same = |a: &p8_runtime::frozen::Text, b: &[u8]| a.as_bytes().eq_ignore_ascii_case(b);
-            let mut adopt = |c: &mut Self, key: Sym, m: Method| -> Result<(), Throw> {
+            let mut adopt = |c: &mut Self, key: Sym, mut m: Method| -> Result<(), Throw> {
                 if own.contains(&key) {
                     return Ok(());
                 }
                 if let Some(other) = from_trait.get(&key) {
                     // The same trait method reached twice (a trait used
                     // directly and through another trait): no collision.
-                    if methods.get_sym(key).is_some_and(|x| x.native.is_none() && m.native.is_none() && x.func == m.func) {
+                    if methods.get_sym(key).is_some_and(|x| x.native.is_none() && m.native.is_none() && c.written_at(x.func) == c.written_at(m.func)) {
                         return Ok(());
                     }
                     // An abstract method meets another trait's (abstract or
@@ -550,6 +550,10 @@ impl Context<'_> {
                 }
                 if m.is_abstract && methods.get_sym(key).is_some_and(|x| !x.is_abstract) {
                     return Ok(());
+                }
+                // Its `static` variables are this class's own.
+                if m.native.is_none() && c.codes().get(m.func as usize).is_some_and(|f| f.statics > 0) {
+                    m.func = c.copy_code(m.func);
                 }
                 from_trait.insert(key, t.name.clone());
                 trait_order.push(key);

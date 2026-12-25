@@ -277,7 +277,7 @@ impl Context<'_> {
                 }
             }
         };
-        let data = ClosureData { func: ClosureFunc::User(closure), is_static, this: object, scope, called, captured: RefCell::new(captured), trampoline: None, fake: true };
+        let data = ClosureData { func: ClosureFunc::User(closure), is_static, this: object, scope, called, captured: RefCell::new(captured), trampoline: None, fake: true, statics: RefCell::new(None) };
         let class = Rc::clone(&self.classes[&self.isolate.known.closure]);
         Ok(Value::object(p8_runtime::object::Object::with_data(class, &self.ids, Some(Rc::new(data)))))
     }

@@ -214,6 +214,7 @@ pub(crate) fn build(names: &Rc<SymbolCache>) -> Table {
     );
     let closure = Rc::get_mut(c.get_mut(b"closure".as_slice()).expect("Closure")).expect("not shared yet");
     closure.debug_info = Some(crate::callable::debug_info);
+    closure.clone_data = Some(crate::callable::clone_data);
     for (name, f) in [("bind", closure_bind as p8_runtime::object::NativeStatic), ("fromCallable", closure_from_callable), ("getCurrent", closure_get_current)] {
         let lower = name.to_ascii_lowercase().into_bytes();
         let mut m = Method::clone(&closure.methods[b"bindto".as_slice()]);
@@ -516,6 +517,10 @@ fn closure_call(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]) -> Res
         None => Value::NULL,
     };
     let bound = ctx.bind_closure(this, new_this, Some(scope))?;
+    // (On the closure's own `static` variables, not copies.)
+    if let (Some(from), Some(to)) = (crate::callable::closure_data(this), bound.as_object().and_then(|o| crate::callable::closure_data(o))) {
+        to.statics.replace(from.own_statics());
+    }
     let rest = if args.is_empty() { &mut [][..] } else { &mut args[1..] };
     ctx.call(&bound, rest)
 }

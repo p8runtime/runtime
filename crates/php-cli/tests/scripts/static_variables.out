@@ -1,0 +1,43 @@
+traits 121311 
+Deprecated: Calling static trait method T::up is deprecated, it should only be called on a class using the trait in Standard input code on line 16
+1
+Deprecated: Calling static trait method T::up is deprecated, it should only be called on a class using the trait in Standard input code on line 16
+24
+instances 11 12 11 13
+aliases 121121
+inherited 123104 12
+closures 1213
+cloned 454
+bound 556
+bindTo 66 call 78
+12 12 12 loop
+11 11 11 arrow
+first class 123456
+fromCallable 789
+method closures 567 14 15 16
+made 121
+by reference [1,2]
+initialised once 42 63
+1234 generators
+recursion 45
+reflection {"n":7}{"n":7}{"n":0}{"calls":7}{"calls":1}{"calls":7}
+123 array_map
+per called class 010
+invoke 234 567
+bound function 12345
+123412 generator closures
+call bound -1
+itself 11
+gone
+collected
+twice 12
+hooks 121
+eval 12
+anonymous 12
+private alias 112
+parent 10230
+fresh copy 
+Deprecated: Calling static trait method T::up is deprecated, it should only be called on a class using the trait in Standard input code on line 60
+1
+22 22 called at once
+11u11
