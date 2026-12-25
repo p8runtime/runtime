@@ -366,6 +366,43 @@ fn kept_classes_go_when_a_file_is_replaced_not_when_one_is_new() {
     assert_eq!([kept("view.php", "A2"), kept("", "A"), kept("view.php", "A2")], [4, 2, 3]);
 }
 
+/// A file whose time changed but not its code is read again, and that is
+/// all: the classes an isolate keeps stay, also in a request that does not
+/// load them. Once the file has settled it is not read either.
+#[test]
+fn a_touched_files_classes_stay_kept() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("touched");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("test dir");
+    let lib = dir.join("lib.php");
+    std::fs::write(&lib, "<?php class A { } class B extends A { }").expect("write lib");
+    let platform = platform().keep_compiled().check_files(p8::PackageCheck::Stat);
+    let mut isolate = platform.new_isolate();
+    isolate.keep_classes();
+    let load = format!("<?php require '{}'; echo get_parent_class('B');", lib.display());
+    let load = platform.compile(load.as_bytes(), "load.php").expect("compiles");
+    let other = platform.compile(b"<?php echo 'other';", "other.php").expect("compiles");
+    // What a request with `script` printed, the files it read, and the
+    // classes kept after it.
+    let mut kept = |script: &p8::Script| {
+        let read = p8::read_on_this_thread();
+        let mut host = Capture::default();
+        isolate.new_context(&mut host).run(script);
+        (String::from_utf8(host.0).expect("utf-8"), p8::read_on_this_thread() - read, isolate.kept_classes())
+    };
+    let settle = || std::thread::sleep(std::time::Duration::from_millis(2100));
+    settle();
+    assert_eq!([kept(&load), kept(&load)], [("A".into(), 1, 2), ("A".into(), 0, 2)]);
+    std::fs::File::options().write(true).open(&lib).expect("open").set_modified(std::time::SystemTime::now()).expect("touch");
+    assert_eq!([kept(&load), kept(&other)], [("A".into(), 1, 2), ("other".into(), 0, 2)]);
+    settle();
+    assert_eq!([kept(&load), kept(&load), kept(&other)], [("A".into(), 1, 2), ("A".into(), 0, 2), ("other".into(), 0, 2)]);
+    // Other code: let go before the next request.
+    std::fs::write(&lib, "<?php class A { } class B extends A { public $x; }").expect("edit");
+    assert_eq!([kept(&load).0, kept(&other).0], ["A", "other"]);
+    assert_eq!(kept(&other).2, 0);
+}
+
 /// opcache.file_cache: a second process (here: a second Platform, with
 /// its own symbols) compiles nothing and runs the same; a changed file is
 /// compiled again, and a damaged cache entry is compiled over.
