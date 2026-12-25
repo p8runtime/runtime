@@ -83,6 +83,7 @@ impl TestResults {
                 TestResult::Passed => {}
                 TestResult::Failed { expected, actual } => {
                     println!("FAIL  {}", file);
+                    let (expected, actual) = (&show(expected), &show(actual));
                     if verbose {
                         println!(
                             "  --- expected\n{}\n  --- actual\n{}\n",
@@ -151,6 +152,19 @@ impl Default for TestResults {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Bytes for a terminal: those that are not UTF-8 as `\xNN`, so two
+/// different ones look different.
+fn show(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for chunk in bytes.utf8_chunks() {
+        out.push_str(chunk.valid());
+        for b in chunk.invalid() {
+            out.push_str(&format!("\\x{b:02x}"));
+        }
+    }
+    out
 }
 
 fn truncate(s: &str, max_len: usize) -> String {

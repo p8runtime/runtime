@@ -1,0 +1,8 @@
+#!/bin/sh
+# Stands in for php in runs.rs: `sh-engine -d name=value ... file` runs the
+# file as a shell script, so a test can end any way a process can. The
+# script sees the settings in $settings and the arguments after the file.
+settings=
+while [ "$1" = -d ]; do settings="$settings $2"; shift 2; done
+export settings
+exec /bin/sh "$@"
