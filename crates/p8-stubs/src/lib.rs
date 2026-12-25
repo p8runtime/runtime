@@ -19,7 +19,7 @@ pub use extensions::{CONSTANT_FLAGS, CREDITS};
 #[macro_export]
 macro_rules! php_version {
     () => {
-        "8.6.0"
+        "8.6.1"
     };
 }
 
