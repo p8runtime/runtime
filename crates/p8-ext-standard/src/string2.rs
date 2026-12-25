@@ -590,7 +590,10 @@ fn wordwrap(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
     // php's general algorithm, and what it allocates for a break of
     // several bytes or a forced cut (each line's break).
     if br.len() > 1 || cut {
-        let (n, each, more) = if width > 0 { (text.len() / width + 1, br.len(), text.len()) } else { (text.len(), br.len().saturating_add(1), 0) };
+        let (n, each, more) = match text.len().checked_div(width) {
+            Some(lines) => (lines + 1, br.len(), text.len()),
+            None => (text.len(), br.len().saturating_add(1), 0),
+        };
         room::ask(ctx, room::Size::string(n, each, more), room::Kind::MayFail)?;
     }
     let mut out = Vec::with_capacity(text.len());
