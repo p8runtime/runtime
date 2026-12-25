@@ -211,6 +211,13 @@ pub trait Ctx {
     /// Call a PHP callable (only from a builtin that takes a callable:
     /// the engine lends it what running PHP code needs).
     fn call(&mut self, callable: &Value, args: &mut [Value]) -> Result<Value, Throw>;
+    /// Whether the running builtin was lent what running PHP code needs.
+    /// A frameless call, whose arguments showed no object, was not; the
+    /// builtin that meets one in an array then returns `run_again_lent`'s
+    /// Err, before it has said or changed anything.
+    fn registers_lent(&self) -> bool;
+    /// The running builtin's call is to be made again, with them lent.
+    fn run_again_lent(&mut self) -> Throw;
     /// [`Ctx::call`] on an argument list as call_user_func_array passes
     /// one: its values in order (a reference stays one where the callee
     /// takes one), its string keys named arguments.
