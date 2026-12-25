@@ -2,11 +2,11 @@
 
 p8's correctness gate (APS 7) is php-src's own test suite, at the version p8
 targets: PHP 8.6 (Sami, 4 Nov 2026: "p8's compatibility target moves from
-PHP 8.4 to PHP 8.6"), at 8.6.0RC5 until 8.6.0 is released on 19 Nov 2026. The
+PHP 8.4 to PHP 8.6"), at 8.6.1 since 25 Dec 2026 (8.6.0RC5 before). The
 target and p8's recorded results live in
 [addiscorp/p8-test-suite](https://github.com/addiscorp/p8-test-suite):
 
-- `target.txt`: the **18,121 tests that real PHP 8.6.0RC5 passes**. "100%" for
+- `target.txt`: the **18,361 tests that real PHP 8.6.1 passes**. "100%" for
   p8 means passing every one. `make-target.sh` here regenerates it: it builds
   that PHP from the suite's `php-src.json` archive with `php-src.Dockerfile`
   (the official `php:<version>-cli` recipe plus mbstring, which the official
