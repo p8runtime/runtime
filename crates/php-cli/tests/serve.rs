@@ -1175,3 +1175,79 @@ echo session_id(); session_destroy();";
         assert_eq!(cookie(serve.port, "/index.php"), off);
     }
 }
+
+/// No built-in class of any extension p8 loads has a static property: a
+/// worker keeps these classes from request to request, and what one
+/// request wrote to a static property the next would read.
+#[test]
+fn no_built_in_class_has_a_static_property() {
+    let mut isolate = p8::Platform::new(&php_cli::extensions(true)).new_isolate();
+    let classes = isolate.built_in_statics();
+    // (Always there, reflection's, two extensions', an enum: all are gone over.)
+    for name in ["Closure", "ReflectionMethod", "DOMDocument", "PDO", "RoundingMode"] {
+        assert!(classes.iter().any(|(n, _)| n == name), "{name} is not among {}", classes.len());
+    }
+    let wrong: Vec<_> = classes.iter().filter(|(_, statics)| *statics != Some(0)).collect();
+    assert!(wrong.is_empty(), "static properties (None: the class cannot be made): {wrong:?}");
+}
+
+/// The built-in classes a request made (reflection's, the extensions':
+/// made when first wanted) are its worker's from then on, and no request
+/// can change what a later one sees of them: not by giving a name they
+/// extend to a class of its own first, nor by writing to all it can reach
+/// of them. `look.php` prints all a request can see of them; it is asked
+/// for on a worker nothing ran on, and after each of the others.
+#[test]
+fn a_built_in_class_kept_for_the_next_request_is_as_new() {
+    let look = r#"<?php
+$out = '';
+foreach (['ReflectionMethod', 'ReflectionNamedType', 'ReflectionEnumBackedCase', 'SplObjectStorage', 'ArrayObject', 'SplFixedArray', 'DateTimeImmutable', 'DatePeriod', 'DOMDocument', 'RoundingMode', 'Fiber', 'WeakMap', 'SplPriorityQueue', 'RecursiveArrayIterator', 'PDO'] as $name) {
+    $c = new ReflectionClass($name);
+    $out .= $c->getName() . ' < ' . implode(' < ', class_parents($name)) . ' : ' . implode(',', class_implements($name)) . "\n";
+    foreach ($c->getMethods() as $m) $out .= $m->class . '::' . $m->name . $m->getNumberOfParameters() . ($m->isDeprecated() ? 'D' : '') . ' ';
+    $out .= "\n" . var_export($c->isEnum() ? array_map(fn($x) => $x->name, $name::cases()) : $c->getConstants(), true);
+    $out .= json_encode([$c->getDefaultProperties(), $c->getStaticProperties(), count($c->getAttributes()), $c->isFinal(), $c->isInternal(), get_class_vars($name)], JSON_PARTIAL_OUTPUT_ON_ERROR) . "\n";
+}
+$a = new ArrayObject([1, 2]); $s = new SplObjectStorage; $s[$a] = 1; $w = new WeakMap;
+$out .= count($a) . count($s) . count($w) . json_encode(get_object_vars($a)) . (new DateTimeImmutable('2026-01-02 UTC'))->format(DateTimeInterface::ATOM);
+echo $out, class_exists('Mine') || class_exists('Another') ? ' theirs' : ' ', implode(' ', array_filter(get_declared_classes(), fn($c) => !(new ReflectionClass($c))->isInternal()));
+"#;
+    let taken = r#"<?php
+class Mine { public static $n = 1; public $mine = 'mine'; const MINE = 1; function mine() {} }
+interface Marker { const MARK = 1; }
+foreach (['ReflectionFunctionAbstract', 'ReflectionType', 'ReflectionClassConstant', 'DOMNode', 'ArrayIterator', 'SplHeap'] as $n) @class_alias('Mine', $n);
+foreach (['Reflector', 'SplObserver', 'RecursiveIterator', 'SeekableIterator'] as $n) @class_alias('Marker', $n);
+foreach (['ReflectionMethod', 'ReflectionNamedType', 'ReflectionEnumBackedCase', 'DOMDocument', 'RecursiveArrayIterator', 'SplPriorityQueue', 'SplMinHeap', 'SplObjectStorage'] as $n) class_exists($n);
+echo implode(',', class_parents('ReflectionMethod')), ' ', implode(',', class_parents('DOMDocument'));
+"#;
+    let changed = r#"<?php
+$refused = 0;
+function attempt($f) { try { $f(); } catch (Throwable $e) { $GLOBALS['refused']++; } }
+foreach (['ReflectionMethod', 'SplObjectStorage', 'ArrayObject', 'DateTimeImmutable', 'DatePeriod', 'RoundingMode', 'DOMDocument'] as $n) {
+    $c = new ReflectionClass($n);
+    attempt(function () use ($c) { $c->setStaticPropertyValue('x', 1); });
+    attempt(function () use ($n) { $n::$x = 1; });
+    foreach ($c->getConstants() as $v) { if (is_array($v)) { $v[] = 1; } elseif (is_string($v)) { $v[0] = 'X'; $v .= 'more'; } }
+    $d = $c->getDefaultProperties(); foreach ($d as &$v) $v = 'changed'; unset($v);
+}
+#[AllowDynamicProperties] class Sub extends ArrayObject { public static $kept = []; public $own = 1; function count(): int { return 99; } const ATOM = 'mine'; }
+Sub::$kept[] = new Sub([1]); Sub::$kept[0]->dynamic = Sub::$kept;
+$s = new SplObjectStorage; $s[$s] = $s;
+class_alias('ArrayObject', 'Another');
+$f = new Fiber(function () { Fiber::suspend(1); }); $f->start();
+$w = new WeakMap; $w[RoundingMode::HalfOdd] = $w; $w[$s] = 1;
+echo $refused, ' ', count(Sub::$kept[0]), ' ', count($w);
+"#;
+    let dir = site("kept_built_ins", &[("look.php", look), ("taken.php", taken), ("changed.php", changed)]);
+    let fresh = fetch(Serve::start_with(&dir, &["--workers", "1"]).port, "/look.php").1;
+    assert!(fresh.contains("ReflectionMethod < ReflectionFunctionAbstract : Reflector\n") && fresh.ends_with("+00:00 "), "{fresh}");
+    // `taken` first, on a worker that has made none of them yet; then both again on one that has.
+    let serve = Serve::start_with(&dir, &["--workers", "1"]);
+    for _ in 0..2 {
+        let parents = fetch(serve.port, "/taken.php").1;
+        assert_eq!(fetch(serve.port, "/look.php").1, fresh);
+        assert_eq!(parents, "ReflectionFunctionAbstract DOMNode");
+        assert_eq!(fetch(serve.port, "/changed.php").1, "14 99 2");
+        assert_eq!(fetch(serve.port, "/look.php").1, fresh);
+    }
+}
