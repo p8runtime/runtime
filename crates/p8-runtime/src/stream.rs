@@ -45,9 +45,15 @@ impl crate::object::NativeData for Resource {
         }
     }
 
+    /// (Only a wrapper's stream: a file writes out what it has buffered as
+    /// it closes, when the resource itself goes.)
     fn release(&self) {
-        let target = self.stream.try_borrow_mut().map(|mut s| std::mem::replace(&mut s.target, Target::Memory(Vec::new())));
-        drop(target);
+        let Ok(mut s) = self.stream.try_borrow_mut() else { return };
+        if matches!(s.target, Target::User(_)) {
+            let target = std::mem::replace(&mut s.target, Target::Memory(Vec::new()));
+            drop(s);
+            drop(target);
+        }
     }
 }
 

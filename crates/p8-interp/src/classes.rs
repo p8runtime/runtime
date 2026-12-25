@@ -243,7 +243,10 @@ impl Context<'_> {
     fn early_bind_all(&mut self, defs: &[Arc<ClassDef>]) -> Result<(), Throw> {
         for def in defs {
             if def.deps.iter().all(|d| self.classes.contains_key(d)) {
-                if self.classes.contains_key(&def.sym) {
+                // (A trait that is none is an exception where the class is
+                // declared, not here.)
+                let traits = &def.deps[def.deps.len() - def.traits.len()..];
+                if self.classes.contains_key(&def.sym) || self.being_linked(def.sym) || traits.iter().any(|t| self.classes[t].flags & CLASS_TRAIT == 0) {
                     continue;
                 }
                 self.declare_class(def)?;
@@ -259,23 +262,29 @@ impl Context<'_> {
             return Ok(());
         }
         let sym = def.sym;
-        if let Some(existing) = self.classes.get(&sym) {
-            use p8_runtime::object::{CLASS_ENUM, CLASS_INTERFACE, CLASS_TRAIT};
-            let kind = match existing.flags {
+        // The class that has the name, or that is being linked under it.
+        let taken = match self.classes.get(&sym) {
+            Some(c) => Some((c.flags, text(&c.name), self.class_origins.get(&sym).cloned())),
+            None => self.linking.iter().find(|(d, _)| d.sym == sym).map(|(d, file)| (d.flags, text_of(&d.name), Some((Rc::clone(file), d.line)))),
+        };
+        if let Some((flags, name, origin)) = taken {
+            let kind = match flags {
                 f if f & CLASS_INTERFACE != 0 => "interface",
                 f if f & CLASS_TRAIT != 0 => "trait",
                 f if f & CLASS_ENUM != 0 => "enum",
                 _ => "class",
             };
-            let name = String::from_utf8_lossy(existing.name.as_bytes()).into_owned();
-            let message = match self.class_origins.get(&sym) {
+            let message = match origin {
                 Some((file, line)) => format!("Cannot redeclare {kind} {name} (previously declared in {file}:{line})"),
                 None => format!("Cannot redeclare {kind} {name}"),
             };
             return Err(self.fatal_at(message, def.line));
         }
-        let class = self.link(def)?;
         let file = self.binding_file.clone().unwrap_or_else(|| self.location().0);
+        self.linking.push((Arc::clone(def), Rc::clone(&file)));
+        let bases = self.bases(def);
+        self.linking.pop();
+        let class = self.link(def, &bases?)?;
         self.class_origins.insert(sym, (file, def.line));
         self.defs_by_name.insert(sym, Arc::clone(def));
         self.declared_order.push((class.name.clone(), Rc::clone(&class)));
@@ -301,22 +310,66 @@ impl Context<'_> {
         Throw::Fatal { message, file, line }
     }
 
-    fn lookup_class(&mut self, name: &p8_runtime::frozen::Text) -> Result<Rc<Class>, Throw> {
-        self.find_class(name.as_bytes())
+    /// Whether a class of this name is having its parent, traits and
+    /// interfaces looked up: it takes the name, and no lookup finds it yet.
+    pub(crate) fn being_linked(&self, sym: Sym) -> bool {
+        self.linking.iter().any(|(def, _)| def.sym == sym)
     }
 
-    /// Build this request's class from its compiled declaration.
-    fn link(&mut self, def: &ClassDef) -> Result<Rc<Class>, Throw> {
+    /// Everything `def` names, found before anything is built
+    /// (zend_do_link_class): its parent, then its traits, then its
+    /// interfaces, each autoloaded where the registers are lent. What can
+    /// be wrong with them is an exception here, so that the class can be
+    /// declared again; the rest is `link`'s.
+    fn bases(&mut self, def: &ClassDef) -> Result<Bases, Throw> {
+        // (`deps` has the parent, the interfaces, the traits.)
+        let (parents, others) = def.deps.split_at(usize::from(def.parent.is_some()));
+        let (interfaces, traits) = others.split_at(def.interfaces.len());
+        let parent = match (&def.parent, parents) {
+            (Some(name), [sym]) => Some(self.base(*sym, name, "Class")?),
+            _ => None,
+        };
+        let mut found = Bases { parent, traits: Vec::with_capacity(traits.len()), interfaces: Vec::with_capacity(interfaces.len()) };
+        for (name, sym) in def.traits.iter().zip(traits) {
+            let t = self.base(*sym, name, "Trait")?;
+            if t.flags & CLASS_TRAIT == 0 {
+                return Err(self.throw("Error", format!("{} cannot use {} - it is not a trait", text_of(&def.name), text(&t.name))));
+            }
+            found.traits.push(t);
+        }
+        for (name, sym) in def.interfaces.iter().zip(interfaces) {
+            let i = self.base(*sym, name, "Interface")?;
+            found.interfaces.push(i);
+        }
+        Ok(found)
+    }
+
+    /// The class `name` (its symbol `sym`), which a declaration names as
+    /// its `kind`.
+    fn base(&mut self, sym: Sym, name: &p8_runtime::frozen::Text, kind: &str) -> Result<Rc<Class>, Throw> {
+        if let Some(c) = self.classes.get(&sym) {
+            return Ok(Rc::clone(c));
+        }
+        match self.load_class(name.as_bytes())? {
+            Some(c) => Ok(c),
+            None => Err(self.throw("Error", format!("{kind} \"{}\" not found", text_of(name)))),
+        }
+    }
+
+    /// Build this request's class from its compiled declaration and what
+    /// that names.
+    fn link(&mut self, def: &ClassDef, bases: &Bases) -> Result<Rc<Class>, Throw> {
         let name = text_of(&def.name);
         let lower = def.name.as_bytes().to_ascii_lowercase();
         // One buffer for the name, shared by everything the class declares.
         let class_name = PhpStr::from(def.name.as_bytes());
-        let parent = match &def.parent {
+        let parent = match &bases.parent {
             None => None,
-            Some(p) => {
-                let parent = self.lookup_class(p)?;
-                if parent.flags & CLASS_INTERFACE != 0 {
-                    return Err(self.fatal_at(format!("Class {name} cannot extend interface {}", text(&parent.name)), def.line));
+            Some(parent) => {
+                let parent = Rc::clone(parent);
+                if parent.flags & (CLASS_INTERFACE | CLASS_TRAIT) != 0 {
+                    let kind = if parent.flags & CLASS_TRAIT != 0 { "trait" } else { "interface" };
+                    return Err(self.fatal_at(format!("Class {name} cannot extend {kind} {}", text(&parent.name)), def.line));
                 }
                 // Enums first: a user enum is final too, a built-in one isn't
                 // (zend_do_inheritance_ex, GH-16315).
@@ -336,8 +389,7 @@ impl Context<'_> {
         let symbols = Rc::clone(&self.isolate.names);
         let mut methods: p8_runtime::object::Methods = parent.as_ref().map_or_else(|| p8_runtime::object::Methods::new(&symbols), |p| p.methods.clone());
         let mut constants: p8_runtime::object::Constants = parent.as_ref().map(|p| p.constants.clone()).unwrap_or_default();
-        for i in &def.interfaces {
-            let iface = self.lookup_class(i)?;
+        for iface in &bases.interfaces {
             if iface.flags & CLASS_INTERFACE == 0 {
                 let what = if def.flags & CLASS_INTERFACE != 0 { "extend" } else { "implement" };
                 return Err(self.fatal_at(format!("{name} cannot {what} {} - it is not an interface", text(&iface.name)), def.line));
@@ -452,12 +504,8 @@ impl Context<'_> {
         let mut from_trait: HashMap<Sym, PhpStr> = HashMap::default();
         let mut trait_order: Vec<Sym> = Vec::new();
         let mut trait_properties: Vec<PhpStr> = Vec::new();
-        for tname in &def.traits {
-            let t = self.lookup_class(tname)?;
+        for t in &bases.traits {
             trait_properties.extend(t.property_order.iter().cloned());
-            if t.flags & CLASS_TRAIT == 0 {
-                return Err(self.fatal_at(format!("{name} cannot use {} - it is not a trait", text(&t.name)), def.line));
-            }
             let same = |a: &p8_runtime::frozen::Text, b: &[u8]| a.as_bytes().eq_ignore_ascii_case(b);
             let mut adopt = |c: &mut Self, key: Sym, m: Method| -> Result<(), Throw> {
                 if own.contains(&key) {
@@ -2309,6 +2357,13 @@ pub(crate) fn object_to_array(o: &Object) -> p8_runtime::array::PhpArray {
 
 fn text_of(t: &p8_runtime::frozen::Text) -> String {
     String::from_utf8_lossy(t.as_bytes()).into_owned()
+}
+
+/// What a class declaration names, found (`Context::bases`).
+struct Bases {
+    parent: Option<Rc<Class>>,
+    traits: Vec<Rc<Class>>,
+    interfaces: Vec<Rc<Class>>,
 }
 
 /// The parts of a class that being an enum adds to, for a user enum (being

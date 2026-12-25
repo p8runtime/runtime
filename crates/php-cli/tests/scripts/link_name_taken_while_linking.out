@@ -1,0 +1,6 @@
+[P] [T] 
+Fatal error: Cannot redeclare class C (previously declared in %s:12) in %s(6) : eval()'d code on line 1
+Stack trace:
+#0 %s(6): eval()
+#1 %s(12): {closure:%s:3}('T')
+#2 {main}
