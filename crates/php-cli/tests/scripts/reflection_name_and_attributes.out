@@ -1,0 +1,44 @@
+method getName: "m"
+method getAttributes: [["A",[1]]]
+method getNumberOfParameters: 1
+static getName: "s"
+static getAttributes: []
+static getNumberOfParameters: 0
+user function getName: "f"
+user function getAttributes: [["A",[3]]]
+user function getNumberOfParameters: 0
+builtin getName: "strlen"
+builtin getAttributes: []
+builtin getNumberOfParameters: 1
+closure getName: "{closure}"
+closure getAttributes: [["A",[2]]]
+closure getNumberOfParameters: 1
+builtin closure getName: "strlen"
+builtin closure getAttributes: []
+builtin closure getNumberOfParameters: 1
+method closure getAttributes: [["A",[1]]]
+method closure getNumberOfParameters: 1
+magic closure getAttributes: []
+builtin method getName: "count"
+builtin method getAttributes: []
+builtin method getNumberOfParameters: 0
+builtin interface getName: "count"
+builtin interface getAttributes: []
+builtin interface getNumberOfParameters: 0
+invoke getName: "__invoke"
+invoke getAttributes: []
+invoke getNumberOfParameters: 0
+unmade method getName: Error: Internal error: Failed to retrieve the reflection object
+unmade method getAttributes: Error: Internal error: Failed to retrieve the reflection object
+unmade method getNumberOfParameters: Error: Internal error: Failed to retrieve the reflection object
+unmade function getName: Error: Internal error: Failed to retrieve the reflection object
+unmade function getAttributes: Error: Internal error: Failed to retrieve the reflection object
+unmade function getNumberOfParameters: Error: Internal error: Failed to retrieve the reflection object
+without constructor getName: Error: Internal error: Failed to retrieve the reflection object
+without constructor getAttributes: Error: Internal error: Failed to retrieve the reflection object
+without constructor getNumberOfParameters: Error: Internal error: Failed to retrieve the reflection object
+ValueError: ReflectionFunctionAbstract::getAttributes(): Argument #2 ($flags) must be a valid attribute filter flag
+Error: Class "Nope" not found
+1
+0
+1

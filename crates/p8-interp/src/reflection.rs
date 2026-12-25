@@ -269,6 +269,22 @@ fn info_of(ctx: &mut dyn Ctx, o: &Object) -> Result<FnInfo, Throw> {
     }
 }
 
+/// Fail as `info_of` does, for a method that answers without the
+/// description, which is then not made: it has every parameter's name,
+/// type and default. (`function_info` finds a method and a closure by
+/// these same tests.)
+fn check_callee(ctx: &mut dyn Ctx, o: &Object) -> Result<(), Throw> {
+    if let Some((_, _, Some(_))) = held(o) {
+        return Ok(());
+    }
+    let there = match callee_of(ctx, o)? {
+        Callee::Method(class, name) => class.methods.get(name.as_bytes()).is_some(),
+        Callee::Closure(o) => crate::callable::closure_data(&o).is_some(),
+        Callee::Function(_) => false,
+    };
+    if there { Ok(()) } else { info_of(ctx, o).map(drop) }
+}
+
 // ---------------------------------------------------------------------------
 // Types
 
@@ -875,7 +891,11 @@ macro_rules! fn_method {
     };
 }
 
-fn_method!(fa_get_name, |ctx, info, this, args| Ok(get(this, "name")));
+fn fa_get_name(ctx: &mut dyn Ctx, this: &Rc<Object>, _: &mut [Value]) -> Result<Value, Throw> {
+    check_callee(ctx, this)?;
+    Ok(get(this, "name"))
+}
+
 fn_method!(fa_get_short_name, |ctx, info, this, args| {
     let n = text(&get(this, "name"));
     Ok(s(n.rsplit_once('\\').map_or(n.as_str(), |(_, b)| b).as_bytes()))
@@ -919,10 +939,11 @@ fn_method!(fa_get_doc_comment, |ctx, info, this, args| {
     let subject = Subject::Function(callee_of(ctx, this)?);
     Ok(doc_value(ctx, subject))
 });
-fn_method!(fa_get_attributes, |ctx, info, this, args| {
+fn fa_get_attributes(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]) -> Result<Value, Throw> {
+    check_callee(ctx, this)?;
     let subject = Subject::Function(callee_of(ctx, this)?);
     attributes_of(ctx, subject, args, "ReflectionFunctionAbstract")
-});
+}
 fn_method!(fa_get_static_variables, |ctx, info, this, args| {
     let callee = callee_of(ctx, this)?;
     Ok(Value::array(ctx.static_variables(&callee)))
