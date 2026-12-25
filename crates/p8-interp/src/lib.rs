@@ -862,7 +862,22 @@ impl Context<'_> {
     /// stack page (`isolate::KEPT_REGS`); a file a deep request grew past it
     /// is let go, so the next request starts as on a fresh isolate, as PHP
     /// starts each request with a new one-page VM stack.
+    ///
+    /// Before that every object is emptied and the static properties go
+    /// (one that holds an object of its own class keeps the class, and so
+    /// itself), so that nothing of the request outlives it: PHP frees both
+    /// whole at a request's end (shutdown_executor). Not when a router
+    /// hands its arrays on: they may hold objects, and what those need
+    /// stays (`Leftovers` frees the rest).
     fn release_request(&mut self, mut regs: Vec<Value>) {
+        if self.carry.is_none() {
+            p8_runtime::gc::empty_all(&self.ids, &self.resource_ids);
+            for class in self.classes.values() {
+                for (cell, _, _) in class.statics.values() {
+                    drop(cell.replace(Value::NULL));
+                }
+            }
+        }
         self.ended_globals.clear();
         regs.clear();
         if regs.capacity() > crate::isolate::KEPT_REGS {

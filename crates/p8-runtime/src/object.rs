@@ -720,6 +720,11 @@ impl Ids {
             .collect()
     }
 
+    /// Whether there are any of those.
+    pub fn has_undestructed(&self) -> bool {
+        self.all.borrow().iter().any(|w| w.upgrade().is_some_and(|o| o.class.flags & CLASS_DESTRUCTOR != 0 && !o.destructed.get()))
+    }
+
     /// Every object still alive (for the cycle collector).
     pub fn all_live(&self) -> Vec<Rc<Object>> {
         self.all.borrow().iter().filter_map(std::rc::Weak::upgrade).collect()
@@ -758,12 +763,18 @@ impl Ids {
     /// Object `id` went: its entry empties, so its memory goes with it.
     #[inline]
     fn untrack(&self, id: u32) {
+        self.track(id, std::rc::Weak::new());
+    }
+
+    /// Object `id`'s entry is `w`.
+    #[inline]
+    fn track(&self, id: u32, w: std::rc::Weak<Object>) {
         // (Not while the table is being read: the block then waits for the
         // id to be taken again, as it did before.)
         if let Ok(mut all) = self.all.try_borrow_mut()
-            && let Some(w) = all.get_mut(id as usize)
+            && let Some(at) = all.get_mut(id as usize)
         {
-            *w = std::rc::Weak::new();
+            *at = w;
         }
     }
 }
@@ -1336,9 +1347,6 @@ impl Object {
     #[cold]
     #[inline(never)]
     fn revive(&mut self) {
-        // (Its entry in the table emptied: no weak reference left to keep
-        // this memory once it has gone; the revived object is untracked.)
-        self.ids.untrack(self.id);
         let cold = std::mem::take(&mut self.cold);
         let lazy = cold.get().and_then(|c| c.lazy_info.borrow_mut().take());
         let revived = Rc::new(Object {
@@ -1351,6 +1359,10 @@ impl Object {
             destructed: Cell::new(true),
             lazy: Cell::new(0),
         });
+        // (Its entry in the table is the revived object's now: no weak
+        // reference is left to keep this memory once it has gone, and the
+        // object is still found if its destructor saves it.)
+        self.ids.track(self.id, Rc::downgrade(&revived));
         let queue = self.ids.queue.as_deref().unwrap_or(&self.ids);
         queue.pending.borrow_mut().push_back(revived);
         queue.due.set(queue.due.get() + 1);

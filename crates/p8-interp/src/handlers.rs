@@ -267,10 +267,13 @@ impl Context<'_> {
 
     /// The destructors at the end: the globals (the main frame's first
     /// `ncv` registers) that alone hold an object, last first, until none
-    /// is left; then every object still alive, oldest first.
+    /// is left; then every object still alive, oldest first. With no
+    /// destructor to run, the globals wait for `release_request`, which
+    /// frees them without nesting.
     pub(crate) fn end_destructors(&mut self, regs: &mut Vec<Value>, ncv: usize) -> Result<(), Throw> {
-        loop {
-            let mut freed = false;
+        let mut freed = self.ids.has_undestructed();
+        while freed {
+            freed = false;
             for r in (0..ncv).rev() {
                 // (Resources stay: PHP frees them after the output buffers,
                 // a user-space stream's stream_close then.)
@@ -282,9 +285,6 @@ impl Context<'_> {
                     freed = true;
                     self.run_destructors(regs)?;
                 }
-            }
-            if !freed {
-                break;
             }
         }
         // What the globals still hold lives on past the output buffers, as
