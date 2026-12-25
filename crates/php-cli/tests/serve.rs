@@ -1330,3 +1330,40 @@ echo $refused, ' ', count(Sub::$kept[0]), ' ', count($w);
         assert_eq!(fetch(serve.port, "/look.php").1, fresh);
     }
 }
+
+/// request_parse_body() against PHP 8.6.1: `request_parse_body/php.out` is
+/// what its built-in server answered, each answer under the request
+/// (`== METHOD TYPE QUERY`) it is for, all to `page.php`.
+#[test]
+fn a_page_parses_the_body_of_any_request() {
+    let form = "x=1&y[]=2&y[]=3+4&z%5B1%5D=%26";
+    let parts = [
+        ("name=\"a[k]\"", "", "one"),
+        ("name=\"b\"", "", "two"),
+        ("name=\"f\"; filename=\"n.txt\"", "Content-Type: text/plain\r\n", "file data"),
+    ];
+    let parts: String = parts.iter().map(|(name, more, data)| format!("--XX\r\nContent-Disposition: form-data; {name}\r\n{more}\r\n{data}\r\n")).collect();
+    let parts = parts + "--XX--\r\n";
+    let recorded = include_str!("request_parse_body/php.out");
+    let dir = site("request_parse_body", &[("page.php", include_str!("request_parse_body/page.php"))]);
+    let page = dir.join("page.php").display().to_string();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_p8"));
+    command.args(["-S", "127.0.0.1:0", "-t"]).arg(&dir);
+    let serve = Serve::spawn(command);
+    let mut answers = String::new();
+    for request in recorded.lines().filter_map(|l| l.strip_prefix("== ")) {
+        let (method, rest) = request.split_once(' ').expect("a method");
+        let (content_type, query) = rest.rsplit_once(' ').expect("a type and a query");
+        let body = if content_type.starts_with("multipart") { &parts } else { form };
+        let mut stream = TcpStream::connect(("127.0.0.1", serve.port)).expect("connect");
+        stream.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+        let length = body.len();
+        write!(stream, "{method} /page.php?{query} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: {content_type}\r\nContent-Length: {length}\r\n\r\n{body}").expect("send");
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).expect("a whole response within 20 s");
+        let response = text(&response);
+        let (_, body) = response.split_once("\r\n\r\n").expect("a head and a body");
+        answers += &format!("== {request}\n{}", body.replace(&page, "PAGE"));
+    }
+    assert_eq!(answers, recorded);
+}

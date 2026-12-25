@@ -39,7 +39,6 @@ mod opcache;
 pub use opcache::OpcacheSettings;
 mod package;
 pub use package::{Package, PackageCheck, PackageError};
-mod request;
 
 /// Native code (#402): what a p8-built executable gives the engine to run
 /// some of its package's functions as machine code
@@ -712,6 +711,12 @@ impl Drop for Context<'_> {
         for path in &self.uploads {
             let _ = std::fs::remove_file(path);
         }
+        // Those request_parse_body() saved, and that were not moved.
+        if let Some(kept) = Ctx::state(&mut self.inner, p8_ext_standard::request::UPLOADED).as_array() {
+            for path in kept.values().filter_map(Value::to_php_string) {
+                let _ = std::fs::remove_file(String::from_utf8_lossy(path.as_bytes()).as_ref());
+            }
+        }
     }
 }
 
@@ -752,31 +757,18 @@ impl Context<'_> {
     /// Call it after the settings are made. Needs the [`extensions::SERVER`]
     /// extension for `PHP_SAPI` and `getallheaders()`.
     pub fn serve(&mut self, request: &Request, carried: Option<Carried>) {
-        use request::{Input, Limits};
+        use p8_ext_standard::request::{self, Input, Limits};
         let ini = |inner: &p8_interp::Context, name: &str| match Ctx::ini_get(inner, name.as_bytes()) {
             Some(v) if v.is_str() => Some(String::from_utf8_lossy(v.as_str().expect("a string").as_bytes()).into_owned()),
             Some(v) if v.is_null() => None,
             None => None,
             Some(v) => v.to_php_string().map(|s| String::from_utf8_lossy(s.as_bytes()).into_owned()),
         };
-        let number = |inner: &p8_interp::Context, name: &str, default: i64| ini(inner, name).map_or(default, |v| ini_number(&v));
-        let limits = Limits {
-            post_max_size: number(&self.inner, "post_max_size", 8 << 20),
-            upload_max_filesize: number(&self.inner, "upload_max_filesize", 2 << 20),
-            max_file_uploads: number(&self.inner, "max_file_uploads", 20),
-            input: p8_runtime::input::Limits::of(&self.inner),
-            separators: p8_runtime::input::separators(&self.inner),
-            display_errors: p8_runtime::input::displays_errors(&self.inner),
-            max_multipart_body_parts: number(&self.inner, "max_multipart_body_parts", -1),
-            file_uploads: ini(&self.inner, "file_uploads").is_none_or(|v| ini_bool(&v)),
-            upload_tmp_dir: ini(&self.inner, "upload_tmp_dir").filter(|d| !d.is_empty()).map(PathBuf::from),
-            variables_order: ini(&self.inner, "variables_order").unwrap_or_else(|| "EGPCS".into()).into_bytes(),
-            request_order: ini(&self.inner, "request_order").filter(|o| !o.is_empty()).map(String::into_bytes),
-        };
+        let limits = Limits::of(&self.inner);
         let header = |name: &str| request.headers.iter().find(|(k, _)| k == name.as_bytes()).map(|(_, v)| v.as_slice());
         let content_type = header("content-type");
-        let parsed = request::parse(&Input { method: &request.method, query: request.query.as_deref(), cookie: header("cookie"), content_type, body: &request.body }, &limits);
-        self.warnings = parsed.warnings;
+        let mut parsed = request::parse(&Input { method: &request.method, query: request.query.as_deref(), cookie: header("cookie"), content_type, body: &request.body }, &limits);
+        self.warnings = parsed.take_warnings();
         self.uploads = parsed.uploads;
 
         // $_SERVER: the host's variables, the authentication ones, the time, argv.
@@ -825,18 +817,21 @@ impl Context<'_> {
 
         // php://input: the body, except what the multipart parser took.
         let multipart = content_type.is_some_and(|ct| ct.len() >= 19 && ct[..19].eq_ignore_ascii_case(b"multipart/form-data"));
-        let input = if request.method == "POST" && multipart { Vec::new() } else { request.body.clone() };
-        self.inner.set_state("php_input", Value::str(PhpStr::new(input)));
+        let input = if parsed.body_read && multipart { Vec::new() } else { request.body.clone() };
+        self.inner.set_state(request::INPUT, Value::str(PhpStr::new(input)));
+        self.inner.set_state(request::BODY_READ, Value::bool(parsed.body_read));
+        self.inner.set_state(request::CONTENT_LENGTH, Value::int(request.body.len() as i64));
+        self.inner.set_state(request::CONTENT_TYPE, content_type.map_or(Value::NULL, |t| Value::str(PhpStr::from(t))));
         let mut headers = PhpArray::new();
         for (name, value) in &request.headers_original {
             headers.insert(Key::from_string(PhpStr::from(name.as_slice())), Value::str(PhpStr::from(value.as_slice())));
         }
         self.inner.set_state(p8_ext_standard::server::REQUEST_HEADERS, Value::array(headers));
         let uploaded: Vec<Value> = self.uploads.iter().map(|p| Value::str(PhpStr::from(p.to_string_lossy().as_ref()))).collect();
-        self.inner.set_state("rfc1867_uploaded_files", Value::array(PhpArray::from_list(uploaded)));
+        self.inner.set_state(request::UPLOADED, Value::array(PhpArray::from_list(uploaded)));
 
         let mut headers = Vec::new();
-        if ini(&self.inner, "expose_php").is_none_or(|v| ini_bool(&v)) {
+        if ini(&self.inner, "expose_php").is_none_or(|v| request::flag(v.as_bytes())) {
             headers.push(format!("X-Powered-By: {}", powered_by()).into_bytes());
         }
         // The CLI server's proto_num is 101 for HTTP/1.1, never > 1000, so
@@ -931,25 +926,6 @@ pub struct Request {
     /// client, which a header name may be).
     pub server: Vec<(Vec<u8>, Vec<u8>, bool)>,
     pub body: Vec<u8>,
-}
-
-/// An ini size: `8M`, `128K`, `1G`, or a plain number.
-fn ini_number(text: &str) -> i64 {
-    let t = text.trim();
-    let digits: String = t.chars().enumerate().take_while(|(i, c)| c.is_ascii_digit() || *i == 0 && (*c == '-' || *c == '+')).map(|(_, c)| c).collect();
-    let n: i64 = digits.parse().unwrap_or(0);
-    match t.chars().last().map(|c| c.to_ascii_lowercase()) {
-        Some('k') => n.saturating_mul(1 << 10),
-        Some('m') => n.saturating_mul(1 << 20),
-        Some('g') => n.saturating_mul(1 << 30),
-        _ => n,
-    }
-}
-
-/// An ini flag: `1`, `On`, `true`, `yes`.
-fn ini_bool(text: &str) -> bool {
-    let t = text.trim().to_ascii_lowercase();
-    matches!(t.as_str(), "on" | "true" | "yes") || t.parse::<i64>().is_ok_and(|n| n != 0)
 }
 
 /// What a router script that declined a request left of the request's

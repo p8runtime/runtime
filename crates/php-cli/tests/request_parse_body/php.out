@@ -1,0 +1,42 @@
+== PUT application/x-www-form-urlencoded do=globals,parse,parse,input,globals
+[[],[]]
+[{"x":"1","y":["2","3 4"],"z":{"1":"&"}},[]]
+[[],[]]
+""
+[[],[]]
+== POST application/x-www-form-urlencoded do=globals,parse,input
+[{"x":"1","y":["2","3 4"],"z":{"1":"&"}},[]]
+[[],[]]
+""
+== PATCH application/x-www-form-urlencoded do=some,parse
+"x=1"
+[[],[]]
+== PUT application/x-www-form-urlencoded do=parse&opts={"max_input_vars":2}
+<br />
+<b>Warning</b>:  request_parse_body(): Input variables exceeded 2. To increase the limit change max_input_vars in php.ini. in <b>PAGE</b> on line <b>4</b><br />
+[{"x":"1","y":["2","3 4"]},[]]
+== PUT application/x-www-form-urlencoded do=parse,input&opts={"post_max_size":5}
+<br />
+<b>Warning</b>:  request_parse_body(): POST Content-Length of 30 bytes exceeds the limit of 5 bytes in <b>PAGE</b> on line <b>4</b><br />
+[[],[]]
+"x=1&y[]=2&y[]=3+4&z%5B1%5D=%26"
+== PUT application/json do=parse,input
+RequestParseBodyException: Content-Type "application/json" is not supported
+"x=1&y[]=2&y[]=3+4&z%5B1%5D=%26"
+== PUT multipart/form-data; boundary=XX do=globals,parse,parse,input
+[[],[]]
+[{"a":{"k":"one"},"b":"two"},{"f":{"name":"n.txt","full_path":"n.txt","type":"text\/plain","tmp_name":"file data","error":0,"size":9}}]
+[[],[]]
+""
+== DELETE multipart/form-data; boundary=XX do=parse&opts={"upload_max_filesize":"5"}
+[{"a":{"k":"one"},"b":"two"},{"f":{"name":"n.txt","full_path":"n.txt","type":"","tmp_name":"","error":1,"size":0}}]
+== PUT multipart/form-data; boundary=XX do=parse&opts={"max_file_uploads":0}
+RequestParseBodyException: Maximum number of allowable file uploads has been exceeded
+== PUT multipart/form-data; boundary=XX do=parse&opts={"max_multipart_body_parts":2}
+RequestParseBodyException: Multipart body parts limit exceeded 2. To increase the limit change max_multipart_body_parts in php.ini.
+== PUT multipart/form-data; boundary=XX do=parse&opts={"foo":1}
+ValueError: Invalid key "foo" in $options argument
+== PUT multipart/form-data; boundary=XX do=parse&opts={"max_input_vars":null}
+ValueError: Invalid null value in $options argument
+== PUT multipart/form-data do=parse
+RequestParseBodyException: Missing boundary in multipart/form-data POST data

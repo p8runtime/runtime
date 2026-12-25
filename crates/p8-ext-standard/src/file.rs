@@ -341,10 +341,10 @@ fn open_builtin(ctx: &mut dyn Ctx, func: &str, p: String, mode: &str) -> Result<
             "stdout" | "output" => Target::Stdout,
             "stderr" => Target::Stderr,
             // The request body (what the host gave a web request).
-            "input" => Target::Memory(match ctx.state("php_input").as_str() {
-                Some(s) => s.as_bytes().to_vec(),
-                None => Vec::new(),
-            }),
+            "input" => {
+                *ctx.state(crate::request::BODY_READ) = Value::TRUE;
+                Target::Memory(ctx.state(crate::request::INPUT).as_str().map_or_else(Vec::new, |s| s.as_bytes().to_vec()))
+            }
             _ => {
                 ctx.warn(&format!("{func}(): Invalid php:// URL specified"));
                 ctx.warn(&format!("{func}({p}): Failed to open stream: operation failed"));
@@ -1034,7 +1034,7 @@ fn rename(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
 }
 
 /// The files a web request's uploads were saved in (the host gives them).
-const UPLOADED: &str = "rfc1867_uploaded_files";
+use crate::request::UPLOADED;
 
 fn is_upload(ctx: &mut dyn Ctx, path: &PhpStr) -> bool {
     match ctx.state(UPLOADED).as_array() {

@@ -15,6 +15,7 @@ mod array;
 mod array2;
 mod opcache;
 mod range;
+pub mod request;
 mod callback;
 mod context;
 mod dates;
@@ -198,6 +199,8 @@ fn register(registry: &mut Registry) {
     registry.add_functions(dates::BUILTINS);
     registry.add_functions(datetime::BUILTINS);
     registry.add_functions(spl::BUILTINS);
+    registry.add_functions(request::BUILTINS);
+    registry.add_classes(request::CLASSES);
     registry.add_classes(spl::CLASSES);
     registry.add_classes(spl_iter::CLASSES);
     registry.add_hooks("IteratorIterator", spl_iter::DUAL_HOOKS);
