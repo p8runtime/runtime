@@ -69,9 +69,10 @@ struct Linked {
 }
 
 /// The most functions and classes kept: several times what a large
-/// application declares in all its pages together, and few enough that a
-/// request's own table of them (`Context::closures`, a pointer each) is
-/// made in microseconds.
+/// application declares in all its pages together, and few enough that what
+/// each request does for all that is kept (a pointer each in its own
+/// `Context::closures`, and a class's static properties made as declared)
+/// is little beside what a page then need not link.
 const MOST: usize = 1 << 16;
 
 /// The most of them eval()'d: that code is compiled anew each time, so no
