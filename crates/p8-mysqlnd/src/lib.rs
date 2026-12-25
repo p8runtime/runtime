@@ -751,9 +751,10 @@ impl Connection {
         }
     }
 
-    /// `count` column definitions and the EOF packet after them.
+    /// `count` column definitions and the EOF packet after them. The list
+    /// grows as they arrive: the count alone reserves nothing.
     fn columns(&mut self, count: usize) -> Result<Vec<Column>> {
-        let mut columns = Vec::with_capacity(count);
+        let mut columns = Vec::new();
         for _ in 0..count {
             let packet = self.read_packet()?;
             columns.push(Self::column(&packet)?);
@@ -1469,6 +1470,12 @@ mod tests {
                         send(&mut s, 6, b"\x012\xfb");
                         send(&mut s, 7, &[0xFE, 0, 0, 2, 0]);
                     }
+                    // More columns than follow: a count of 2^60, then a
+                    // definition that ends early.
+                    (0x03, b"short") => {
+                        send(&mut s, 1, &[0xFE, 0, 0, 0, 0, 0, 0, 0, 0x10]);
+                        send(&mut s, 2, &[3]);
+                    }
                     (0x03, b"bad") => send(&mut s, 1, b"\xff\x28\x04#42000You have an error"),
                     // Its status has SERVER_STATUS_NO_BACKSLASH_ESCAPES.
                     (0x03, b"SET sql_mode='NO_BACKSLASH_ESCAPES'") => send(&mut s, 1, &[0, 0, 0, 2, 2, 0, 0]),
@@ -1507,6 +1514,13 @@ mod tests {
         assert!(matches!(c.query(b"update").unwrap(), Outcome::Done));
         assert_eq!((c.affected_rows, c.insert_id, &c.info[..]), (3, 5, &b"Done!"[..]));
         c.close();
+    }
+
+    #[test]
+    fn a_result_with_fewer_columns_than_its_count_is_an_error() {
+        let mut c = connect(fake_server(b"pw"), b"pw").unwrap();
+        let e = c.query(b"short").err().unwrap();
+        assert_eq!(e.message, Error::malformed().message);
     }
 
     #[test]

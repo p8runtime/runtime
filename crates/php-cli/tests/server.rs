@@ -3,10 +3,9 @@
 //! `php -S` of php:8.4-cli answered to the same bytes (tests/server/expected,
 //! the dates, temporary file names, document root and PHP version replaced
 //! by %DATE%, %TMP%, %ROOT% and %VERSION%). p8's target is PHP 8.6: what
-//! 8.6's `php -S` answers differently (it no longer echoes Host, session
-//! cookies are HttpOnly and SameSite=Lax by default, error pages have a
-//! viewport tag) is re-recorded when p8 does it (#279); argv is not made
-//! from the query string since register_argc_argv is off by default (8.5).
+//! 8.6's `php -S` answers differently (it no longer echoes Host, error pages
+//! have a viewport tag) is re-recorded when p8 does it (#279); argv is not
+//! made from the query string since register_argc_argv is off by default (8.5).
 //!
 //! To record the answers with real PHP, serve the same files from a
 //! container and run the ignored test:
@@ -207,7 +206,8 @@ fn root() -> String {
 
 #[test]
 fn answers_as_php_does() {
-    let plain = Server::docroot(&[]);
+    // The session cookies recorded are 8.4's defaults (serve.rs has 8.6's).
+    let plain = Server::docroot(&["-d", "session.use_strict_mode=0", "-d", "session.cookie_httponly=0", "-d", "session.cookie_samesite="]);
     let router = server_dir().join("router.php");
     let routed = Server::docroot(&[router.to_str().expect("path")]);
     let root = root();

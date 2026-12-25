@@ -13,11 +13,13 @@ close
 bool(true)
 -- the same data: only the timestamp
 open(PHPSESSID)
+validateId(created-id)
 read(created-id)
 updateTimestamp(created-id, a|i:1;)
 close
 -- changed data: written
 open(PHPSESSID)
+validateId(created-id)
 read(created-id)
 write(created-id, a|i:2;)
 close

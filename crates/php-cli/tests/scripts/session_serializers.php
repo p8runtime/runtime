@@ -1,7 +1,7 @@
 <?php
 // The php, php_binary and php_serialize serializers: what session_encode()
 // writes, what session_decode() reads, and what it refuses.
-ob_start();
+ob_start(); ini_set('session.use_strict_mode', '0');
 ini_set('session.gc_probability', '0');
 $dir = sys_get_temp_dir() . '/p8_session_ser_' . getmypid();
 mkdir($dir);

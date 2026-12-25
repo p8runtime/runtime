@@ -67,7 +67,6 @@ pub(crate) struct Files {
     /// relative save_path is under it (shown as given in the messages).
     cwd: PathBuf,
     dirdepth: usize,
-    st_size: u64,
     filemode: u32,
     file: Option<File>,
 }
@@ -84,8 +83,9 @@ pub(crate) fn valid_key(key: &[u8]) -> bool {
     key.iter().all(|c| c.is_ascii_alphanumeric() || *c == b',' || *c == b'-') && !key.is_empty() && key.len() <= crate::PS_MAX_SID_LENGTH
 }
 
+/// ps_files_path_create(): the file of `key`, None for an id that isn't valid.
 fn path_create(data: &Files, key: &[u8]) -> Option<PathBuf> {
-    if key.len() <= data.dirdepth || data.basedir.len() + 2 * data.dirdepth + key.len() + 5 + FILE_PREFIX.len() > MAXPATHLEN {
+    if key.len() <= data.dirdepth || !valid_key(key) || data.basedir.len() + 2 * data.dirdepth + key.len() + 5 + FILE_PREFIX.len() > MAXPATHLEN {
         return None;
     }
     let mut path = data.basedir.clone();
@@ -159,7 +159,7 @@ pub(crate) fn open(ctx: &mut dyn Ctx, save_path: &[u8]) -> Option<Files> {
         filemode = n as u32;
     }
     let basedir = parts[parts.len() - 1].to_vec();
-    Some(Files { last_key: None, basedir, cwd: ctx.cwd().to_path_buf(), dirdepth, st_size: 0, filemode, file: None })
+    Some(Files { last_key: None, basedir, cwd: ctx.cwd().to_path_buf(), dirdepth, filemode, file: None })
 }
 
 impl Files {
@@ -201,7 +201,6 @@ impl Files {
         self.open_file(ctx, key);
         let file = self.file.as_ref()?;
         let size = file.metadata().ok()?.len();
-        self.st_size = size;
         if size == 0 {
             return Some(Vec::new());
         }
@@ -225,9 +224,9 @@ impl Files {
         // opens the file again then.
         self.open_file(ctx, key);
         let Some(file) = self.file.as_ref() else { return false };
-        // Truncate when the new data is smaller than the existing data.
-        if (val.len() as u64) < self.st_size {
-            let _ = file.set_len(0);
+        if let Err(e) = file.set_len(0) {
+            warn(ctx, &format!("ftruncate() failed: {}", errno(&e)));
+            return false;
         }
         match write_at_start(file, val) {
             Ok(()) => true,
