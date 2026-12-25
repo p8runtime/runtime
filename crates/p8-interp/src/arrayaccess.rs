@@ -138,9 +138,7 @@ impl Context<'_> {
             }
             DimOp::Op(op, v) => {
                 let old = self.aa_call(regs, &o, "offsetGet", &mut [key.clone()])?;
-                let r = p8_runtime::ops::binary(op, &old.deref(), &v, &mut self.diags);
-                self.report_diags();
-                let new = r.map_err(|e| self.op_error(e))?;
+                let new = self.operate(op, &old.deref(), &v)?;
                 self.aa_call(regs, &o, "offsetSet", &mut [key, new.clone()])?;
                 Ok(new)
             }
@@ -206,9 +204,7 @@ impl Context<'_> {
             }
             DimOp::Op(op, v) => {
                 let old = arr.get(&k).map(Value::deref).unwrap_or(Value::NULL);
-                let r = p8_runtime::ops::binary(op, &old, &v, &mut self.diags);
-                self.report_diags();
-                let new = r.map_err(|e| self.op_error(e))?;
+                let new = self.operate(op, &old, &v)?;
                 arr.insert(k, new.clone());
                 new
             }

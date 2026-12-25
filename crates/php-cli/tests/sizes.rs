@@ -130,3 +130,40 @@ fn a_size_a_function_refuses_is_its_value_error() {
         assert_eq!(text(&out.stdout), format!("ValueError: {message} [shutdown]"), "{name}: {}", text(&out.stderr));
     }
 }
+
+/// `.`, `.=` and interpolation, whatever they write to: refused as a
+/// builtin's size is, and the string that was there is still there. (PHP
+/// tries only the 73400320 bytes of growth where it can extend the string
+/// in place, and reports the soft limit an instruction later.)
+#[test]
+fn a_concatenation_past_the_limits_ends_the_script() {
+    let cases = [
+        ("two", "$t = $s . $s", "146804736"),
+        ("append", "$s .= $s", "146804736"),
+        ("append_to", "$t = 'x'; $t .= $s . 'y'; $t .= $s", "146804736"),
+        ("reference", "$r = &$s; $r .= $s", "146804736"),
+        ("interpolated", "$t = \"$s-$s\"", "146804736"),
+        ("property", "$o = new C; $o->o = $s; $o->o .= $s", "146804736"),
+        ("static_property", "C::$p = $s; C::$p .= $s", "146804736"),
+        ("element", "$a = [$s]; $a[0] .= $s", "146804736"),
+        ("object", "$o = new class { function __toString() { return $GLOBALS['s']; } }; $t = $o . $o", "146804736"),
+        ("hard", "$t = \"$s$s$s$s\"", "293605376"),
+    ];
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("p8_sizes");
+    std::fs::create_dir_all(&dir).expect("test dir");
+    for (name, code, tried) in cases {
+        let file = dir.join(format!("concat_{name}.php"));
+        let script = format!("<?php register_shutdown_function(function () {{ global $s; echo ' [shutdown ', strlen($s), ']'; }});\nclass C {{ public static $p; public $o; }}\n$s = str_repeat('a', 70 << 20); {code};\necho 'NOT REFUSED';");
+        std::fs::write(&file, script).expect("the script");
+        let out = Command::new(env!("CARGO_BIN_EXE_p8")).args(["-d", "memory_limit=128M"]).arg(&file).stdin(Stdio::null()).output().expect("run p8");
+        let (got, err) = (text(&out.stdout), text(&out.stderr));
+        if name == "hard" {
+            assert!(err.starts_with(&format!("Hard memory limit of 268435456 bytes exhausted (tried to allocate {tried} bytes)")) && got.is_empty(), "{name}: {got}{err}");
+            continue;
+        }
+        assert!(got.starts_with(&format!("\nFatal error: {ALLOWED}{tried} bytes)")) && got.ends_with(" [shutdown 73400320]"), "{name}: {got}{err}");
+    }
+    // Below the limits nothing changes: a string grown past a million bytes, by every form.
+    let grown = "(function () { $s = str_repeat('a', 3 << 20); for ($i = 0; $i < 100000; $i++) { $s .= 'xy'; } $t = $s . 'b' . 1 . 'c'; $u = \"$s-$t\"; $o = [$s]; $o[0] .= 'z'; return [strlen($s), strlen($t), strlen($u), md5($u . $o[0])]; })()";
+    assert_eq!(text(&run("concat_grown", grown, "128M").stdout), "[3345728,3345731,6691460,\"6ca61327939a4706f0323995acc5bb00\"] [shutdown]");
+}

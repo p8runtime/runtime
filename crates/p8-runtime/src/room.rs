@@ -10,6 +10,7 @@
 
 use crate::array::PhpArray;
 use crate::ext::{Ctx, Throw};
+use crate::string::PhpStr;
 use crate::value::Value;
 
 /// How PHP makes an allocation, which decides how going past memory_limit
@@ -143,7 +144,7 @@ pub fn grow<T>(ctx: &mut dyn Ctx, v: &mut Vec<T>, more: usize, kind: Kind) -> Re
 }
 
 /// A text shorter than this is let grow without asking ([`more`]).
-const BIG: usize = 1 << 20;
+pub const BIG: usize = 1 << 20;
 
 /// Before `more` bytes are added to `out`, a string whose length shows
 /// only as it is made: its room is made here once it is big (a compare
@@ -166,6 +167,31 @@ fn big(ctx: &mut dyn Ctx, out: &mut Vec<u8>, more: usize, kind: Kind) -> Result<
     // that, what is needed.)
     if out.try_reserve(more).is_err() && out.try_reserve_exact(more).is_err() {
         return Err(ctx.out_of_memory(Refused::System, kind));
+    }
+    Ok(())
+}
+
+/// An empty buffer for `parts` strings to be joined in (`.`, which PHP
+/// cannot let fail), of `len` bytes together as `string_len_hint` counts
+/// them: with a little more, for a float whose text is longer than that.
+pub fn joined(ctx: &mut dyn Ctx, len: usize, parts: usize) -> Result<Vec<u8>, Throw> {
+    match check(Size::string(1, len, 0), ctx.memory_limit()) {
+        Ok(_) => buffer(ctx, if len < BIG { len } else { len + 8 * parts }, Kind::MustSucceed),
+        Err(refused) => Err(ctx.out_of_memory(refused, Kind::MustSucceed)),
+    }
+}
+
+/// Before `more` bytes are appended to `s` (`.=`): its room is made here
+/// once it is big. Refused, `s` is as it was.
+pub fn append(ctx: &mut dyn Ctx, s: &mut PhpStr, more: usize) -> Result<(), Throw> {
+    if s.may_append(more) {
+        return Ok(());
+    }
+    if let Err(refused) = check(Size::string(1, s.len(), more), ctx.memory_limit()) {
+        return Err(ctx.out_of_memory(refused, Kind::MustSucceed));
+    }
+    if !s.make_room(more) {
+        return Err(ctx.out_of_memory(Refused::System, Kind::MustSucceed));
     }
     Ok(())
 }
