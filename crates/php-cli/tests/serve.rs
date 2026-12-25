@@ -1281,7 +1281,7 @@ class Last extends Which { }
 echo json_encode([Base::$n, Sub::$of, Base::$list, Sub::$o, isset(Base::$typed), Base::$case === Suit::Hearts, Sub::$mine, (new Sub)->own, Sub::C, Other::$n, Last::IS, class_parents('Last'), Sub::up(), Suit::pick()->name]);
 Base::$n = 50; Sub::$of = 'changed'; Base::$list[] = new Sub; Sub::$o = new Sub; Base::$typed = 7; Base::$case = Sub::$o; Sub::$mine[0] = Base::$list; Other::$n = 9;
 Base::$o->own = Base::$list;
-if (isset($_GET['end'])) { match ($_GET['end']) { 'exit' => exit, 'fatal' => (function () { ini_set('display_errors', 0); undefined_function(); })(), 'compile' => (function () { ini_set('display_errors', 0); require 'broken.php'; })() }; }
+if (isset($_GET['end'])) { return match ($_GET['end']) { 'false' => false, 'exit' => exit, 'fatal' => (function () { ini_set('display_errors', 0); undefined_function(); })(), 'compile' => (function () { ini_set('display_errors', 0); require 'broken.php'; })() }; }
 "#;
     let dir = site("kept_classes", &[("lib.php", lib), ("look.php", look), ("broken.php", "<?php class {"), ("alone.php", "<?php echo (int) class_exists('Base'), (int) class_exists('Which');")]);
     let fresh = |path: &str| fetch(Serve::start_with(&dir, &["--workers", "1"]).port, path).1;
@@ -1289,7 +1289,7 @@ if (isset($_GET['end'])) { match ($_GET['end']) { 'exit' => exit, 'fatal' => (fu
     assert_eq!(a, r#"[1,"a",["a"],null,false,true,["a"],"a","a",1,"second",{"Which":"Which","Base":"Base"},"21","Hearts"]"#);
     assert_eq!(b, r#"[1,"b",["a"],null,false,true,["b"],"b","b",1,"first",{"Which":"Which"},"21","Spades"]"#);
     let serve = Serve::start_with(&dir, &["--workers", "1"]);
-    for end in ["", "&end=exit", "&end=fatal", "&end=compile", ""] {
+    for end in ["", "&end=false", "&end=exit", "&end=fatal", "&end=compile", ""] {
         assert_eq!(fetch(serve.port, &format!("/look.php?given=a{end}")).1, a, "{end}");
         assert_eq!(fetch(serve.port, "/alone.php").1, "00", "{end}");
         assert_eq!(fetch(serve.port, &format!("/look.php?given=b{end}")).1, b, "{end}");
