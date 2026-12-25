@@ -50,14 +50,78 @@ pub struct Project {
     /// The package (`<dir>/.p8/package`); missing or not usable, the
     /// project is served from source, and stderr says so once.
     pub package: PathBuf,
+    /// A native executable's own engine, which carries its package and
+    /// machine code (`native::run`): used instead of the package's file.
+    pub native: Option<p8::Platform>,
+}
+
+/// `serve [dir] [--listen <addr>:<port>] [--workers N] [-d name=value]...`:
+/// what `p8 serve` and a native executable's `serve` take.
+#[derive(Debug, PartialEq)]
+pub struct Serve {
+    pub dir: String,
+    pub listen: String,
+    /// Requests run at once (default: [`default_workers`]).
+    pub workers: Option<usize>,
+    /// `-d name=value` settings for every request, in order.
+    pub ini: Vec<(String, String)>,
+}
+
+/// Where `serve` listens unless `--listen` says otherwise.
+pub const LISTEN: &str = "127.0.0.1:8000";
+
+/// How many workers `serve` runs unless `--workers` says: two per core.
+/// A PHP request blocks its thread while it waits (a database, a file, a
+/// remote call), so more workers than cores keep the cores busy, as
+/// php-fpm runs more children than cores (APS 8: its worker count, as
+/// threads); an idle worker's isolate holds no heap of its own.
+pub fn default_workers() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get()).saturating_mul(2).max(2)
+}
+
+/// A project's package: `<dir>/.p8/package`.
+pub fn package_of(dir: &str) -> PathBuf {
+    Path::new(dir).join(".p8").join("package")
+}
+
+impl Serve {
+    /// The arguments after the word `serve`; none when they are not its.
+    pub fn parse(mut args: impl Iterator<Item = String>) -> Option<Serve> {
+        let (mut dir, mut listen, mut workers, mut ini) = (None, None, None, Vec::new());
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--listen" if listen.is_none() => listen = Some(args.next()?),
+                "--workers" if workers.is_none() => workers = Some(args.next()?.parse().ok().filter(|&n: &usize| n > 0)?),
+                "-d" => ini.push(crate::setting(&args.next()?)),
+                other if other.starts_with("-d") && other.len() > 2 => ini.push(crate::setting(&other[2..])),
+                _ if !arg.starts_with('-') && dir.is_none() => dir = Some(arg),
+                _ => return None,
+            }
+        }
+        Some(Serve { dir: dir.unwrap_or_else(|| ".".to_string()), listen: listen.unwrap_or_else(|| LISTEN.to_string()), workers, ini })
+    }
+
+    /// Serve the project until a signal stops it: from its package, or
+    /// with the engine of a native executable. Returns the exit status.
+    pub fn run(self, native: Option<p8::Platform>) -> i32 {
+        let Serve { dir, listen, workers, ini } = self;
+        let project = Project { package: package_of(&dir), native };
+        let workers = workers.unwrap_or_else(default_workers);
+        let config = Config { address: listen, docroot: Some(dir), router: None, quiet: 0, ini, project: Some(project), workers };
+        crate::on_deep_stack(move || run(config))
+    }
 }
 
 impl Project {
-    /// `platform` taking compiled files from the package, when it can.
+    /// The native executable's engine, else `platform` taking compiled
+    /// files from the package, when it can.
     /// The default check (each file's source hashed and compared with the
     /// package's) is the one a server needs: it reads each source anyway,
     /// and an edited or new file runs its new code (#382, #383).
-    fn attach(&self, platform: p8::Platform) -> p8::Platform {
+    fn attach(&mut self, platform: p8::Platform) -> p8::Platform {
+        if let Some(native) = self.native.take() {
+            return native;
+        }
         let shown = self.package.display();
         match platform.open_package(&self.package, p8::PackageCheck::Hash) {
             Ok(package) => return platform.with_package(package),
@@ -552,12 +616,16 @@ struct Settings {
     /// Each request's log line then says how many files it compiled from
     /// source (none, for a project served from its package).
     project: Option<PathBuf>,
+    /// A native executable that serves: its own file, which holds the
+    /// package and so is never served either.
+    executable: Option<PathBuf>,
 }
 
 impl Settings {
     /// `p8 serve`: whether a request for `vpath` (normalized) is answered
     /// as if there were nothing there: a hidden name in the path, or a
-    /// link to a hidden file of the served folder or to p8's package. Links
+    /// link to a hidden file of the served folder or to p8's package (in
+    /// its folder, or in the native executable that serves). Links
     /// that leave the folder are followed: whoever made one meant to serve
     /// what it leads to (Laravel's public/storage). `php -S` hides nothing.
     fn hides(&self, vpath: &[u8], resolved: &Resolved) -> bool {
@@ -567,7 +635,9 @@ impl Settings {
         }
         let Some(file) = &resolved.path_translated else { return false };
         let Ok(file) = p8::canonicalize(to_path(file)) else { return true };
-        file.strip_prefix(&self.docroot).is_ok_and(|inside| is_hidden(inside.as_os_str().as_encoded_bytes())) || p8::canonicalize(package_dir).is_ok_and(|dir| file.starts_with(dir))
+        file.strip_prefix(&self.docroot).is_ok_and(|inside| is_hidden(inside.as_os_str().as_encoded_bytes()))
+            || p8::canonicalize(package_dir).is_ok_and(|dir| file.starts_with(dir))
+            || self.executable.as_ref().is_some_and(|exe| file == *exe)
     }
 }
 
@@ -581,11 +651,13 @@ fn is_hidden(path: &[u8]) -> bool {
 }
 
 /// The engine and the server's settings, for workers to run requests with.
-fn settings(config: &Config, host: String, port: u16, docroot: String) -> Settings {
+fn settings(config: &mut Config, host: String, port: u16, docroot: String) -> Settings {
     let platform = p8::Platform::new(&crate::extensions(true))
         // Each file is compiled once, and again only when its source changes.
         .keep_compiled();
-    let platform = match &config.project {
+    let native = config.project.as_ref().is_some_and(|project| project.native.is_some());
+    let executable = native.then(|| std::env::current_exe().ok()).flatten().and_then(|exe| p8::canonicalize(exe).ok());
+    let platform = match &mut config.project {
         Some(project) => project.attach(platform),
         None => platform,
     };
@@ -606,7 +678,7 @@ fn settings(config: &Config, host: String, port: u16, docroot: String) -> Settin
     let limit = ini.iter().rev().find(|(n, _)| n == "max_execution_time").and_then(|(_, v)| v.trim().parse::<u32>().ok()).unwrap_or(0);
     LIMIT_SECONDS.store(limit, Ordering::Relaxed);
     let project = config.project.as_ref().and_then(|project| project.package.parent()).map(Path::to_path_buf);
-    Settings { platform: Arc::new(platform), host, port, docroot, router: config.router.clone(), ini, limit: u64::from(limit), project }
+    Settings { platform: Arc::new(platform), host, port, docroot, router: config.router.clone(), ini, limit: u64::from(limit), project, executable }
 }
 
 /// A worker: an isolate on this thread, its watchdog, and the settings.
@@ -618,7 +690,7 @@ fn worker(settings: &Settings) -> (Server, p8::Isolate) {
 
 /// `php -S` for one request read from stdin, as from a connection from
 /// `client`; the response goes to stdout. 1 when no request could be read.
-pub fn run_stdio(config: Config, client: String) -> i32 {
+pub fn run_stdio(mut config: Config, client: String) -> i32 {
     let Some((host, port, docroot)) = address_and_docroot(&config) else { return 1 };
     let mut buf = Vec::new();
     if let Err(e) = std::io::stdin().read_to_end(&mut buf) {
@@ -642,13 +714,13 @@ pub fn run_stdio(config: Config, client: String) -> i32 {
         }
     };
     log(LOG_MESSAGE, &format!("{client} Accepted"));
-    let (mut server, mut isolate) = worker(&settings(&config, host, port, docroot));
+    let (mut server, mut isolate) = worker(&settings(&mut config, host, port, docroot));
     // (One request, and the process ends: nothing to replace.)
     let _ = server.handle(&mut isolate, Incoming { stream: None, peer: client, request });
     0
 }
 
-pub fn run(config: Config) -> i32 {
+pub fn run(mut config: Config) -> i32 {
     let Some((host, port, docroot)) = address_and_docroot(&config) else { return 1 };
     // php_network_listen_socket(): the first address that binds.
     let shown = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
@@ -682,7 +754,7 @@ pub fn run(config: Config) -> i32 {
         None => log(LOG_PROCESS, &format!("PHP {} Development Server (http://{shown}) started", p8::PHP_VERSION)),
     }
 
-    let settings = settings(&config, host, port, docroot);
+    let settings = settings(&mut config, host, port, docroot);
     let workers = if settings.project.is_some() { config.workers.max(1) } else { 1 };
     let (tx, rx) = mpsc::channel::<Incoming>();
     let flight = Arc::new(Flight::default());

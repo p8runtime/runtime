@@ -1,8 +1,9 @@
 //! The native option (#402, Phase 4), in one place: `p8 compile [dir]
 //! --native <exe>` writes an executable holding the runtime, the package
 //! and the package's functions as machine code ([`write`]); that
-//! executable's runtime runs a script with them ([`run`], called by the
-//! `p8-native` boundary crate).
+//! executable's runtime runs a script with them, or serves a project
+//! (`--serve`) as `p8 serve` does ([`run`], called by the `p8-native`
+//! boundary crate).
 
 use std::path::Path;
 
@@ -51,16 +52,53 @@ pub struct Embedded {
     pub engine: [u8; 16],
 }
 
-/// Run a native executable's script: `[-d name=value]... <file>
-/// [args...]`, as p8 runs it with the executable's package, the
-/// package's functions that have machine code run as it.
+/// Run a native executable: a server's (`p8 compile --native --serve`)
+/// takes `serve` and `p8 serve`'s arguments, any other a script's. Which
+/// one it is, its machine code's engine says: a server loads other
+/// extensions than a script's run.
 pub fn run(args: Vec<String>, native: Embedded) -> i32 {
+    // Machine code from another build of p8 (another runtime library named
+    // by --native-host) is not run: its layouts and templates may differ.
+    let engine = |server| Some(p8::Platform::new(&crate::extensions(server)).keep_compiled()).filter(|platform| platform.engine_key() == native.engine);
+    let (platform, server) = match (engine(false), engine(true)) {
+        (Some(platform), _) => (platform, false),
+        (None, Some(platform)) => (platform, true),
+        (None, None) => {
+            eprintln!("this executable's machine code was made by another build of p8 than its runtime library");
+            return 70;
+        }
+    };
+    let package = match platform.package_from_bytes(native.package, p8::PackageCheck::Hash) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("this executable's package is not for its own engine: {e}");
+            return 70;
+        }
+    };
+    let platform = platform.with_package(package).with_native(native.code, &native.keys);
+    if server { serve(args, platform) } else { script(args, platform) }
+}
+
+/// `serve [dir] [--listen <addr>:<port>] [--workers N] [-d name=value]...`:
+/// `p8 serve`'s server, on `platform`.
+fn serve(args: Vec<String>, platform: p8::Platform) -> i32 {
+    let mut args = args.into_iter();
+    let serve = args.next().filter(|word| word == "serve").and_then(|_| crate::server::Serve::parse(args));
+    let Some(serve) = serve else {
+        eprintln!("usage: <this executable> serve [dir] [--listen <addr>:<port>] [--workers N] [-d name=value]...");
+        return 64;
+    };
+    serve.run(Some(platform))
+}
+
+/// `[-d name=value]... <file> [args...]`, as p8 runs a script with a
+/// package, on `platform`: the package's functions that have machine code
+/// run as it.
+fn script(args: Vec<String>, platform: p8::Platform) -> i32 {
     let mut args = args.into_iter().peekable();
     let mut ini = Vec::new();
     while let Some(arg) = args.next_if(|a| a.starts_with("-d")) {
-        let text = if arg == "-d" { args.next().unwrap_or_default() } else { arg[2..].to_string() };
-        let (name, value) = text.split_once('=').unwrap_or((&text, "1"));
-        ini.push((name.trim().to_string(), value.trim().trim_matches('"').to_string()));
+        ini.push(crate::setting(&if arg == "-d" { args.next().unwrap_or_default() } else { arg[2..].to_string() }));
     }
     let Some(path) = args.next() else {
         eprintln!("usage: <this executable> [-d name=value]... <file> [args...]");
@@ -73,21 +111,6 @@ pub fn run(args: Vec<String>, native: Embedded) -> i32 {
             return 1;
         }
     };
-    let platform = p8::Platform::new(&crate::extensions(false)).keep_compiled();
-    // Machine code from another build of p8 (another runtime library named
-    // by --native-host) is not run: its layouts and templates may differ.
-    if native.engine != platform.engine_key() {
-        eprintln!("this executable's machine code was made by another build of p8 than its runtime library");
-        return 70;
-    }
-    let package = match platform.package_from_bytes(native.package, p8::PackageCheck::Hash) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("this executable's package is not for its own engine: {e}");
-            return 70;
-        }
-    };
-    let platform = platform.with_package(package).with_native(native.code, &native.keys);
     let value = |name: &str| ini.iter().rev().find(|(n, _)| n == name).map(|(_, v)| v.clone()).or_else(|| platform.ini_default(name));
     let settings = p8::OpcacheSettings::from_ini(true, &value);
     let platform = platform.opcache(settings);
