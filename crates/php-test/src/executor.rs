@@ -319,7 +319,7 @@ impl PhptExecutor {
             Section::Skipif | Section::Clean => cmd.stderr(Stdio::null()),
         };
         cmd.stdout(writer);
-        if let Some(dir) = path.parent() {
+        if let Some(dir) = working_dir(path) {
             cmd.current_dir(dir);
         }
         if let Some(args) = test.sections.args.as_ref().filter(|_| section == Section::File) {
@@ -437,9 +437,14 @@ fn judge(test: &PhptTest, xfail: Option<String>, out: Output) -> TestResult {
             error: "no EXPECT/EXPECTF/EXPECTREGEX section".into(),
         };
     };
-    // A signal passes only where the expectation names it: `%A` at its end
-    // would match the Termsig line.
-    let signal_expected = matches!(out.ended, Ended::BySignal(_)) && find(expected.text(), b"Termsig=").is_some();
+    // A signal passes only where the expectation names it (`%A` at its end
+    // would match the Termsig line), or where the engine says it is ending
+    // itself: PHP 8.6 does, with SIGKILL, at the hard memory limit.
+    let signal_expected = match out.ended {
+        Ended::BySignal(9) if find(&out.text, b"Hard memory limit of ").is_some() => true,
+        Ended::BySignal(_) => find(expected.text(), b"Termsig=").is_some(),
+        _ => false,
+    };
     if let Some(why) = out.ended.why().filter(|_| !signal_expected) {
         return TestResult::Failed {
             expected: expected.text().to_vec(),
@@ -503,6 +508,14 @@ fn kill_group(group: u32) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+}
+
+/// Where a test's scripts run: the php-src checkout's root, as run-tests.php
+/// has it (a relative path that only works in the test's own folder is a
+/// bug the test is there to find), or that folder outside a checkout.
+fn working_dir(script: &Path) -> Option<&Path> {
+    let folder = script.parent()?;
+    Some(folder.ancestors().find(|dir| dir.join("run-tests.php").is_file()).unwrap_or(folder))
 }
 
 fn sibling(base: &Path, ext: &str) -> PathBuf {

@@ -71,6 +71,29 @@ fn a_test_can_expect_a_signal() {
 }
 
 #[test]
+fn a_kill_the_engine_announces_is_judged_by_its_output() {
+    let hard_limit = "--FILE--\necho 'Hard memory limit of 5 bytes exhausted'; kill -KILL $$\n--EXPECTF--\n";
+    passes("hard-limit", format!("{hard_limit}Hard%A\n").as_bytes());
+    fails("hard-limit-other", format!("{hard_limit}done\n").as_bytes(), "Termsig=9");
+    fails("kill-unannounced", b"--FILE--\necho done; kill -KILL $$\n--EXPECTF--\ndone%A\n", "ended by signal 9");
+}
+
+#[test]
+fn a_test_runs_in_the_root_of_its_php_src_checkout() {
+    let root = std::env::current_dir().unwrap().join(".tmp/php-test-root");
+    std::fs::create_dir_all(root.join("ext/x/tests")).unwrap();
+    std::fs::write(root.join("run-tests.php"), "").unwrap();
+    let test = b"--TEST--\nx\n--FILE--\nls run-tests.php\n--EXPECT--\nrun-tests.php\n";
+    let test = PhptTest::from_bytes(test, root.join("ext/x/tests/t.phpt")).unwrap();
+    let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/sh-engine");
+    let result = PhptExecutor::new(engine, Limits::default()).run_test(&test);
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(matches!(result, TestResult::Passed), "{result:?}");
+    // Outside a checkout: in the test's own folder.
+    passes("own-folder", b"--FILE--\nbasename \"$PWD\"\n--EXPECT--\nown-folder\n");
+}
+
+#[test]
 fn output_that_was_cut_short_does_not_pass() {
     // 17 MB of a, then what the pattern does not allow.
     let print = |bytes: usize| format!("--FILE--\nhead -c {bytes} /dev/zero | tr '\\0' a; echo WRONG\n--EXPECTREGEX--\na+\n");
