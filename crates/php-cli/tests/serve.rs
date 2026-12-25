@@ -1243,8 +1243,56 @@ if (isset($_GET['end'])) { match ($_GET['end']) { 'exit' => exit, 'fatal' => (fu
         fetch(serve.port, "/broken.php");
     }
     // An edited file's classes are new ones, and so are those that extend them.
+    // (`a_kept_classes_code_runs_again_in_each_request` has what code gives.)
     std::fs::write(dir.join("lib.php"), lib.replace("['a']", "['edited']").replace("trait Counts { public static $n = 1", "trait Counts { public static $n = 5")).expect("edited");
     let edited = fetch(serve.port, "/look.php?given=a").1;
     assert_eq!(edited, a.replace(r#"[1,"a",["a"]"#, r#"[5,"a",["edited"]"#).replace(r#""a",1,"#, r#""a",5,"#).replace("21", "61"));
     assert_eq!(fetch(serve.port, "/look.php?given=a").1, edited);
+}
+
+/// What code gives a kept class is each request's own: an enum case is an
+/// object of the request (emptied when it ends), and a constant can have
+/// another value in the next. So the code of its static properties, class
+/// constants and instance defaults, of its attributes' arguments and its
+/// methods' defaults and static variables, runs again in each.
+#[test]
+fn a_kept_classes_code_runs_again_in_each_request() {
+    let lib = r#"<?php
+enum Suit: string { case Hearts = 'H'; case Spades = 'S'; const TOP = self::Spades; }
+#[Attribute] class Tag { function __construct(public $case, public $foo) { } }
+trait Holds { public static $traitCase = Suit::Hearts; public static $traitMap = [FOO => Suit::Spades]; public $traitOwn = [FOO => Suit::Hearts]; const TRAIT_MAP = [FOO => Suit::Spades]; }
+#[Tag(Suit::Hearts, FOO)] class Base {
+    use Holds;
+    public static $case = Suit::Hearts; public static $map = [FOO => 1]; public static $cases = ['x' => [Suit::Hearts, FOO]];
+    const CASE = Suit::Hearts; const MAP = [FOO => 1]; const CASES = [FOO => Suit::TOP];
+    public $ownCase = Suit::Hearts; public $ownMap = [FOO => 1]; public $ownCases = [self::CASES, FOO];
+    #[Tag(Suit::TOP, [FOO])] function f($case = Suit::Hearts, $map = [FOO => self::CASE]) { static $kept = [FOO => Suit::Spades]; $was = $kept; $kept = 'changed'; return [$case, $map, $was]; }
+}
+class Sub extends Base { public static $again = [parent::CASE, FOO]; const AGAIN = [parent::MAP, Suit::Hearts]; public $more = self::AGAIN; }
+"#;
+    let look = r#"<?php
+define('FOO', $_GET['foo']);
+require 'lib.php';
+// Each case by its name and value, and whether it is this request's own.
+function show($v) { return $v instanceof Suit ? $v->name . $v->value . ($v === constant('Suit::' . $v->name) ? '' : ' of another request') : (is_array($v) ? array_map('show', $v) : $v); }
+function tag($r) { return array_map(fn($a) => [show($a->getArguments()), show(get_object_vars($a->newInstance()))], $r->getAttributes()); }
+$out = [];
+foreach (['Base', 'Sub'] as $c) {
+    $r = new ReflectionClass($c); $o = new $c;
+    $out[] = show([$r->getStaticProperties(), $r->getConstants(), get_object_vars($o), $o->f(), $r->getDefaultProperties(), get_class_vars($c)]);
+    $out[] = [tag($r), tag($r->getMethod('f')), show($r->getMethod('f')->getParameters()[1]->getDefaultValue())];
+}
+echo json_encode($out);
+Base::$case = Suit::Spades; Base::$map = Sub::$again = Base::$traitMap = [new Sub]; Base::$traitCase = &Base::$cases;
+"#;
+    let dir = site("kept_code", &[("lib.php", lib), ("look.php", look)]);
+    let fresh = |foo: &str| fetch(Serve::start_with(&dir, &["--workers", "1"]).port, &format!("/look.php?foo={foo}")).1;
+    let (a, b) = (fresh("one"), fresh("two"));
+    assert!(a.contains(r#""case":"HeartsH","map":{"one":1},"cases":{"x":["HeartsH","one"]}"#) && a.contains(r#""AGAIN":[{"one":1},"HeartsH"]"#), "{a}");
+    assert!(!a.contains("another request") && a != b && a.replace("one", "two") == b, "{a}\n{b}");
+    let serve = Serve::start_with(&dir, &["--workers", "1"]);
+    for _ in 0..3 {
+        assert_eq!(fetch(serve.port, "/look.php?foo=one").1, a);
+        assert_eq!(fetch(serve.port, "/look.php?foo=two").1, b);
+    }
 }
