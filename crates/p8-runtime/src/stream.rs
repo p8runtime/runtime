@@ -32,7 +32,23 @@ pub fn resource_of(v: &Value) -> Option<std::rc::Rc<Object>> {
 pub const MAXPATHLEN: usize = if cfg!(target_os = "macos") { 1024 } else { 4096 };
 
 pub fn resource(o: &Object) -> Option<&Resource> {
-    o.data.as_ref().and_then(|d| d.0.downcast_ref::<Resource>())
+    o.native::<Resource>()
+}
+
+/// A user-space wrapper's stream keeps the wrapper object.
+impl crate::object::NativeData for Resource {
+    fn holds(&self, out: &mut crate::gc::Holds) {
+        if let Ok(s) = self.stream.try_borrow()
+            && let Target::User(u) = &s.target
+        {
+            out.object(&u.object);
+        }
+    }
+
+    fn release(&self) {
+        let target = self.stream.try_borrow_mut().map(|mut s| std::mem::replace(&mut s.target, Target::Memory(Vec::new())));
+        drop(target);
+    }
 }
 
 pub enum Target {

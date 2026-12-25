@@ -151,8 +151,22 @@ fn held(o: &Object) -> Option<(Rc<Class>, PhpStr, Option<Rc<Method>>)> {
     Some((held.class.upgrade()?, held.name.clone(), held.method.clone()))
 }
 
-fn make_held() -> Rc<dyn std::any::Any> {
+fn make_held() -> Rc<dyn p8_runtime::object::NativeData> {
     Rc::new(Held::default())
+}
+
+/// (A closure's or an object's method's callee is a value with an object.)
+impl p8_runtime::object::NativeData for Held {
+    fn holds(&self, out: &mut p8_runtime::gc::Holds) {
+        if let (Ok(class), Ok(method)) = (self.class.try_borrow(), self.method.try_borrow()) {
+            out.values(class.iter().map(|(v, _)| v));
+            out.values(method.iter().map(|m| &m.value));
+        }
+    }
+
+    fn release(&self) {
+        drop((self.class.take(), self.method.take()));
+    }
 }
 
 /// The native state of the reflection classes that hold a class or a

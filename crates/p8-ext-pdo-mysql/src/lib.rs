@@ -328,6 +328,9 @@ impl Connection for MyConn {
         self
     }
 
+    /// Nothing: a connection and its settings.
+    fn holds(&self, _: &mut p8_runtime::gc::Holds) {}
+
     fn placeholders(&self) -> Placeholders {
         if self.emulate { Placeholders::None } else { Placeholders::Positional }
     }

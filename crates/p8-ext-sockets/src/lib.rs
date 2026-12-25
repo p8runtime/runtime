@@ -165,6 +165,19 @@ struct Sock {
     unix_name: RefCell<Option<(String, bool)>>,
 }
 
+/// The options set (an array, SO_LINGER's say, is kept as given).
+impl p8_runtime::object::NativeData for Sock {
+    fn holds(&self, out: &mut p8_runtime::gc::Holds) {
+        if let Ok(options) = self.options.try_borrow() {
+            out.values(options.values());
+        }
+    }
+
+    fn release(&self) {
+        drop(self.options.take());
+    }
+}
+
 /// sun_path's size, its terminating NUL included (sys/un.h).
 #[cfg(target_os = "macos")]
 const SUN_PATH: usize = 104;

@@ -230,6 +230,12 @@ impl Connection for PgConn {
         self
     }
 
+    /// setNoticeCallback()'s callback. (The large object streams it made
+    /// are held weakly.)
+    fn holds(&self, out: &mut p8_runtime::gc::Holds) {
+        out.values(&self.notice_callback);
+    }
+
     fn placeholders(&self) -> Placeholders {
         Placeholders::Dollar
     }

@@ -1,0 +1,67 @@
+closures
+captured by value                  in use: node, then freed (2)
+captured by reference              in use: node, then freed (2)
+captured in an array               in use: node, then freed (4)
+arrow function                     in use: node, then freed (2)
+bound $this                        in use: node, then freed (2)
+first-class callable               in use: node, then freed (2)
+partial application                in use: node, then freed
+a clone of the closure             in use: node, then freed (4)
+two closures, each in the other    in use: node, then freed (3)
+generators
+not started                        in use: node, then freed
+suspended, a variable              in use: node, then freed
+an extra argument                  in use: node, then freed
+a variable named at run time       in use: node, then freed
+its value                          in use: node, then freed
+its key                            in use: node, then freed
+its return value                   in use: node, then freed
+$this                              in use: node, then freed
+its closure                        in use: node, then freed
+yield from an array                in use: node, then freed
+yield from a generator             in use: node, then freed
+yield from an iterator             in use: node, then freed
+    sent on: node x
+fibers
+not started                        in use: node, then freed
+suspended                          in use: node, then freed
+suspended, a variable of a call    in use: node, then freed
+finished, its return value         in use: node, then freed
+    resumed: node x
+    collected inside: node
+    finally
+    collected
+others
+ReflectionFunction                 in use: node, then freed (3)
+WeakMap                            in use: node, then freed (2)
+WeakMap, cloned                    in use: node, then freed (2)
+    2 beside an iterator of a WeakMap, which has its node
+XMLParser, a handler               in use: node, then freed (3)
+XMLParser, its object              in use: node, then freed (2)
+SimpleXMLIterator                  in use: node, then freed
+<written>when it went</written>XMLWriter to a stream              in use: node, then freed
+
+streams
+    flushed
+    closed, whole
+1 and the stream
+    wrapper gone
+1 wrapper
+1, the wrapper keeps the stream
+PDO
+a parameter                        in use: node, then freed
+a parameter by reference           in use: node, then freed
+a column                           in use: node, then freed
+FETCH_INTO                         in use: node, then freed
+FETCH_CLASS, an argument           in use: node, then freed
+a statement class, an argument     in use: node, then freed (3)
+a connection two statements share  in use: node, then freed
+    2 beside an iterator of a statement, which has 1 given a node
+destructors
+before
+    destructed node
+after
+kept by its destructor: node
+    wrapper gone
+    flushed
+    closed, whole

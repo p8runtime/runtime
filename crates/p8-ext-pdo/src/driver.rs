@@ -138,6 +138,11 @@ impl Options<'_> {
 pub trait Connection: Any {
     fn as_any(&mut self) -> &mut dyn Any;
 
+    /// The PHP values it keeps (a callback), for the cycle collector (as
+    /// `NativeData::holds`: each handle once). A statement keeps none: it
+    /// works on [`DbValue`]s.
+    fn holds(&self, out: &mut p8_runtime::gc::Holds);
+
     fn placeholders(&self) -> Placeholders {
         Placeholders::None
     }

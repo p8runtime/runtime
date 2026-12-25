@@ -359,6 +359,8 @@ fn output_path(ctx: &mut dyn Ctx, p: &[u8], param: &str) -> Option<std::path::Pa
 #[derive(Default)]
 struct CertHandle(RefCell<Option<Rc<Cert>>>);
 
+p8_runtime::holds_nothing!(CertHandle, KeyHandle);
+
 fn cert_of(o: &Object) -> Option<Rc<Cert>> {
     o.native::<CertHandle>()?.0.borrow().clone()
 }

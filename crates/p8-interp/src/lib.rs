@@ -6985,20 +6985,29 @@ impl Ctx for Context<'_> {
         // takes the ones before as its previous.
         let mut thrown: Option<Rc<Object>> = None;
         for o in &garbage.objects {
-            if o.destructed.get() || o.class.method_sym(p8_runtime::symbol::known::DESTRUCT).is_none() || o.lazy.get() != 0 {
+            if o.destructed.get() || o.class.flags & p8_runtime::object::CLASS_DESTRUCTOR == 0 || o.lazy.get() != 0 {
                 continue;
             }
             o.destructed.set(true);
             ran = true;
-            let m = self.method_frame(&Value::object(Rc::clone(o)), Some(p8_runtime::symbol::known::DESTRUCT), b"__destruct")?;
-            let r = if self.fibers.is_empty() {
-                let mut regs = std::mem::take(&mut self.isolate.regs);
-                let r = self.run_nested(&mut regs, m, &mut []).map(|_| ());
-                self.isolate.regs = regs;
-                r
-            } else {
-                self.destruct_in_fiber(m)
+            // (A native class's cleanup before its __destruct, as when an
+            // object's last reference goes: `run_destructors_at`. The
+            // registers are lent already.)
+            let mut r = match o.class.native_dtor {
+                Some(dtor) => dtor(self, o, &mut []).map(|_| ()),
+                None => Ok(()),
             };
+            if r.is_ok() && o.class.method_sym(p8_runtime::symbol::known::DESTRUCT).is_some() {
+                let m = self.method_frame(&Value::object(Rc::clone(o)), Some(p8_runtime::symbol::known::DESTRUCT), b"__destruct")?;
+                r = if self.fibers.is_empty() {
+                    let mut regs = std::mem::take(&mut self.isolate.regs);
+                    let r = self.run_nested(&mut regs, m, &mut []).map(|_| ());
+                    self.isolate.regs = regs;
+                    r
+                } else {
+                    self.destruct_in_fiber(m)
+                };
+            }
             match r {
                 Ok(()) => {}
                 Err(Throw::Object(e)) if e.class.is_a(b"throwable") => {
@@ -7018,12 +7027,8 @@ impl Ctx for Context<'_> {
         } else {
             garbage
         };
-        for o in &garbage.objects {
-            o.destructed.set(true);
-            p8_runtime::gc::clear(o);
-        }
         let count = garbage.count as i64;
-        drop(garbage);
+        garbage.free();
         self.gc_runs += 1;
         self.gc_collected += count;
         match thrown {

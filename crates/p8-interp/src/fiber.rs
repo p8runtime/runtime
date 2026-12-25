@@ -20,7 +20,8 @@ use crate::task::{FIRST_REG, Task};
 use crate::{Context, Next};
 use p8_bytecode::Instr;
 use p8_runtime::ext::{ClassSpec, Ctx, Throw};
-use p8_runtime::object::{CLASS_FINAL, CLASS_NOT_SERIALIZABLE, CLASS_UNCLONEABLE, Native, Object};
+use p8_runtime::gc::Holds;
+use p8_runtime::object::{CLASS_FINAL, CLASS_NOT_SERIALIZABLE, CLASS_UNCLONEABLE, Native, NativeData, Object};
 use p8_runtime::value::Value;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -50,8 +51,26 @@ pub(crate) struct FiberState {
 
 pub(crate) struct FiberCell(RefCell<FiberState>);
 
-pub(crate) fn make_fiber() -> Rc<dyn std::any::Any> {
+pub(crate) fn make_fiber() -> Rc<dyn NativeData> {
     Rc::new(FiberCell(RefCell::new(FiberState::default())))
+}
+
+/// (Its task is there only while it is suspended.)
+impl NativeData for FiberCell {
+    fn holds(&self, out: &mut Holds) {
+        let Ok(s) = self.0.try_borrow() else { return };
+        out.value(&s.callable);
+        out.values(&s.returned);
+        s.task.holds(out);
+    }
+
+    fn release(&self) {
+        let Ok(mut s) = self.0.try_borrow_mut() else { return };
+        let held = (std::mem::take(&mut s.callable), s.returned.take(), std::mem::take(&mut s.task));
+        s.status = Status::Terminated;
+        drop(s);
+        drop(held);
+    }
 }
 
 fn state(o: &Object) -> &RefCell<FiberState> {

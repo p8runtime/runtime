@@ -7,7 +7,8 @@ use crate::parser;
 use crate::state::*;
 use p8_runtime::array::{Key, PhpArray};
 use p8_runtime::ext::{Ctx, Throw};
-use p8_runtime::object::{Class, Object};
+use p8_runtime::gc::Holds;
+use p8_runtime::object::{Class, NativeData, Object};
 use p8_runtime::stream::{Resource, Stream, Target};
 use p8_runtime::string::PhpStr;
 use p8_runtime::value::Value;
@@ -144,6 +145,24 @@ fn bare_hy093(ctx: &mut dyn Ctx, func: &str, this: &Rc<Object>) -> Result<(), Th
 pub struct StmtData {
     pub err: RefCell<ErrState>,
     pub s: RefCell<Option<StmtState>>,
+}
+
+/// The connection, the variables bound, and what the fetch mode was given.
+impl NativeData for StmtData {
+    fn holds(&self, out: &mut Holds) {
+        let Ok(s) = self.s.try_borrow() else { return };
+        let Some(s) = &*s else { return };
+        out.shared(&s.dbh);
+        out.values(s.params.iter().chain(&s.cols).map(|b| &b.value));
+        out.values(s.fetch.into.iter().chain(&s.fetch.func));
+        if let Some(args) = &s.fetch.ctor_args {
+            out.array(args);
+        }
+    }
+
+    fn release(&self) {
+        drop(self.s.take());
+    }
 }
 
 pub fn data(o: &Object) -> &StmtData {
@@ -1779,8 +1798,24 @@ fn iter_data(o: &Object) -> &IterData {
     o.native::<IterData>().expect("PDOStatement iterator state")
 }
 
-pub fn make_iter() -> Rc<dyn std::any::Any> {
+pub fn make_iter() -> Rc<dyn NativeData> {
     Rc::new(IterData::default())
+}
+
+/// The statement, and the row fetched ahead.
+impl NativeData for IterData {
+    fn holds(&self, out: &mut Holds) {
+        if let (Ok(stmt), Ok(ahead)) = (self.stmt.try_borrow(), self.ahead.try_borrow()) {
+            if let Some(o) = &*stmt {
+                out.object(o);
+            }
+            out.values(&*ahead);
+        }
+    }
+
+    fn release(&self) {
+        drop((self.stmt.take(), self.ahead.take()));
+    }
 }
 
 fn iter_step(ctx: &mut dyn Ctx, it: &Rc<Object>) -> Result<(), Throw> {

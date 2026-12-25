@@ -354,11 +354,13 @@ pub(crate) struct DeflateState(RefCell<Option<Deflater>>);
 #[derive(Default)]
 pub(crate) struct InflateState(RefCell<Option<Inflater>>);
 
-pub(crate) fn make_deflate() -> Rc<dyn std::any::Any> {
+p8_runtime::holds_nothing!(DeflateState, InflateState);
+
+pub(crate) fn make_deflate() -> Rc<dyn p8_runtime::object::NativeData> {
     Rc::new(DeflateState::default())
 }
 
-pub(crate) fn make_inflate() -> Rc<dyn std::any::Any> {
+pub(crate) fn make_inflate() -> Rc<dyn p8_runtime::object::NativeData> {
     Rc::new(InflateState::default())
 }
 

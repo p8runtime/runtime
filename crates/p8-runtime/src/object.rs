@@ -781,10 +781,42 @@ pub struct Cold {
 
 /// What an object of a builtin class holds beyond its properties (a
 /// Closure's function and bindings), for the code that knows its type.
-pub struct Data(pub Rc<dyn std::any::Any>);
+pub struct Data(pub Rc<dyn NativeData>);
+
+/// A native class's per-object state, as the cycle collector (gc.rs) needs
+/// to know it: which PHP values it keeps. Neither method has a default, so
+/// that every type answers; one that keeps none says so with
+/// [`holds_nothing!`](crate::holds_nothing).
+pub trait NativeData: std::any::Any {
+    /// Lists every counted handle the state holds, once per handle: an
+    /// object, array or reference, in a [`Value`] or by itself, and state
+    /// it shares with others. One left out only makes what it holds look
+    /// in use; one listed that is not held would have the collector free
+    /// something in use. State being written right now (its RefCell
+    /// borrowed) lists nothing.
+    fn holds(&self, out: &mut crate::gc::Holds);
+
+    /// Lets go of what it lists, as far as it can change it: only called
+    /// when nothing but garbage uses the state. (What it cannot change was
+    /// there when it was made, so a cycle through it also goes through
+    /// something that can.) No PHP code runs here.
+    fn release(&self);
+}
+
+/// `holds_nothing!(A, B)`: native state that keeps no object, array or
+/// reference (see [`NativeData`]).
+#[macro_export]
+macro_rules! holds_nothing {
+    ($($t:ty),+ $(,)?) => {$(
+        impl $crate::object::NativeData for $t {
+            fn holds(&self, _: &mut $crate::gc::Holds) {}
+            fn release(&self) {}
+        }
+    )+};
+}
 
 /// Makes a new object's [`Data`] (a native class's state).
-pub type MakeData = fn() -> Rc<dyn std::any::Any>;
+pub type MakeData = fn() -> Rc<dyn NativeData>;
 
 /// The object's initialization is deferred until a lazy property is used.
 pub const LAZY_UNINIT: u8 = 1;
@@ -875,7 +907,7 @@ impl Object {
 pub type ForwardCalls = fn(&Object) -> Option<Rc<Object>>;
 
 /// A native class's state for a clone (see [`Class::clone_data`]).
-pub type CloneData = fn(&Object) -> Rc<dyn std::any::Any>;
+pub type CloneData = fn(&Object) -> Rc<dyn NativeData>;
 
 impl std::fmt::Debug for Data {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1222,24 +1254,25 @@ impl Object {
 
     /// A new object of `class` beside this one (same id space), holding
     /// `data`: for native code that has an object but no context.
-    pub fn sibling(&self, class: Rc<Class>, data: Option<Rc<dyn std::any::Any>>) -> Rc<Object> {
+    pub fn sibling(&self, class: Rc<Class>, data: Option<Rc<dyn NativeData>>) -> Rc<Object> {
         Object::with_data(class, &self.ids, data)
     }
 
     /// This object's native state, if it is a `T`.
-    pub fn native<T: 'static>(&self) -> Option<&T> {
-        self.data.as_ref().and_then(|d| d.0.downcast_ref::<T>())
+    #[inline]
+    pub fn native<T: NativeData>(&self) -> Option<&T> {
+        self.data.as_ref().and_then(|d| (&*d.0 as &dyn std::any::Any).downcast_ref::<T>())
     }
 
     /// A new object holding `data` (see [`Data`]).
-    pub fn with_data(class: Rc<Class>, ids: &Rc<Ids>, data: Option<Rc<dyn std::any::Any>>) -> Rc<Object> {
+    pub fn with_data(class: Rc<Class>, ids: &Rc<Ids>, data: Option<Rc<dyn NativeData>>) -> Rc<Object> {
         let slots: Props = class.properties.iter().map(|p| p.default.clone()).collect();
         Object::with_slots(class, ids, data, slots)
     }
 
     /// A new object whose slots start as `slots` (one value per declared
     /// property).
-    pub fn with_slots(class: Rc<Class>, ids: &Rc<Ids>, data: Option<Rc<dyn std::any::Any>>, slots: Props) -> Rc<Object> {
+    pub fn with_slots(class: Rc<Class>, ids: &Rc<Ids>, data: Option<Rc<dyn NativeData>>, slots: Props) -> Rc<Object> {
         debug_assert_eq!(slots.len(), class.properties.len());
         Object::made(class, ids, data, || SlotCells::from(slots))
     }
@@ -1248,7 +1281,7 @@ impl Object {
     /// per declared property: the class's defaults, prepared once by
     /// whoever makes many), copied straight into it.
     #[inline]
-    pub fn with_defaults(class: Rc<Class>, ids: &Rc<Ids>, data: Option<Rc<dyn std::any::Any>>, defaults: &[Value]) -> Rc<Object> {
+    pub fn with_defaults(class: Rc<Class>, ids: &Rc<Ids>, data: Option<Rc<dyn NativeData>>, defaults: &[Value]) -> Rc<Object> {
         debug_assert_eq!(defaults.len(), class.properties.len());
         Object::made(class, ids, data, || SlotCells::copied(defaults))
     }
@@ -1257,7 +1290,7 @@ impl Object {
     /// called there, so the slots are written in place, not copied in),
     /// its table entry taken with it.
     #[inline(always)]
-    fn made(class: Rc<Class>, ids: &Rc<Ids>, data: Option<Rc<dyn std::any::Any>>, slots: impl FnOnce() -> SlotCells) -> Rc<Object> {
+    fn made(class: Rc<Class>, ids: &Rc<Ids>, data: Option<Rc<dyn NativeData>>, slots: impl FnOnce() -> SlotCells) -> Rc<Object> {
         Rc::new_cyclic(|me| Object {
             class,
             data: data.map(Data),
