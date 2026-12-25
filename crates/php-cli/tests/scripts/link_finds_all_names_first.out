@@ -1,0 +1,104 @@
+--- all there to be loaded
+[P1] [Ta1] [Tb1] [Ia1] [Ib1] declared
+P1 Ta1,Tb1 Ia1,Ib1
+--- P
+[P2] Exception: no P2 (line 39)
+bool(false)
+[P2] [Ta2] [Tb2] [Ia2] [Ib2] declared
+bool(true)
+[P3] Error: Class "P3" not found (line 1)
+bool(false)
+[P3] [Ta3] [Tb3] [Ia3] [Ib3] declared
+bool(true)
+[P4] Error: Class "P4" not found (line 1)
+bool(false)
+[P4] [Ta4] [Tb4] [Ia4] [Ib4] declared
+bool(true)
+[P5] bool(false)
+bool(false)
+Class "C5" not found bool(false)
+[Ta5] [Tb5] [Ia5] [Ib5] declared
+[P6] Error: Class "C6" not found (line 1)
+--- Ta
+[P7] [Ta7] Exception: no Ta7 (line 39)
+bool(false)
+[Ta7] [Tb7] [Ia7] [Ib7] declared
+bool(true)
+[P8] [Ta8] Error: Trait "Ta8" not found (line 1)
+bool(false)
+[Ta8] [Tb8] [Ia8] [Ib8] declared
+bool(true)
+[P9] [Ta9] Error: Trait "Ta9" not found (line 1)
+bool(false)
+[Ta9] [Tb9] [Ia9] [Ib9] declared
+bool(true)
+[P10] [Ta10] bool(false)
+bool(false)
+Class "C10" not found bool(false)
+[Tb10] [Ia10] [Ib10] declared
+[P11] [Ta11] Error: Class "C11" not found (line 1)
+--- Tb
+[P12] [Ta12] [Tb12] Exception: no Tb12 (line 39)
+bool(false)
+[Tb12] [Ia12] [Ib12] declared
+bool(true)
+[P13] [Ta13] [Tb13] Error: Trait "Tb13" not found (line 1)
+bool(false)
+[Tb13] [Ia13] [Ib13] declared
+bool(true)
+[P14] [Ta14] [Tb14] Error: Trait "Tb14" not found (line 1)
+bool(false)
+[Tb14] [Ia14] [Ib14] declared
+bool(true)
+[P15] [Ta15] [Tb15] bool(false)
+bool(false)
+Class "C15" not found bool(false)
+[Ia15] [Ib15] declared
+[P16] [Ta16] [Tb16] Error: Class "C16" not found (line 1)
+--- Ia
+[P17] [Ta17] [Tb17] [Ia17] Exception: no Ia17 (line 39)
+bool(false)
+[Ia17] [Ib17] declared
+bool(true)
+[P18] [Ta18] [Tb18] [Ia18] Error: Interface "Ia18" not found (line 1)
+bool(false)
+[Ia18] [Ib18] declared
+bool(true)
+[P19] [Ta19] [Tb19] [Ia19] Error: Interface "Ia19" not found (line 1)
+bool(false)
+[Ia19] [Ib19] declared
+bool(true)
+[P20] [Ta20] [Tb20] [Ia20] bool(false)
+bool(false)
+Class "C20" not found bool(false)
+[Ib20] declared
+[P21] [Ta21] [Tb21] [Ia21] Error: Class "C21" not found (line 1)
+--- Ib
+[P22] [Ta22] [Tb22] [Ia22] [Ib22] Exception: no Ib22 (line 39)
+bool(false)
+[Ib22] declared
+bool(true)
+[P23] [Ta23] [Tb23] [Ia23] [Ib23] Error: Interface "Ib23" not found (line 1)
+bool(false)
+[Ib23] declared
+bool(true)
+[P24] [Ta24] [Tb24] [Ia24] [Ib24] Error: Interface "Ib24" not found (line 1)
+bool(false)
+[Ib24] declared
+bool(true)
+[P25] [Ta25] [Tb25] [Ia25] [Ib25] bool(false)
+bool(false)
+Class "C25" not found bool(false)
+declared
+[P26] [Ta26] [Tb26] [Ia26] [Ib26] Error: Class "C26" not found (line 1)
+--- a trait that is none is an exception, before the interfaces are looked up
+[P27] [Ta27] Error: C27 cannot use Ta27 - it is not a trait (line 1)
+bool(false)
+--- names of their own
+[Px] [Py] [Tx] [Ty] [Ix] [Iy] [Tz] [Iz] declared
+--- enum, interface, anonymous class
+[Te] [Ie] declared
+[Ig] [Ih] declared
+[Pa] [Tj] [Ij] declared
+--- the first autoloader that declares it ends the search
+[Pk] [Tk] nothing <Tk> [Ik] declared

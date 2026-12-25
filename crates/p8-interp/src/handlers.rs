@@ -47,6 +47,11 @@ impl Context<'_> {
             if let Some(c) = self.builtin_on_demand(key) {
                 return Ok(Some(c));
             }
+            // Declared and not linked yet: there is none, and no
+            // autoloader is asked (zend_lookup_class_ex).
+            if self.being_linked(key) {
+                return Ok(None);
+            }
         }
         // Each lookup asks the autoloaders, as PHP's do, except while they
         // are running for this class (no recursion) and in the retry of
