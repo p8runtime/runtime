@@ -683,7 +683,10 @@ fn settings(config: &mut Config, host: String, port: u16, docroot: String) -> Se
 
 /// A worker: an isolate on this thread, its watchdog, and the settings.
 fn worker(settings: &Settings) -> (Server, p8::Isolate) {
-    let isolate = settings.platform.new_isolate();
+    let mut isolate = settings.platform.new_isolate();
+    if settings.router.is_none() {
+        isolate.keep_classes();
+    }
     let watchdog = Watchdog::start(isolate.interrupt_handle());
     (Server { s: settings.clone(), watchdog, died: false }, isolate)
 }

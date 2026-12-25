@@ -366,8 +366,9 @@ pub struct Static {
 pub enum StaticDefault {
     /// UNDEF: a typed one declared with nothing.
     Is(Value),
-    /// What its code gives, once it ran (`Class::static_inits`).
-    Code(Rc<std::cell::OnceCell<Value>>),
+    /// What its code gives, once it ran (`Class::static_inits`): UNDEF
+    /// until then.
+    Code(Rc<RefCell<Value>>),
 }
 
 impl Static {
@@ -375,7 +376,7 @@ impl Static {
     /// `init` gives comes later).
     pub fn new(default: Value, init: bool, visibility: Visibility, declaring: Vec<u8>) -> Static {
         let cell = Rc::new(RefCell::new(default.clone()));
-        let default = if init { StaticDefault::Code(Rc::default()) } else { StaticDefault::Is(default) };
+        let default = if init { StaticDefault::Code(Rc::new(RefCell::new(Value::UNDEF))) } else { StaticDefault::Is(default) };
         Static { cell, visibility, declaring, default }
     }
 
@@ -383,15 +384,27 @@ impl Static {
     pub fn default(&self) -> Value {
         match &self.default {
             StaticDefault::Is(v) => v.clone(),
-            StaticDefault::Code(v) => v.get().cloned().unwrap_or(Value::UNDEF),
+            StaticDefault::Code(v) => v.borrow().clone(),
         }
+    }
+
+    /// As declared again, for a new request: what its code gave is the
+    /// old one's (it may hold an object, or follow a constant).
+    pub fn reset(&self) {
+        if let StaticDefault::Code(default) = &self.default {
+            drop(default.replace(Value::UNDEF));
+        }
+        drop(self.cell.replace(self.default()));
     }
 
     /// Its declared value came out as `v`: it holds that now.
     pub fn initialize(&self, v: Value) {
         if let StaticDefault::Code(default) = &self.default {
             // (A class's code runs once: the first value stays.)
-            let _ = default.set(v.clone());
+            let first = default.borrow().kind() == crate::value::Kind::Undef;
+            if first {
+                drop(default.replace(v.clone()));
+            }
         }
         *self.cell.borrow_mut() = v;
     }

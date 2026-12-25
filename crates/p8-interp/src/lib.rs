@@ -75,6 +75,7 @@ pub(crate) struct IterNextOps {
 }
 mod frames;
 mod isolate;
+mod kept;
 mod sites;
 mod task;
 use fast::*;
@@ -226,7 +227,7 @@ impl Context<'_> {
         let key = func.sym;
         if let Some(&i) = self.functions.get(&key) {
             let name = String::from_utf8_lossy(func.name.as_bytes());
-            let first = &self.codes[i as usize];
+            let first = &self.codes()[i as usize];
             return Err(format!("Cannot redeclare function {name}() (previously declared in {}:{})", first.file, first.line));
         }
         if self.builtin(key).is_some() {
@@ -2132,7 +2133,7 @@ impl Context<'_> {
                         let found: Option<(bool, String, String)> = match c {
                             0 => match self.resolve(clo, b)? {
                                 Callee::User(fi) => {
-                                    let code = &self.codes[fi as usize];
+                                    let code = &self.codes()[fi as usize];
                                     let param = code.params.first().map(|p| String::from_utf8_lossy(p.name.as_bytes()).into_owned()).unwrap_or_default();
                                     Some((code.param_by_ref(0), String::from_utf8_lossy(code.name.as_bytes()).into_owned(), param))
                                 }
@@ -3747,7 +3748,7 @@ impl Context<'_> {
     #[inline(never)]
     pub(crate) fn func_arg_by_ref_ops(&mut self, regs: &mut [Value], clo: &Closure, base: usize, at: usize, (dst, site, n): (Reg, u16, u8)) -> Result<Next, Throw> {
         let by_ref = match self.resolve(clo, site)? {
-            Callee::User(f) => self.codes[f as usize].param_by_ref(n as usize),
+            Callee::User(f) => self.codes()[f as usize].param_by_ref(n as usize),
             Callee::Builtin(i) => self.isolate.registry.by_ref(i, n as usize),
             Callee::Constant(_) => false,
         };
@@ -4229,7 +4230,7 @@ impl Context<'_> {
     #[inline(never)]
     pub(crate) fn send_var_ops(&mut self, regs: &mut [Value], clo: &Closure, base: usize, at: usize, (site, n, arg, var): (u16, u8, Reg, Reg)) -> Result<Next, Throw> {
         let by_ref = match self.resolve(clo, site)? {
-            Callee::User(f) => self.codes[f as usize].param_by_ref(n as usize),
+            Callee::User(f) => self.codes()[f as usize].param_by_ref(n as usize),
             Callee::Builtin(i) => self.isolate.registry.by_ref(i, n as usize),
             Callee::Constant(_) => false,
         };

@@ -245,6 +245,9 @@ pub struct Isolate {
     pub(crate) partials: RefCell<HashMap<crate::partial::CacheKey, crate::partial::Compiled>>,
     /// The executable's native code, when it has some (`native.rs`).
     pub(crate) native: Option<&'static dyn crate::native::NativeCode>,
+    /// The declared code and the classes linked, kept from one request to
+    /// the next by a server's (`keep_classes`).
+    pub(crate) kept: crate::kept::Kept,
 }
 
 /// The names of classes the engine makes objects of itself (a closure, a
@@ -290,8 +293,16 @@ impl Isolate {
             unbuilt: Closure::unbuilt(&registry),
             partials: RefCell::new(HashMap::default()),
             native: None,
+            kept: Default::default(),
             registry,
         }
+    }
+
+    /// Keep the classes a request links for the next one that declares the
+    /// same: for a server's isolate, before any request runs. Not for one
+    /// that hands a request's arrays on to another (`Context::take_carry`).
+    pub fn keep_classes(&mut self) {
+        self.kept.keep = true;
     }
 
     /// The class of `on_demand` named `key`, made the first time any
@@ -396,6 +407,9 @@ impl Isolate {
     /// an earlier request is cleared.
     pub fn new_context<'i>(&'i mut self, host: &'i mut dyn Host) -> Context<'i> {
         self.interrupt.store(NO_INTERRUPT, AtomicOrdering::Relaxed);
+        // Here, not where a request ends: however it ended (one that did
+        // not compile runs nothing at its end), this comes next.
+        self.kept.start_request();
         let stop = Arc::clone(&self.interrupt);
         let default = |name: &[u8]| self.registry.ini_default(name).flatten();
         let limit = StackLimit::new(Arc::clone(&stop), default(b"memory_limit"), default(b"memory_hard_limit_percent"));
@@ -409,13 +423,13 @@ impl Isolate {
         let resource_ids = Rc::new(Ids::monotonic_beside(&ids));
         let user_calls = [b"call_user_func".as_slice(), b"call_user_func_array"].map(|n| self.registry.lookup(n).unwrap_or(usize::MAX));
         let user_call_twins = user_calls.map(|i| self.registry.twin(i).unwrap_or(usize::MAX));
+        let closures = GrowOnly::filled(self.kept.codes().len(), &self.unbuilt);
         Context {
             stop,
             isolate: self,
             frames,
             functions: HashMap::default(),
-            closures: GrowOnly::new(),
-            codes: GrowOnly::new(),
+            closures,
             constants: p8_runtime::fast::IndexMap::default(),
             globals: p8_runtime::fast::IndexMap::default(),
             main_cvs: None,
@@ -522,11 +536,9 @@ pub struct Context<'i> {
     /// The closure of every declared function and method, by index (call
     /// sites refer to them so). A slot is the isolate's `unbuilt` stand-in
     /// until the function is first resolved: `closure_at` makes it then.
-    /// It only grows, as `codes` does (`GrowOnly`): an index a call site
+    /// It only grows, as `codes()` does (`GrowOnly`): an index a call site
     /// kept names the same code for the context's life.
     pub(crate) closures: GrowOnly<Rc<Closure>>,
-    /// The compiled code at each index of `closures`, made or not.
-    pub(crate) codes: GrowOnly<Arc<Function>>,
     /// Constants the script defined (define(), const).
     /// The script's own constants, in the order defined, by key
     /// (p8_runtime::ext::const_key): each with its name as defined.

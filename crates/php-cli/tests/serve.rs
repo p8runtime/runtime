@@ -1204,3 +1204,47 @@ echo $refused, ' ', count(Sub::$kept[0]), ' ', count($w);
         assert_eq!(fetch(serve.port, "/look.php").1, fresh);
     }
 }
+
+/// A class a request linked is its worker's from then on, and each request
+/// still sees it as its own declaration makes it: its static properties as
+/// declared (those that code gives too: here by a constant and an enum
+/// case of the request's own), its parent the one this request declared,
+/// and not there before its declaration ran, however the last one ended.
+#[test]
+fn a_class_kept_for_the_next_request_is_as_declared() {
+    let lib = r#"<?php
+define('GIVEN', $_GET['given'] ?? 'none');
+enum Suit { case Hearts; case Spades; public static function pick() { return GIVEN === 'b' ? self::Spades : self::Hearts; } }
+trait Counts { public static $n = 1; public static $of = GIVEN; static function up() { static $calls = 0; return ++self::$n . ++$calls; } }
+class Base { use Counts; public static $list = ['a']; public static ?object $o = null; public static int $typed; public static $case = Suit::Hearts; public $own = GIVEN; const C = GIVEN; }
+class Sub extends Base { public static $mine = [GIVEN]; }
+class Other { use Counts; }
+"#;
+    let look = r#"<?php
+echo class_exists('Base', false) ? 'early ' : '';
+require 'lib.php';
+if (GIVEN === 'b') { class Which { const IS = 'first'; } } else { class Which extends Base { const IS = 'second'; } }
+class Last extends Which { }
+echo json_encode([Base::$n, Sub::$of, Base::$list, Sub::$o, isset(Base::$typed), Base::$case === Suit::Hearts, Sub::$mine, (new Sub)->own, Sub::C, Other::$n, Last::IS, class_parents('Last'), Sub::up(), Suit::pick()->name]);
+Base::$n = 50; Sub::$of = 'changed'; Base::$list[] = new Sub; Sub::$o = new Sub; Base::$typed = 7; Base::$case = Sub::$o; Sub::$mine[0] = Base::$list; Other::$n = 9;
+Base::$o->own = Base::$list;
+if (isset($_GET['end'])) { match ($_GET['end']) { 'exit' => exit, 'fatal' => (function () { ini_set('display_errors', 0); undefined_function(); })(), 'compile' => (function () { ini_set('display_errors', 0); require 'broken.php'; })() }; }
+"#;
+    let dir = site("kept_classes", &[("lib.php", lib), ("look.php", look), ("broken.php", "<?php class {"), ("alone.php", "<?php echo (int) class_exists('Base'), (int) class_exists('Which');")]);
+    let fresh = |path: &str| fetch(Serve::start_with(&dir, &["--workers", "1"]).port, path).1;
+    let (a, b) = (fresh("/look.php?given=a"), fresh("/look.php?given=b"));
+    assert_eq!(a, r#"[1,"a",["a"],null,false,true,["a"],"a","a",1,"second",{"Which":"Which","Base":"Base"},"21","Hearts"]"#);
+    assert_eq!(b, r#"[1,"b",["a"],null,false,true,["b"],"b","b",1,"first",{"Which":"Which"},"21","Spades"]"#);
+    let serve = Serve::start_with(&dir, &["--workers", "1"]);
+    for end in ["", "&end=exit", "&end=fatal", "&end=compile", ""] {
+        assert_eq!(fetch(serve.port, &format!("/look.php?given=a{end}")).1, a, "{end}");
+        assert_eq!(fetch(serve.port, "/alone.php").1, "00", "{end}");
+        assert_eq!(fetch(serve.port, &format!("/look.php?given=b{end}")).1, b, "{end}");
+        fetch(serve.port, "/broken.php");
+    }
+    // An edited file's classes are new ones, and so are those that extend them.
+    std::fs::write(dir.join("lib.php"), lib.replace("['a']", "['edited']").replace("trait Counts { public static $n = 1", "trait Counts { public static $n = 5")).expect("edited");
+    let edited = fetch(serve.port, "/look.php?given=a").1;
+    assert_eq!(edited, a.replace(r#"[1,"a",["a"]"#, r#"[5,"a",["edited"]"#).replace(r#""a",1,"#, r#""a",5,"#).replace("21", "61"));
+    assert_eq!(fetch(serve.port, "/look.php?given=a").1, edited);
+}

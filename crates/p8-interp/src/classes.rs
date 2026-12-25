@@ -6,6 +6,7 @@
 //! $PHP_SRC_PATH/Zend/zend_object_handlers.c (properties, methods),
 //! $PHP_SRC_PATH/Zend/zend_execute.c (new, static access)
 
+use crate::kept::Bases;
 use crate::{Closure, Context};
 use p8_bytecode::{ClassDef, ClassRef, Function};
 use p8_runtime::array::{Key, PhpArray};
@@ -159,7 +160,7 @@ impl Context<'_> {
     #[inline(always)]
     fn param_by_ref(&self, m: &Method, n: usize) -> bool {
         if m.native.is_none() && m.func != u32::MAX {
-            return self.codes[m.func as usize].param_by_ref(n);
+            return self.codes()[m.func as usize].param_by_ref(n);
         }
         stub_param_by_ref(m, n)
     }
@@ -284,7 +285,15 @@ impl Context<'_> {
         self.linking.push((Arc::clone(def), Rc::clone(&file)));
         let bases = self.bases(def);
         self.linking.pop();
-        let class = self.link(def, &bases?)?;
+        let bases = bases?;
+        let class = match self.isolate.kept.find(def, &bases) {
+            Some(class) => class,
+            None => {
+                let class = self.link(def, &bases)?;
+                self.isolate.kept.add_class(def, &bases, &class);
+                class
+            }
+        };
         self.class_origins.insert(sym, (file, def.line));
         self.defs_by_name.insert(sym, Arc::clone(def));
         self.declared_order.push((class.name.clone(), Rc::clone(&class)));
@@ -2357,13 +2366,6 @@ pub(crate) fn object_to_array(o: &Object) -> p8_runtime::array::PhpArray {
 
 fn text_of(t: &p8_runtime::frozen::Text) -> String {
     String::from_utf8_lossy(t.as_bytes()).into_owned()
-}
-
-/// What a class declaration names, found (`Context::bases`).
-struct Bases {
-    parent: Option<Rc<Class>>,
-    traits: Vec<Rc<Class>>,
-    interfaces: Vec<Rc<Class>>,
 }
 
 /// The parts of a class that being an enum adds to, for a user enum (being

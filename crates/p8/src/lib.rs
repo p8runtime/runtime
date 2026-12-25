@@ -679,6 +679,13 @@ impl Isolate {
         self.inner.interrupt_handle()
     }
 
+    /// Keep the classes a request links for the next one that declares the
+    /// same: for a server's worker, before any request. (Not one that runs
+    /// a router script, whose request hands its arrays on to the next.)
+    pub fn keep_classes(&mut self) {
+        self.inner.keep_classes();
+    }
+
     /// Every built-in class and how many static properties it has (None:
     /// it could not be made). An isolate keeps these classes from request
     /// to request, so each must have none: hosts test their extensions
