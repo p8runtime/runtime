@@ -37,3 +37,29 @@ fn pdo_pgsql_matches_php_8_4() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// A garbage cycle through a connection's notice callback is freed, and
+/// left alone while the connection is in use. (PHP's collector does not
+/// look at this callback: PHP 8.6.1 keeps the cycle.)
+#[test]
+#[ignore = "needs a PostgreSQL server; set P8_PGSQL=host:port and pass --ignored"]
+fn a_cycle_through_the_notice_callback_is_freed() {
+    let addr = std::env::var("P8_PGSQL").expect("P8_PGSQL=host:port of the PostgreSQL server");
+    let (host, port) = addr.rsplit_once(':').expect("P8_PGSQL is host:port");
+    let script = r#"
+        class Node { public $h; public $name = 'node'; }
+        $o = new Node;
+        $o->h = new Pdo\Pgsql('pgsql:host=' . getenv('DBHOST') . ';port=' . getenv('DBPORT') . ';dbname=test;user=postgres;password=p8');
+        $o->h->setNoticeCallback(static function ($m) use ($o) { echo $o->name, ': ', trim($m), "\n"; });
+        $weak = WeakReference::create($o);
+        $h = $o->h;
+        unset($o);
+        gc_collect_cycles();
+        $h->exec("DO $$ BEGIN RAISE NOTICE 'still here'; END $$");
+        unset($h);
+        gc_collect_cycles();
+        echo $weak->get() === null ? 'freed' : 'KEPT', "\n";
+    "#;
+    let out = Command::new(env!("CARGO_BIN_EXE_p8")).args(["-r", script]).env("DBHOST", host).env("DBPORT", port).output().expect("run p8");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "node: NOTICE:  still here\nfreed\n", "{}", String::from_utf8_lossy(&out.stderr));
+}

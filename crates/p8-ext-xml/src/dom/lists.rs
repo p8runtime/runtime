@@ -33,9 +33,11 @@ pub struct ListObj {
     pub src: RefCell<Option<Src>>,
 }
 
-pub fn make_list() -> Rc<dyn std::any::Any> {
+pub fn make_list() -> Rc<dyn p8_runtime::object::NativeData> {
     Rc::new(ListObj::default())
 }
+
+p8_runtime::holds_nothing!(ListObj);
 
 fn new_list(ctx: &mut dyn Ctx, class: &[u8], src: Src) -> R {
     let class = ctx.class(class).expect("DOM list classes are declared");

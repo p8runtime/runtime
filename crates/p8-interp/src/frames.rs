@@ -48,6 +48,16 @@ pub(crate) struct Extra {
     pub(crate) shared: Option<Box<[Origin]>>,
 }
 
+impl Extra {
+    /// What it keeps, for the cycle collector (`NativeData::holds`).
+    pub(crate) fn holds(&self, out: &mut p8_runtime::gc::Holds) {
+        out.values(&self.args);
+        for (_, cell) in &self.vars.0 {
+            out.cell(cell);
+        }
+    }
+}
+
 impl Drop for Extra {
     fn drop(&mut self) {
         p8_runtime::array::keep_values_buffer(std::mem::take(&mut self.args));

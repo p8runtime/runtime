@@ -24,7 +24,8 @@ mod strerror;
 
 use p8_runtime::array::{Key, PhpArray};
 use p8_runtime::ext::{Builtin, ClassHooks, ClassSpec, Constant, Ctx, Extension, Registry, Throw};
-use p8_runtime::object::{CLASS_FINAL, CLASS_NOT_SERIALIZABLE, CLASS_UNCLONEABLE, Native, Object, Visibility};
+use p8_runtime::gc::Holds;
+use p8_runtime::object::{CLASS_FINAL, CLASS_NOT_SERIALIZABLE, CLASS_UNCLONEABLE, Native, NativeData, Object, Visibility};
 use p8_runtime::string::PhpStr;
 use p8_runtime::value::Value;
 use std::cell::{Cell, RefCell};
@@ -162,9 +163,33 @@ fn object_id(o: &Object) -> i64 {
     i64::from(o.id)
 }
 
-fn clone_handle(o: &Object) -> Rc<dyn std::any::Any> {
+fn clone_handle(o: &Object) -> Rc<dyn NativeData> {
     let h = handle(o);
     Rc::new(Handle { st: RefCell::new(h.st.borrow().clone()), in_callback: Cell::new(false), in_multi: Cell::new(false) })
+}
+
+/// The options given (callbacks, streams, arrays) and the share handle.
+impl NativeData for Handle {
+    fn holds(&self, out: &mut Holds) {
+        let Ok(st) = self.st.try_borrow() else { return };
+        out.values(st.opts.values());
+        if let Sink::File(v) | Sink::User(v) = &st.write {
+            out.value(v);
+        }
+        if let HeaderSink::File(v) | HeaderSink::User(v) = &st.header {
+            out.value(v);
+        }
+        for v in [&st.read.func, &st.read.file, &st.debug, &st.private] {
+            out.values(v);
+        }
+        if let Some(share) = &st.share {
+            out.object(share);
+        }
+    }
+
+    fn release(&self) {
+        drop(self.st.take());
+    }
 }
 
 pub(crate) fn handle(o: &Object) -> &Handle {

@@ -116,6 +116,10 @@ impl Connection for SqliteConn {
         self
     }
 
+    /// Nothing: createFunction() and its kin keep the names they were
+    /// given, not the callbacks.
+    fn holds(&self, _: &mut p8_runtime::gc::Holds) {}
+
     fn placeholders(&self) -> Placeholders {
         Placeholders::Native
     }

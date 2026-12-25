@@ -141,6 +141,8 @@ struct Handle {
     rules: RefCell<Option<Rc<magic::Rules>>>,
 }
 
+p8_runtime::holds_nothing!(Handle);
+
 fn handle(o: &Object) -> &Handle {
     o.native::<Handle>().expect("finfo state")
 }

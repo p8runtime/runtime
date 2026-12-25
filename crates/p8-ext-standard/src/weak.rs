@@ -6,7 +6,8 @@
 
 use p8_runtime::array::{Key, PhpArray};
 use p8_runtime::ext::{ClassHooks, ClassSpec, Ctx, Throw};
-use p8_runtime::object::{CLASS_FINAL, CLASS_NOT_SERIALIZABLE, CLASS_UNCLONEABLE, Native, Object};
+use p8_runtime::gc::Holds;
+use p8_runtime::object::{CLASS_FINAL, CLASS_NOT_SERIALIZABLE, CLASS_UNCLONEABLE, Native, NativeData, Object};
 use p8_runtime::string::PhpStr;
 use p8_runtime::value::Value;
 use std::cell::{Cell, RefCell};
@@ -26,9 +27,11 @@ pub struct WeakRef {
     target: RefCell<Weak<Object>>,
 }
 
-pub fn make_weakref() -> Rc<dyn std::any::Any> {
+pub fn make_weakref() -> Rc<dyn NativeData> {
     Rc::new(WeakRef::default())
 }
+
+p8_runtime::holds_nothing!(WeakRef);
 
 thread_local! {
     /// The WeakReference made for each object (by its address), so
@@ -73,8 +76,21 @@ pub struct WeakMapData {
     entries: RefCell<Vec<(Weak<Object>, Value)>>,
 }
 
-pub fn make_weakmap() -> Rc<dyn std::any::Any> {
+pub fn make_weakmap() -> Rc<dyn NativeData> {
     Rc::new(WeakMapData::default())
+}
+
+/// (The values: the keys are held weakly.)
+impl NativeData for WeakMapData {
+    fn holds(&self, out: &mut Holds) {
+        if let Ok(entries) = self.entries.try_borrow() {
+            out.values(entries.iter().map(|(_, v)| v));
+        }
+    }
+
+    fn release(&self) {
+        drop(self.entries.take());
+    }
 }
 
 fn map(o: &Object) -> &WeakMapData {
@@ -156,7 +172,7 @@ fn weakmap_info(o: &Object) -> PhpArray {
     out
 }
 
-fn weakmap_clone(o: &Object) -> Rc<dyn std::any::Any> {
+fn weakmap_clone(o: &Object) -> Rc<dyn NativeData> {
     Rc::new(WeakMapData { entries: RefCell::new(map(o).entries.borrow().clone()) })
 }
 
@@ -170,8 +186,20 @@ pub struct Internal {
     at: Cell<usize>,
 }
 
-pub fn make_internal() -> Rc<dyn std::any::Any> {
+pub fn make_internal() -> Rc<dyn NativeData> {
     Rc::new(Internal::default())
+}
+
+impl NativeData for Internal {
+    fn holds(&self, out: &mut Holds) {
+        if let Ok(items) = self.items.try_borrow() {
+            out.values(items.iter().flat_map(|(k, v)| [k, v]));
+        }
+    }
+
+    fn release(&self) {
+        drop(self.items.take());
+    }
 }
 
 pub(crate) fn internal_iterator(ctx: &mut dyn Ctx, items: Vec<(Value, Value)>) -> R {

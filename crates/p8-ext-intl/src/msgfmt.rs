@@ -574,6 +574,8 @@ pub struct State {
     err: IntlError,
 }
 
+p8_runtime::holds_nothing!(State);
+
 fn state(o: &Object) -> &State {
     o.native::<State>().expect("MessageFormatter state")
 }

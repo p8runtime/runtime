@@ -34,6 +34,8 @@ struct Handle {
     im: RefCell<Option<Img>>,
 }
 
+p8_runtime::holds_nothing!(Handle);
+
 const SUPPORTED: i64 = 1 | 2 | 4 | 8 | 32 | 64;
 
 fn register(registry: &mut Registry) {

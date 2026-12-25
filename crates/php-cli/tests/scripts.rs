@@ -60,6 +60,64 @@ fn scripts_match_php_8_4_as_a_native_executable() {
     check_with(exe.as_os_str(), &[]);
 }
 
+/// Garbage cycles through native state PHP's collector does not look in,
+/// so PHP keeps these (its gc_native_state.out can't have them) and p8
+/// frees them: an iterator of a WeakMap or of a PDO statement, an
+/// archive's callbacks, and what Fiber::suspend() was given. (And a
+/// socket option's array, which PHP does not keep at all.)
+#[test]
+fn cycles_php_does_not_look_in_are_freed() {
+    let script = r#"
+        class Node { public $h; public $name; public $more; function __construct(...$given) { $this->more = $given; } }
+        $key = new stdClass;
+        $file = tempnam(sys_get_temp_dir(), 'p8');
+        foreach ([
+            'WeakMap iterator' => function ($o) use ($key) { $m = new WeakMap; $m[$key] = $o; $o->h = $m->getIterator(); },
+            'PDO iterator' => function ($o) {
+                $s = (new PDO('sqlite::memory:'))->query('SELECT 1 AS name');
+                $s->setFetchMode(PDO::FETCH_CLASS, 'Node', [$o]);
+                $o->h = $s->getIterator();
+                $o->h->rewind();
+            },
+            'zip progress' => function ($o) use ($file) {
+                $o->h = new ZipArchive;
+                $o->h->open($file, ZipArchive::CREATE | ZipArchive::OVERWRITE);
+                $o->h->addFromString('a', 'b');
+                $o->h->registerProgressCallback(0.5, static function () use ($o) {});
+            },
+            'zip cancel' => function ($o) use ($file) {
+                $o->h = new ZipArchive;
+                $o->h->open($file, ZipArchive::CREATE | ZipArchive::OVERWRITE);
+                $o->h->registerCancelCallback(static function () use ($o) { return 0; });
+            },
+            'socket option' => function ($o) {
+                $o->h = socket_create(AF_INET, SOCK_STREAM, SOL_TCP);
+                socket_set_option($o->h, SOL_SOCKET, SO_LINGER, ['l_onoff' => 1, 'l_linger' => 0, 'more' => $o]);
+            },
+            'given to suspend()' => function ($o) {
+                $o->h = new Fiber(static function ($x) { Fiber::suspend($x); });
+                $o->h->start($o);
+            },
+        ] as $name => $make) {
+            $o = new Node;
+            $make($o);
+            $weak = WeakReference::create($o);
+            $h = $o->h;
+            unset($o);
+            gc_collect_cycles();
+            echo $name, ': ', $weak->get() ? 'in use' : 'GONE';
+            unset($h);
+            gc_collect_cycles();
+            echo ', ', $weak->get() ? 'KEPT' : 'freed', "\n";
+        }
+        @unlink($file);
+    "#;
+    let out = Command::new(env!("CARGO_BIN_EXE_p8")).args(["-r", script]).output().expect("run p8");
+    let names = ["WeakMap iterator", "PDO iterator", "zip progress", "zip cancel", "socket option", "given to suspend()"];
+    let want: String = names.iter().map(|n| format!("{n}: in use, freed\n")).collect();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{}", String::from_utf8_lossy(&out.stderr));
+}
+
 /// memory_limit stops a recursion that never ends (#445): the call stack
 /// (register file and frame list) is charged against it as it grows, and
 /// going past it is PHP's fatal error, which no `catch` sees. Shutdown
