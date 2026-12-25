@@ -8,6 +8,7 @@ use crate::{arg, str_arg};
 use p8_runtime::array::{Key, PhpArray};
 use p8_runtime::ext::{Builtin, Ctx, Fault, FastBuiltin, OrFault, Throw};
 use p8_runtime::lent;
+use p8_runtime::room;
 use p8_runtime::string::{PhpStr, ShortBuild};
 use p8_runtime::value::Value;
 
@@ -516,8 +517,12 @@ fn str_pad(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
         2 => (total / 2, total - total / 2),
         _ => (0, total),
     };
-    let fill = |n: usize| pad.as_bytes().iter().copied().cycle().take(n).collect::<Vec<u8>>();
-    string([fill(left), s.as_bytes().to_vec(), fill(right)].concat())
+    let mut out = room::string(ctx, 1, s.len(), total, room::Kind::MayFail)?;
+    let fill = |out: &mut Vec<u8>, n: usize| out.extend(pad.as_bytes().iter().copied().cycle().take(n));
+    fill(&mut out, left);
+    out.extend_from_slice(s.as_bytes());
+    fill(&mut out, right);
+    string(out)
 }
 
 fn str_split(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
@@ -559,8 +564,9 @@ fn implode(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
     }
     // Built once, in the thread's buffer, sized for the pieces' strings
     // and the separators between them.
-    let len = list.iter().map(|(_, v)| p8_runtime::ops::string_len_hint(v)).sum::<usize>() + sep.len() * (list.len() - 1);
-    let mut out = PhpStr::scratch(len);
+    let len = list.iter().map(|(_, v)| p8_runtime::ops::string_len_hint(v)).fold(0, usize::saturating_add);
+    room::ask(ctx, room::Size::string(list.len() - 1, sep.len(), len), room::Kind::MayFail)?;
+    let mut out = PhpStr::scratch(len + sep.len() * (list.len() - 1));
     let mut diags = Vec::new();
     for (i, (_, v)) in list.iter().enumerate() {
         if i > 0 {
@@ -707,6 +713,29 @@ fn replace_hits(subject: &[u8], len: usize, replace: &[u8], count: &mut i64, mut
     Some(PhpStr::from_scratch(out))
 }
 
+/// Subject and replacement at which `replace_one`'s result could be big
+/// (their lengths' product): its hits are counted first and its size asked
+/// for, as PHP counts them always (php_char_to_str_ex, php_str_to_str_ex).
+const BIG_REPLACE: usize = 1 << 24;
+
+/// Ask for the room `replace_one`'s result takes, when it could be big.
+#[inline]
+fn ask_replace(ctx: &mut dyn Ctx, subject: &[u8], search: &[u8], replace: &[u8], fold: bool) -> Result<(), Throw> {
+    if replace.len() <= search.len() || subject.len().saturating_mul(replace.len()) < BIG_REPLACE {
+        return Ok(());
+    }
+    ask_big_replace(ctx, subject, search, replace, fold)
+}
+
+#[cold]
+fn ask_big_replace(ctx: &mut dyn Ctx, subject: &[u8], search: &[u8], replace: &[u8], fold: bool) -> Result<(), Throw> {
+    if search.is_empty() {
+        return Ok(());
+    }
+    let hits = find_all(subject, search, fold).count();
+    room::ask(ctx, room::Size::string(hits, replace.len() - search.len(), subject.len()), room::Kind::MayFail)
+}
+
 /// A value's bytes as a string: a string's own, else converted into `buf`.
 fn text_of<'a>(v: &'a Value, buf: &'a mut Vec<u8>, diags: &mut Vec<p8_runtime::ops::Diag>) -> &'a [u8] {
     match v.as_str() {
@@ -721,7 +750,7 @@ fn text_of<'a>(v: &'a Value, buf: &'a mut Vec<u8>, diags: &mut Vec<p8_runtime::o
 /// str_replace on one subject. Strings are read where they are; a
 /// subject nothing was replaced in is returned as it is (PHP hands back
 /// the same string too).
-fn replace_in(subject: &Value, search: &Value, replace: &Value, fold: bool, count: &mut i64, diags: &mut Vec<p8_runtime::ops::Diag>) -> Value {
+fn replace_in(ctx: &mut dyn Ctx, subject: &Value, search: &Value, replace: &Value, fold: bool, count: &mut i64, diags: &mut Vec<p8_runtime::ops::Diag>) -> Result<Value, Throw> {
     let mut subject_buf = Vec::new();
     let subject_bytes = text_of(subject, &mut subject_buf, diags);
     // The text once something was replaced.
@@ -741,7 +770,9 @@ fn replace_in(subject: &Value, search: &Value, replace: &Value, fold: bool, coun
                     },
                     None => text_of(replace, &mut with_buf, diags),
                 };
-                if let Some(out) = replace_one(text.as_ref().map_or(subject_bytes, |t| t.as_bytes()), needle, with, fold, count) {
+                let from = text.as_ref().map_or(subject_bytes, |t| t.as_bytes());
+                ask_replace(ctx, from, needle, with, fold)?;
+                if let Some(out) = replace_one(from, needle, with, fold, count) {
                     text = Some(out);
                 }
             }
@@ -750,14 +781,15 @@ fn replace_in(subject: &Value, search: &Value, replace: &Value, fold: bool, coun
             let (mut needle_buf, mut with_buf) = (Vec::new(), Vec::new());
             let needle = text_of(search, &mut needle_buf, diags);
             let with = text_of(replace, &mut with_buf, diags);
+            ask_replace(ctx, subject_bytes, needle, with, fold)?;
             text = replace_one(subject_bytes, needle, with, fold, count);
         }
     }
-    match text {
+    Ok(match text {
         Some(t) => Value::str(t),
         None if subject.is_str() => subject.clone(),
         None => Value::str(PhpStr::new(subject_buf)),
-    }
+    })
 }
 
 /// str_replace/str_ireplace. Three strings, the common call, are read in
@@ -769,6 +801,7 @@ fn replace(ctx: &mut dyn Ctx, args: &mut [Value], fold: bool) -> Result<Value, T
         return replace_values(ctx, args, fold);
     };
     let mut count = 0;
+    ask_replace(ctx, subject.as_bytes(), search.as_bytes(), with.as_bytes(), fold)?;
     let result = match replace_one(subject.as_bytes(), search.as_bytes(), with.as_bytes(), fold, &mut count) {
         Some(t) => Value::str(t),
         None => args[2].clone(),
@@ -795,11 +828,11 @@ fn replace_values(ctx: &mut dyn Ctx, args: &mut [Value], fold: bool) -> Result<V
         Some(items) => {
             let mut out = PhpArray::new();
             for (k, v) in items.iter() {
-                out.insert(k, replace_in(&v.deref(), &search, &with, fold, &mut count, &mut diags));
+                out.insert(k, replace_in(ctx, &v.deref(), &search, &with, fold, &mut count, &mut diags)?);
             }
             Value::array(out)
         }
-        None => replace_in(&subject, &search, &with, fold, &mut count, &mut diags),
+        None => replace_in(ctx, &subject, &search, &with, fold, &mut count, &mut diags)?,
     };
     // One report per conversion, in order, as zval_get_string makes them.
     report(ctx, diags);
@@ -843,30 +876,31 @@ fn push_text(ctx: &mut dyn Ctx, out: &mut Vec<u8>, v: &Value) {
 /// text is never rescanned. An empty key is warned about and ignored, a
 /// key longer than the string skipped, and a replacement converted to a
 /// string each time it is used (PHP converts per match too).
-fn strtr_pairs(ctx: &mut dyn Ctx, s: PhpStr, pairs: &PhpArray) -> Value {
+fn strtr_pairs(ctx: &mut dyn Ctx, s: PhpStr, pairs: &PhpArray) -> Result<Value, Throw> {
     // PHP_FUNCTION(strtr)'s shortcut: "" is returned before any key is
     // looked at (no warning for an empty key) or any replacement converted.
     if s.is_empty() {
-        return Value::str(s);
+        return Ok(Value::str(s));
     }
     let key_text = |k: Key| match k {
         Key::Int(i) => PhpStr::from(i.to_string().as_str()),
         Key::Str(k) => k,
     };
     if pairs.len() == 1 {
-        let Some((k, v)) = pairs.iter().next() else { return Value::str(s) };
+        let Some((k, v)) = pairs.iter().next() else { return Ok(Value::str(s)) };
         let key = key_text(k);
         let mut with = Vec::new();
         push_text(ctx, &mut with, v);
         if key.is_empty() {
             ctx.warn("strtr(): Ignoring replacement of empty string");
-            return Value::str(s);
+            return Ok(Value::str(s));
         }
         let mut count = 0;
-        return match replace_one(s.as_bytes(), key.as_bytes(), &with, false, &mut count) {
+        ask_replace(ctx, s.as_bytes(), key.as_bytes(), &with, false)?;
+        return Ok(match replace_one(s.as_bytes(), key.as_bytes(), &with, false, &mut count) {
             Some(out) => Value::str(out),
             None => Value::str(s),
-        };
+        });
     }
     let out = {
         let bytes = s.as_bytes();
@@ -880,7 +914,7 @@ fn strtr_pairs(ctx: &mut dyn Ctx, s: PhpStr, pairs: &PhpArray) -> Value {
             }
         }
         let (Some(min), Some(max)) = (keys.iter().map(|(k, _)| k.len()).min(), keys.iter().map(|(k, _)| k.len()).max()) else {
-            return Value::str(s);
+            return Ok(Value::str(s));
         };
         // Which lengths and first bytes some key has, and the keys by text
         // (the first of equal texts kept, as zend_hash_add keeps it).
@@ -902,6 +936,7 @@ fn strtr_pairs(ctx: &mut dyn Ctx, s: PhpStr, pairs: &PhpArray) -> Value {
                         && let Some(&with) = by_text.get(&bytes[pos..pos + len])
                     {
                         let o = out.get_or_insert_with(|| PhpStr::scratch(bytes.len()));
+                        room::more(ctx, o, pos - copied + p8_runtime::ops::string_len_hint(with), room::Kind::MayFail)?;
                         o.extend_from_slice(&bytes[copied..pos]);
                         push_text(ctx, o, with);
                         pos += len;
@@ -918,10 +953,10 @@ fn strtr_pairs(ctx: &mut dyn Ctx, s: PhpStr, pairs: &PhpArray) -> Value {
             o
         })
     };
-    match out {
+    Ok(match out {
         Some(o) => Value::str(PhpStr::from_scratch(o)),
         None => Value::str(s),
-    }
+    })
 }
 
 /// strtr($string, $from, $to) maps bytes; strtr($string, $pairs) replaces
@@ -932,7 +967,7 @@ fn strtr(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
         let Ok(pairs) = arg(args, 1).into_array() else {
             return Err(ctx.throw("TypeError", format!("strtr(): Argument #2 ($from) must be of type array, {} given", arg(args, 1).type_name())));
         };
-        return Ok(strtr_pairs(ctx, s, &pairs));
+        return strtr_pairs(ctx, s, &pairs);
     }
     if args.len() < 3 {
         return Err(ctx.throw("ArgumentCountError", "strtr() expects exactly 3 arguments, 2 given".into()));

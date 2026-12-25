@@ -89,6 +89,7 @@ use p8_runtime::ext::{Ctx, Imp, Registry, const_key};
 pub use p8_runtime::ext::Throw;
 use p8_runtime::number::{Precision, float_to_string};
 use p8_runtime::object::{Class, HOOK_GET, HOOK_SET, Ids, Object, Slot};
+use p8_runtime::room;
 use p8_runtime::ops::{self, BinOp, Diag, OpError};
 use p8_runtime::string::PhpStr;
 use p8_runtime::symbol::Sym;
@@ -6071,6 +6072,7 @@ impl Context<'_> {
         if v.len() > 1 {
             self.warn("Only the first byte will be assigned to the string offset");
         }
+        room::ask(self, room::Size::string(1, (at as usize + 1).max(s.len()), 0), room::Kind::MustSucceed)?;
         let mut bytes = s.as_bytes().to_vec();
         if at as usize >= bytes.len() {
             bytes.resize(at as usize + 1, b' ');
@@ -6362,6 +6364,36 @@ impl Ctx for Context<'_> {
     fn fatal(&self, message: String) -> Throw {
         let (file, line) = self.location();
         Throw::Fatal { message, file, line }
+    }
+
+    fn memory_limit(&self) -> usize {
+        self.frames.limit.as_ref().map_or(usize::MAX, |l| l.bytes.get())
+    }
+
+    /// PHP's fatal error (zend_mm_delayed_error), or, for an allocation
+    /// that PHP cannot let fail, past the hard limit: its process ends
+    /// there, here the request (`hard_limit`). So does one the system
+    /// refuses, where PHP's process aborts ("Out of memory").
+    #[cold]
+    fn out_of_memory(&mut self, refused: room::Refused, kind: room::Kind) -> Throw {
+        use room::Refused;
+        let none = isize::MAX as usize;
+        let (limit, hard) = self.frames.limit.as_ref().map_or((none, none), |l| (l.bytes.get().min(none), l.hard().min(none)));
+        let (message, ends) = match refused {
+            Refused::Overflow(room::Size { n, each, extra }) => {
+                (format!("Possible integer overflow in memory allocation ({n} * {each} + {extra})"), kind == room::Kind::MustSucceed)
+            }
+            Refused::Limit(tried) if kind == room::Kind::MustSucceed && tried > hard => {
+                (format!("Hard memory limit of {hard} bytes exhausted (tried to allocate {tried} bytes)"), true)
+            }
+            Refused::Limit(tried) => (format!("Allowed memory size of {limit} bytes exhausted (tried to allocate {tried} bytes)"), false),
+            Refused::System => ("Out of memory".to_string(), true),
+        };
+        if ends {
+            let (file, line) = Context::location(self);
+            *self.hard_limit.borrow_mut() = Some(format!("{message} in {file} on line {line}"));
+        }
+        Ctx::fatal(self, message)
     }
 
     fn ini_get(&self, name: &[u8]) -> Option<Value> {

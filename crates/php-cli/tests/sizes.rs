@@ -1,0 +1,132 @@
+//! Lengths, counts and widths a script gives a builtin, too big to be had:
+//! the request ends as PHP 8.6.1 ends it, and p8's process never does
+//! (Rust's own answer to a refused allocation is an abort).
+
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+
+/// `code` as an expression, run by the CLI with `memory_limit`, after a
+/// shutdown function that prints `[shutdown]`.
+fn run(name: &str, code: &str, memory_limit: &str) -> Output {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("p8_sizes");
+    std::fs::create_dir_all(&dir).expect("test dir");
+    let file = dir.join(format!("{name}_{memory_limit}.php"));
+    let script = format!("<?php register_shutdown_function(function () {{ echo ' [shutdown]'; }});\ntry {{ echo json_encode({code}); }} catch (Throwable $e) {{ echo get_class($e), ': ', $e->getMessage(); }}\n");
+    std::fs::write(&file, script).expect("the script");
+    let limit = format!("memory_limit={memory_limit}");
+    Command::new(env!("CARGO_BIN_EXE_p8")).args(["-d", &limit]).arg(&file).stdin(Stdio::null()).output().expect("run p8")
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+const ALLOWED: &str = "Allowed memory size of 134217728 bytes exhausted (tried to allocate ";
+
+/// PHP's fatal error, with the size it says it tried (its shutdown
+/// functions run, its status is 255); an empty size is one that depends on
+/// how each engine grows a buffer.
+#[test]
+fn a_size_past_the_memory_limit_is_phps_fatal_error() {
+    let cases = [
+        ("str_repeat", "str_repeat('ab', 1 << 40)", "2199023259648"),
+        ("str_pad", "str_pad('a', 1 << 40)", "1099511631872"),
+        ("str_pad_max", "str_pad('a', PHP_INT_MAX)", "9223372036854779904"),
+        ("str_pad_both", "str_pad(str_repeat('x', 1 << 25), 1 << 40, 'ab', STR_PAD_BOTH)", "1099511631872"),
+        ("array_fill", "array_fill(0, 1 << 30, 0)", "17179873280"),
+        ("array_pad", "array_pad([1], 1 << 30, 0)", "17179873280"),
+        ("implode", "implode(str_repeat('x', 1 << 20), array_fill(0, 200000, ''))", "209714155520"),
+        ("chunk_split", "chunk_split(str_repeat('x', 1 << 20), 1, str_repeat('x', 1 << 20))", "1099512680448"),
+        ("wordwrap", "wordwrap(str_repeat('x', 1 << 20), 1, str_repeat('x', 1 << 20), true)", "1099513729024"),
+        ("str_replace", "str_replace('x', str_repeat('y', 1 << 20), str_repeat('x', 1 << 20))", "1099511631872"),
+        ("strtr", "strtr(str_repeat('x', 1 << 20), ['x' => str_repeat('y', 1 << 20)])", "1099511631872"),
+        ("preg_replace", "preg_replace('/x/', str_repeat('y', 1 << 20), str_repeat('x', 1 << 20))", ""),
+        ("fread", "fread(fopen(__FILE__, 'r'), 1 << 40)", "1099511631872"),
+        ("fread_max", "fread(fopen(__FILE__, 'r'), PHP_INT_MAX)", "9223372036854779904"),
+        ("ftruncate", "ftruncate(fopen('php://memory', 'w+'), 1 << 40)", "1099511631872"),
+        ("fwrite", "(function () { $f = fopen('php://memory', 'w+'); fseek($f, 1 << 40); return fwrite($f, 'x'); })()", "1099511631872"),
+        ("device", "file_get_contents('/dev/zero')", ""),
+        ("fixed", "new SplFixedArray(1 << 40)", "17592186044416"),
+        ("fixed_set", "(new SplFixedArray(1))->setSize(1 << 40)", "17592186044416"),
+        ("fixed_from", "SplFixedArray::fromArray([1 << 40 => 1])", "17592186048512"),
+    ];
+    for (name, code, tried) in cases {
+        let out = run(name, code, "128M");
+        let got = text(&out.stdout);
+        assert!(got.starts_with(&format!("\nFatal error: {ALLOWED}{tried}")) && got.ends_with(" [shutdown]"), "{name}: {got}{}", text(&out.stderr));
+        assert!(tried.is_empty() || got.contains(&format!("{ALLOWED}{tried} bytes)")), "{name}: {got}");
+        assert_eq!(out.status.code(), Some(255), "{name}");
+    }
+}
+
+/// A size whose computation overflows.
+#[test]
+fn a_size_that_overflows_is_phps_fatal_error() {
+    let cases = [
+        ("str_repeat_overflow", "str_repeat('abcd', PHP_INT_MAX)", "4 * 9223372036854775807 + 32"),
+        ("fixed_overflow", "new SplFixedArray(PHP_INT_MAX)", "9223372036854775807 * 16 + 0"),
+        ("array_fill_keyed", "array_fill(5, 1 << 30, 0)", "1073741829 * 32 + 32"),
+    ];
+    for (name, code, size) in cases {
+        let out = run(name, code, "128M");
+        let got = text(&out.stdout);
+        assert!(got.starts_with(&format!("\nFatal error: Possible integer overflow in memory allocation ({size})")) && got.ends_with(" [shutdown]"), "{name}: {got}{}", text(&out.stderr));
+        assert_eq!(out.status.code(), Some(255), "{name}");
+    }
+}
+
+/// What PHP allocates without a way to fail goes past the hard limit
+/// (twice memory_limit): its line on stderr, status 137, nothing more run.
+#[test]
+fn a_size_past_the_hard_limit_ends_the_script() {
+    let cases = [
+        ("random_bytes", "random_bytes(1 << 40)", "1099511631872"),
+        ("random_bytes_max", "random_bytes(PHP_INT_MAX)", "9223372036854779904"),
+        ("sprintf", "sprintf('%2000000000s', 'a')", ""),
+        ("pack", "pack('x2000000000')", "2000003072"),
+        ("fgets", "fgets(fopen(__FILE__, 'r'), PHP_INT_MAX)", "9223372036854779904"),
+        ("number_format", "number_format(1e300, 0, '', str_repeat('s', 1 << 25))", "3355447296"),
+        ("offset", "(function () { $s = 'a'; $s[1 << 40] = 'b'; return $s; })()", "1099511631872"),
+        ("pbkdf2", "hash_pbkdf2('sha256', 'a', 'b', 1, 1 << 40)", "549755813888"),
+    ];
+    for (name, code, tried) in cases {
+        let out = run(name, code, "128M");
+        let got = text(&out.stderr);
+        assert!(got.starts_with(&format!("Hard memory limit of 268435456 bytes exhausted (tried to allocate {tried}")), "{name}: {got}{}", text(&out.stdout));
+        assert!(out.stdout.is_empty(), "{name}: {}", text(&out.stdout));
+        assert_eq!(out.status.code(), Some(137), "{name}");
+    }
+}
+
+/// With no memory_limit, a size the system refuses ends the script with
+/// PHP's line. (PHP then aborts its process, status 134.)
+#[test]
+fn a_size_the_system_refuses_ends_the_script() {
+    // (More than any address space has.)
+    for (name, code) in [("str_repeat", "str_repeat('ab', 1 << 58)"), ("fixed", "new SplFixedArray(1 << 58)"), ("random_bytes", "random_bytes(1 << 58)")] {
+        let out = run(name, code, "-1");
+        assert!(text(&out.stderr).starts_with("Out of memory"), "{name}: {}{}", text(&out.stdout), text(&out.stderr));
+        assert!(out.stdout.is_empty(), "{name}: {}", text(&out.stdout));
+        assert_eq!(out.status.code(), Some(137), "{name}");
+    }
+}
+
+/// Sizes PHP's functions refuse themselves.
+#[test]
+fn a_size_a_function_refuses_is_its_value_error() {
+    let cases = [
+        ("array_fill_count", "array_fill(0, 1 << 40, 0)", "array_fill(): Argument #2 ($count) is too large"),
+        ("array_pad_length", "array_pad([1], 1 << 40, 0)", "array_pad(): Argument #2 ($length) must not exceed the maximum allowed array size"),
+        (
+            "range",
+            "range(0, 1 << 40)",
+            "The supplied range exceeds the maximum array size by 1098437885953 elements: start=0, end=1099511627776, step=1. Calculated size: 1099511627776. Maximum size: 1073741824.",
+        ),
+        ("number_format_places", "number_format(1.5, 1 << 40)", "number_format(): Argument #2 ($decimals) must be between -2147483648 and 2147483647"),
+        ("sprintf_width", "sprintf('%2147483647s', 'a')", "Width must be between 0 and 2147483647"),
+    ];
+    for (name, code, message) in cases {
+        let out = run(name, code, "128M");
+        assert_eq!(text(&out.stdout), format!("ValueError: {message} [shutdown]"), "{name}: {}", text(&out.stderr));
+    }
+}

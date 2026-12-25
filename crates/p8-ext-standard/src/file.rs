@@ -14,6 +14,7 @@ use p8_runtime::array::{Key, PhpArray};
 pub(crate) use p8_runtime::cwd::resolve as at;
 use p8_runtime::ext::{Builtin, ClassSpec, Constant, Ctx, Throw};
 use p8_runtime::object::{Native, Object, Visibility};
+use p8_runtime::room;
 use p8_runtime::stream::{Resource, Stream, Target, resource, resource_of};
 use p8_runtime::string::PhpStr;
 use p8_runtime::user_stream::{self, Located, Stat};
@@ -327,7 +328,7 @@ fn open_with(ctx: &mut dyn Ctx, func: &str, path: &PhpStr, mode: &str, options: 
 /// extension's scheme, a file).
 fn open_builtin(ctx: &mut dyn Ctx, func: &str, p: String, mode: &str) -> Result<Option<Stream>, Throw> {
     if let Some(gz) = p.strip_prefix("compress.zlib://") {
-        return Ok(crate::zlib::open_gz(ctx, func, gz, mode));
+        return crate::zlib::open_gz(ctx, func, gz, mode);
     }
     let lower = p.to_ascii_lowercase();
     if lower.starts_with("http://") && !mode.starts_with(['w', 'a', 'x', 'c']) {
@@ -452,6 +453,8 @@ pub(crate) fn fread(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Thro
     if with_stream(&o, |s| s.zlib && !s.readable()) {
         return Ok(Value::FALSE);
     }
+    // (PHP makes the whole buffer first: php_stream_read_to_str.)
+    room::ask(ctx, room::Size::string(1, n as usize, 0), room::Kind::MayFail)?;
     let read = with_user(ctx, &o, None, |ctx, s| s.read_in(ctx, n as usize))?;
     Ok(read.map_or(Value::FALSE, |b| Value::str(PhpStr::new(b))))
 }
@@ -464,6 +467,8 @@ pub(crate) fn fgets(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Thro
             if n <= 0 {
                 return Err(ctx.throw("ValueError", format!("{}(): Argument #2 ($length) must be greater than 0", called(ctx, "fgets"))));
             }
+            // (PHP makes the whole line's room first.)
+            room::ask(ctx, room::Size::string(1, n as usize, 0), room::Kind::MustSucceed)?;
             Some(n as usize)
         }
         _ => None,
@@ -536,7 +541,10 @@ fn ftruncate(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
             }
         };
     }
-    Ok(Value::bool(with_stream(&o, |s| s.truncate(size as usize))))
+    Ok(Value::bool(with_user(ctx, &o, false, |ctx, s| {
+        s.ask_contents(ctx, size as usize)?;
+        Ok(s.truncate(size as usize))
+    })?))
 }
 
 /// flock(resource $stream, int $operation, int &$would_block = null): a
@@ -567,9 +575,8 @@ pub(crate) fn fpassthru(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, 
     if is_user(&o) {
         return Ok(Value::int(with_user(ctx, &o, 0, passthru)? as i64));
     }
-    let rest = with_stream(&o, |s| s.read_all());
-    ctx.echo(&rest);
-    Ok(Value::int(rest.len() as i64))
+    // (Echoed as it is read, as a user-space stream's: nothing piles up.)
+    Ok(Value::int(with_user(ctx, &o, 0, passthru)? as i64))
 }
 
 /// _php_stream_passthru: what is left, echoed a read (8 KiB) at a time;
@@ -623,15 +630,13 @@ fn stream_get_contents(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, T
         })?;
         return Ok(read.map_or(Value::FALSE, |b| Value::str(PhpStr::new(b))));
     }
-    Ok(Value::str(PhpStr::new(with_stream(&o, |s| {
+    let read = with_user(ctx, &o, None, |ctx, s| {
         if offset >= 0 {
             s.seek(offset, 0);
         }
-        match length {
-            Some(n) if n >= 0 => s.read(n as usize),
-            _ => s.read_all(),
-        }
-    }))))
+        s.rest(ctx, length.filter(|&n| n >= 0).map(|n| n as usize)).map(Some)
+    })?;
+    Ok(read.map_or(Value::FALSE, |b| Value::str(PhpStr::new(b))))
 }
 
 /// stream_copy_to_stream(resource $from, resource $to, ?int $length =
@@ -654,15 +659,12 @@ fn stream_copy_to_stream(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value,
         let max = length.filter(|&n| n >= 0).map(|n| n as usize);
         return Ok(copy_streams(ctx, &mut src, &mut dst, max)?.map_or(Value::FALSE, |n| Value::int(n as i64)));
     }
-    let bytes = with_stream(&from, |s| {
+    let bytes = with_user(ctx, &from, None, |ctx, s| {
         if offset > 0 && !s.seek(offset, 0) {
-            return None;
+            return Ok(None);
         }
-        Some(match length {
-            Some(n) if n >= 0 => s.read(n as usize),
-            _ => s.read_all(),
-        })
-    });
+        s.rest(ctx, length.filter(|&n| n >= 0).map(|n| n as usize)).map(Some)
+    })?;
     let Some(bytes) = bytes else {
         ctx.warn(&format!("stream_copy_to_stream(): Failed to seek to position {offset} in the stream"));
         return Ok(Value::FALSE);
@@ -727,17 +729,18 @@ fn read_path(ctx: &mut dyn Ctx, func: &str, path: &PhpStr, options: i64, context
         s.close_in(ctx)?;
         return Ok(Some(bytes));
     }
-    read_builtin(ctx, func, p)
+    read_builtin(ctx, func, p, None)
 }
 
 /// The bytes p8's own streams have for `p` (no user-space wrapper serves
-/// it), or None after PHP's warning.
-fn read_builtin(ctx: &mut dyn Ctx, func: &str, p: String) -> Result<Option<Vec<u8>>, Throw> {
+/// it), or None after PHP's warning; `max` of them at most (a file may
+/// give more than was asked for).
+fn read_builtin(ctx: &mut dyn Ctx, func: &str, p: String, max: Option<usize>) -> Result<Option<Vec<u8>>, Throw> {
     if p.starts_with("php://") {
-        return Ok(open_builtin(ctx, func, p, "r")?.map(|mut s| s.read_all()));
+        return open_builtin(ctx, func, p, "r")?.map(|mut s| s.rest(ctx, max)).transpose();
     }
     if let Some(gz) = p.strip_prefix("compress.zlib://") {
-        return Ok(crate::zlib::open_gz(ctx, func, gz, "r").map(|mut s| s.read_all()));
+        return crate::zlib::open_gz(ctx, func, gz, "r")?.map(|mut s| s.rest(ctx, max)).transpose();
     }
     if p.to_ascii_lowercase().starts_with("http://") {
         return Ok(http_get(ctx, func, &p));
@@ -745,7 +748,7 @@ fn read_builtin(ctx: &mut dyn Ctx, func: &str, p: String) -> Result<Option<Vec<u
     if let Some((scheme, _)) = p.split_once("://")
         && let Some(open_wrapper) = p8_runtime::stream::wrapper(&scheme.to_ascii_lowercase())
     {
-        return Ok(open_wrapper(ctx, func, &p, "r").map(|mut s| s.read_all()));
+        return open_wrapper(ctx, func, &p, "r").map(|mut s| s.rest(ctx, max)).transpose();
     }
     let p = p.strip_prefix("file://").map(str::to_string).unwrap_or(p);
     let os = at(ctx, &p);
@@ -753,8 +756,15 @@ fn read_builtin(ctx: &mut dyn Ctx, func: &str, p: String) -> Result<Option<Vec<u
         ctx.warn(&format!("{func}(): Read of 8192 bytes failed with errno=21 Is a directory"));
         return Ok(Some(Vec::new()));
     }
-    match std::fs::read(&os) {
-        Ok(b) => Ok(Some(b)),
+    // A file that says how long it is, read whole when that fits; what has
+    // no length (a device, a pipe, /proc), as far as it is asked for.
+    let read = std::fs::metadata(&os).and_then(|m| match usize::try_from(m.len()) {
+        Ok(size @ 1..) if m.is_file() && room::check(room::Size::string(1, size, 0), ctx.memory_limit()).is_ok() => std::fs::read(&os).map(Ok),
+        _ => std::fs::File::open(&os).map(Err),
+    });
+    match read {
+        Ok(Ok(bytes)) => Ok(Some(bytes)),
+        Ok(Err(file)) => Stream::new(Target::File(file), &p, "r").rest(ctx, max).map(Some),
         Err(e) => {
             ctx.warn(&format!("{func}({p}): Failed to open stream: {}", os_error(&e)));
             Ok(None)
@@ -789,7 +799,8 @@ fn file_get_contents(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Thr
     if path.is_empty() {
         return Err(ctx.throw("ValueError", "Path cannot be empty".into()));
     }
-    let Some(mut bytes) = read_builtin(ctx, "file_get_contents", text(&path))? else { return Ok(Value::FALSE) };
+    let max = length.filter(|_| offset >= 0).map(|n| (offset as usize).saturating_add(n as usize));
+    let Some(mut bytes) = read_builtin(ctx, "file_get_contents", text(&path), max)? else { return Ok(Value::FALSE) };
     if offset != 0 {
         let at = if offset < 0 { (bytes.len() as i64 + offset).max(0) as usize } else { (offset as usize).min(bytes.len()) };
         bytes.drain(..at);
@@ -925,7 +936,7 @@ fn readfile(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
     if path.is_empty() {
         return Err(ctx.throw("ValueError", "Path cannot be empty".into()));
     }
-    let Some(bytes) = read_builtin(ctx, "readfile", text(&path))? else { return Ok(Value::FALSE) };
+    let Some(bytes) = read_builtin(ctx, "readfile", text(&path), None)? else { return Ok(Value::FALSE) };
     ctx.echo(&bytes);
     Ok(Value::int(bytes.len() as i64))
 }
