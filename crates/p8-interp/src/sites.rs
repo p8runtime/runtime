@@ -716,6 +716,49 @@ pub(crate) fn cached_prop<'a>(site: PropSite, o: &Rc<p8_runtime::object::Object>
     }
 }
 
+/// What `cached_pair` read.
+pub(crate) enum Pair {
+    /// The second property's value.
+    Both(Value),
+    /// The first property's, whose object the second's entry does not
+    /// answer for (or it is no object).
+    First(Value),
+}
+
+/// `$o->a->b` by the two names' entries: `cached_prop` for the first, and
+/// for the second on the object found, which is looked at in its slot, not
+/// copied out. (That slot is empty meanwhile, so an object that is its own
+/// property, `$o->self->self`, is not found there: `First`.) A lazy `$o` is
+/// left to the full path, as `cached_prop` leaves one: its slots may hold
+/// values all the same (what a proxy's factory wrote before it threw), and
+/// a read must run its initializer again.
+#[inline(always)]
+pub(crate) fn cached_pair<'a>(first: PropSite, then: PropSite, o: &Rc<p8_runtime::object::Object>, scope: impl Fn() -> Option<&'a Rc<Class>>) -> Option<Pair> {
+    if first.class != Rc::as_ptr(&o.class) as usize || o.lazy.get() != 0 {
+        return None;
+    }
+    if first.scope != 0 {
+        match scope() {
+            Some(c) if Rc::as_ptr(c) as usize == first.scope => {}
+            _ => return None,
+        }
+    }
+    let cell = o.slot_at(first.slot())?;
+    let held = cell.replace(Value::UNDEF);
+    if held.is_undef() {
+        return None;
+    }
+    let found = match held.as_object().and_then(|inner| cached_prop(then, inner, &scope)) {
+        Some(v) => Pair::Both(v),
+        None => Pair::First(match held.as_reference() {
+            Some(r) => ref_copy(r),
+            None => held.clone(),
+        }),
+    };
+    p8_runtime::object::put_slot(cell, held);
+    Some(found)
+}
+
 /// A copy of the value a property's reference holds (`cached_prop`'s rare
 /// case, out of line: the borrow's checks stay out of every arm).
 #[inline(never)]

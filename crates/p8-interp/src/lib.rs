@@ -3635,6 +3635,16 @@ impl Context<'_> {
         self.fetch_prop_ops(regs, clo, base, at, (a.dst as Reg, obj, p8_bytecode::const_operand(a.site as usize), quiet))
     }
 
+    /// The same for the FETCH_PROP_PAIR arm: its first read, into the
+    /// temporary (whether it is a quiet one, its `Instr` says).
+    #[inline(never)]
+    pub(crate) fn fetch_prop_pair_out<S: p8_bytecode::insn::spec::FetchPropPair>(&mut self, regs: &mut Vec<Value>, clo: &Closure, base: usize, at: usize, a: p8_bytecode::insn::args::FetchPropPair) -> Result<Next, Throw> {
+        use p8_bytecode::insn::kind::Kind as _;
+        let obj = if S::Obj::ID == p8_bytecode::insn::kinds::THIS { p8_bytecode::THIS } else { a.obj as Reg };
+        let quiet = matches!(clo.code.code[at], Instr::FetchProp { quiet: true, .. });
+        self.fetch_prop_ops(regs, clo, base, at, (a.tmp as Reg, obj, p8_bytecode::const_operand(a.site as usize), quiet))
+    }
+
     /// `$obj->name = val` (the AssignProp at `at`: `obj` a register or
     /// THIS, the name operand `name`, the value `val`, moved out of its
     /// temporary when `take`, the result to `dst`): the entry's slot
