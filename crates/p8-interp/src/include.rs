@@ -25,16 +25,17 @@ pub trait Loader {
     fn code_cache(&self) -> Option<Arc<dyn p8_runtime::opcache::CodeCache>> {
         None
     }
-    /// Whether [`Loader::load_unread`] may answer: else an include reads
+    /// Whether [`Loader::load_file`] may answer: else an include reads
     /// its file first, always.
-    fn loads_unread(&self) -> bool {
+    fn loads_files(&self) -> bool {
         false
     }
-    /// The program of the file at `file` (a resolved path) when the
-    /// loader can vouch for it without its source being read (compiled
-    /// ahead of time, and checked by its size and time, or trusted);
-    /// None: the source is read and [`Loader::load`]ed.
-    fn load_unread(&self, _file: &str) -> Option<Arc<Program>> {
+    /// The program of the file at `file` (a resolved path), when the
+    /// loader looks at it itself: it reads the source only if it has to
+    /// (not for a file compiled ahead of time and trusted, or one that is
+    /// still as it was when it was read). None: the source is read here
+    /// and [`Loader::load`]ed.
+    fn load_file(&self, _file: &str) -> Option<Result<Arc<Program>, LoadError>> {
         None
     }
     /// A partial application's closure (PHP 8.6): `source` is a file whose
@@ -84,10 +85,9 @@ impl Context<'_> {
             }
         }
         let found = if name.is_empty() { None } else { resolve(&shown, &include_path, current, &self.cwd) };
-        // A file the loader vouches for unread (a package checking files
-        // by size and time, or trusting itself) is not read.
+        // A loader that looks at files itself reads only those it has to.
         if let Some(path) = &found
-            && self.loader.as_ref().is_some_and(|l| l.loads_unread())
+            && self.loader.as_ref().is_some_and(|l| l.loads_files())
             && let Some(loader) = self.loader.clone()
         {
             let real = p8_runtime::os::canonicalize(path).unwrap_or_else(|_| path.clone());
@@ -95,10 +95,8 @@ impl Context<'_> {
                 return Ok(None);
             }
             let file = real.to_string_lossy().into_owned();
-            if let Some(program) = loader.load_unread(&file) {
-                self.included_order.push(file);
-                self.included.insert(real);
-                return self.declare_included(program).map(|p| Some(Ok(p)));
+            if let Some(program) = loader.load_file(&file) {
+                return self.declare_loaded(real, file, program).map(|p| Some(Ok(p)));
             }
         }
         let source = found.as_ref().and_then(|p| std::fs::read(p).ok().map(|s| (p.clone(), s)));
@@ -205,13 +203,24 @@ impl Context<'_> {
     /// An included file's code compiled and declared, the file counted as
     /// included under `file`.
     fn compile_included(&mut self, real: PathBuf, file: String, source: &[u8]) -> Result<Arc<Program>, Throw> {
-        self.included_order.push(file.clone());
-        self.included.insert(real);
         let loader = match &self.loader {
             Some(l) => Rc::clone(l),
-            None => return Err(self.throw("Error", format!("Failed opening required '{file}' (no compiler)"))),
+            None => {
+                self.included_order.push(file.clone());
+                self.included.insert(real);
+                return Err(self.throw("Error", format!("Failed opening required '{file}' (no compiler)")));
+            }
         };
-        let program = match loader.load(source, &file) {
+        let program = loader.load(source, &file);
+        self.declare_loaded(real, file, program)
+    }
+
+    /// What the loader made of an included file declared, the file counted
+    /// as included under `file`.
+    fn declare_loaded(&mut self, real: PathBuf, file: String, program: Result<Arc<Program>, LoadError>) -> Result<Arc<Program>, Throw> {
+        self.included_order.push(file.clone());
+        self.included.insert(real);
+        let program = match program {
             Ok(p) => p,
             // A ParseError the includer can catch (PHP 7+).
             Err(e) if e.parse => return Err(Throw::Error { class: "ParseError", message: e.message, file: Rc::from(file.as_str()), line: e.line, props: Vec::new() }),
