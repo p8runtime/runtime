@@ -1,0 +1,111 @@
+== spelled in several ways
+plain: /app/lib/one.php
+  /app/lib/one.php in /app/lib
+plain: /app/lib/two.php
+  /app/lib/two.php in /app/lib
+plain: /app/lib/../lib/./one.php
+  /app/lib/one.php in /app/lib
+plain: //app///lib//two.php
+  /app/lib/two.php in /app/lib
+plain: /app/lib/../../app/lib/../top.php
+  /app/top.php in /app
+plain: /../../app/top.php
+  /app/top.php in /app
+bool(true)
+bool(true)
+  [include_once(): Failed opening '/app/lib/three.php' for inclusion (include_path='.:')]
+bool(false)
+  /app/lib/three.php in /app/lib
+int(1)
+== not a file
+none: /app/lib
+  [include(): Failed opening '/app/lib' for inclusion (include_path='.:')]
+none: /app/lib/
+  [include(): Failed opening '/app/lib/' for inclusion (include_path='.:')]
+none: /app/lib/one.php/
+  [include(): Failed opening '/app/lib/one.php/' for inclusion (include_path='.:')]
+none: /app/lib/one.php/.
+  [include(): Failed opening '/app/lib/one.php/.' for inclusion (include_path='.:')]
+none: /app/lib/one.php/../two.php
+  [include(): Failed opening '/app/lib/one.php/../two.php' for inclusion (include_path='.:')]
+none: /app/lib/.
+  [include(): Failed opening '/app/lib/.' for inclusion (include_path='.:')]
+none: /app/lib/..
+  [include(): Failed opening '/app/lib/..' for inclusion (include_path='.:')]
+== links
+a folder: /app/link/one.php
+  /other/deep/one.php in /other/deep
+above a link's folder: /app/link/../top.php
+  /other/top.php in /other
+above a real folder: /app/lib/../top.php
+  /app/top.php in /app
+a file: /app/file-link.php
+  /other/deep/one.php in /other/deep
+dangling: /app/dangling.php
+  [include(): Failed opening '/app/dangling.php' for inclusion (include_path='.:')]
+a loop: /app/loop-a
+  [include(): Failed opening '/app/loop-a' for inclusion (include_path='.:')]
+a loop's folder: /app/loop-a/one.php
+  [include(): Failed opening '/app/loop-a/one.php' for inclusion (include_path='.:')]
+bool(true)
+bool(true)
+bool(true)
+the file's link changed: /app/file-link.php
+  /app/lib/two.php in /app/lib
+the folder's link changed: /app/link/one.php
+  /app/lib/one.php in /app/lib
+== folders that move
+a: /a/lib/sub/x.php
+  /a/lib/sub/x.php in /a/lib/sub
+b: /b/lib/sub/x.php
+  /b/lib/sub/x.php in /b/lib/sub
+a, gone: /a/lib/sub/x.php
+  [include(): Failed opening '/a/lib/sub/x.php' for inclusion (include_path='.:')]
+a, a link to b now: /a/lib/sub/x.php
+  /b/lib/sub/x.php in /b/lib/sub
+a, back: /a/lib/sub/x.php
+  /a/lib/sub/x.php in /a/lib/sub
+an empty folder: /empty/x.php
+  [include(): Failed opening '/empty/x.php' for inclusion (include_path='.:')]
+a link where it was: /empty/x.php
+  /b/lib/sub/x.php in /b/lib/sub
+== while a fiber and a stream wrapper are at it
+first: /a/lib/sub/x.php
+  /a/lib/sub/x.php in /a/lib/sub
+moved: /a/lib/sub/x.php
+  /b/lib/sub/x.php in /b/lib/sub
+back: /a/lib/sub/x.php
+  /a/lib/sub/x.php in /a/lib/sub
+in the wrapper, before: /a/lib/sub/x.php
+  /a/lib/sub/x.php in /a/lib/sub
+the wrapper's code: /a/lib/sub/x.php
+  /b/lib/sub/x.php in /b/lib/sub
+after it: /a/lib/sub/x.php
+  /a/lib/sub/x.php in /a/lib/sub
+== a relative path
+from a: ./sub/x.php
+  /a/lib/sub/x.php in /a/lib/sub
+from b: ./sub/x.php
+  /b/lib/sub/x.php in /b/lib/sub
+above: ../lib/sub/x.php
+  /b/lib/sub/x.php in /b/lib/sub
+a's, by include_path: x.php
+  /a/lib/sub/x.php in /a/lib/sub
+b's, by include_path: y.php
+  /b/lib/sub/y.php in /b/lib/sub
+== a folder that refuses
+its folder: /a/lib/sub/x.php
+  [include(): Failed opening '/a/lib/sub/x.php' for inclusion (include_path='/a/lib/sub:/b/lib/sub')]
+its folder, again: /a/lib/sub/x.php
+  /a/lib/sub/x.php in /a/lib/sub
+one above: /a/lib/sub/x.php
+  [include(): Failed opening '/a/lib/sub/x.php' for inclusion (include_path='/a/lib/sub:/b/lib/sub')]
+one above, again: /a/lib/sub/x.php
+  /a/lib/sub/x.php in /a/lib/sub
+one gone through: /b/shut/../lib/sub/x.php
+  [include(): Failed opening '/b/shut/../lib/sub/x.php' for inclusion (include_path='/a/lib/sub:/b/lib/sub')]
+one gone through, again: /b/shut/../lib/sub/x.php
+  /b/lib/sub/x.php in /b/lib/sub
+cleared: /b/lib/sub/x.php
+  /b/lib/sub/x.php in /b/lib/sub
+done

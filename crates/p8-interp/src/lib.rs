@@ -9,6 +9,7 @@ mod callable;
 mod classes;
 mod handlers;
 mod fiber;
+mod folders;
 mod generators;
 mod lazy;
 mod include;
@@ -6648,6 +6649,10 @@ impl Ctx for Context<'_> {
 
     fn set_cwd(&mut self, dir: std::path::PathBuf) {
         self.cwd = dir;
+    }
+
+    fn folders_changed(&mut self, for_good: bool) {
+        self.folders.forget(for_good);
     }
 
     fn function_exists(&self, name: &[u8]) -> bool {

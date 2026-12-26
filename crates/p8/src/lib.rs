@@ -340,7 +340,7 @@ impl Platform {
         if !self.compiler.loads_files() {
             return None;
         }
-        Some(self.compiler.load_file(file)?.map(|program| self.script(program)))
+        Some(self.compiler.load_file(file, None)?.map(|program| self.script(program)))
     }
 
     fn script(&self, program: Arc<p8_bytecode::Program>) -> Script {
@@ -556,15 +556,16 @@ impl Compiler {
     /// The program of the file at `file` (a resolved path), which is read
     /// only if it has to be ([`Platform::check_files`], or the check a run
     /// opened its package with). None: it is to be read, and loaded with
-    /// `file` (or it can't be read).
-    fn load_file(&self, file: &str) -> Option<Result<Arc<p8_bytecode::Program>, Error>> {
+    /// `file` (or it can't be read). `seen`: what the file system just said
+    /// of it.
+    fn load_file(&self, file: &str, seen: Option<&std::fs::Metadata>) -> Option<Result<Arc<p8_bytecode::Program>, Error>> {
         let Some(check) = self.check else { return self.file_unread(file).map(Ok) };
         if check == PackageCheck::Trust
             && let Some(program) = self.file_unread(file)
         {
             return Some(Ok(program));
         }
-        let stamp = if check == PackageCheck::Hash { None } else { Stamp::of(file) };
+        let stamp = if check == PackageCheck::Hash { None } else { seen.map(Stamp::from).or_else(|| Stamp::of(file)) };
         if let (Some(cache), Some(_)) = (&self.cache, &stamp)
             && let Some(entry) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(file)
             && entry.stamp == stamp
@@ -669,8 +670,8 @@ impl p8_interp::Loader for Load {
         self.0.loads_files()
     }
 
-    fn load_file(&self, file: &str) -> Option<Result<Arc<p8_bytecode::Program>, p8_interp::LoadError>> {
-        Some(self.0.load_file(file)?.map_err(load_error))
+    fn load_file(&self, file: &str, seen: Option<&std::fs::Metadata>) -> Option<Result<Arc<p8_bytecode::Program>, p8_interp::LoadError>> {
+        Some(self.0.load_file(file, seen)?.map_err(load_error))
     }
 
     fn load_eval(&self, code: &[u8], file: &str) -> Result<Arc<p8_bytecode::Program>, p8_interp::LoadError> {

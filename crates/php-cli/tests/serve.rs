@@ -1342,6 +1342,109 @@ fn a_link_switched_to_another_folder_is_followed_at_once() {
     assert_eq!(page(&serve, "/current/index.php"), ("aa".into(), 0, 0), "back to files it knows");
 }
 
+/// Two folders whose files are the same files (hard links), so only the
+/// path tells them apart, and `lib` a folder, then a link to the other one.
+/// `swap` is what makes it one, as a shell runs it.
+#[cfg(unix)]
+fn two_libs(name: &str, index: &str) -> (PathBuf, String) {
+    let dir = site(name, &[("index.php", index)]);
+    for lib in ["lib", "lib2"] {
+        std::fs::create_dir(dir.join(lib)).expect("folder");
+    }
+    std::fs::write(dir.join("lib/x.php"), "<?php echo basename(__DIR__), basename(dirname(__FILE__)), ' ';").expect("write");
+    std::fs::hard_link(dir.join("lib/x.php"), dir.join("lib2/x.php")).expect("link");
+    settle();
+    let swap = format!("cd '{}' && mv lib old && ln -s lib2 lib", dir.display());
+    (dir, swap)
+}
+
+/// What a request learnt of the folders is forgotten with it.
+#[cfg(unix)]
+#[test]
+fn a_folder_replaced_between_two_requests_is_seen_by_the_next() {
+    for packaged in [false, true] {
+        let (dir, swap) = two_libs(if packaged { "replaced_packaged" } else { "replaced" }, "<?php foreach ([1, 2] as $n) include __DIR__ . '/lib/x.php';");
+        if packaged {
+            let out = run(env!("CARGO_BIN_EXE_p8"), &["compile", dir.to_str().expect("utf-8")]);
+            assert!(out.status.success(), "{}", text(&out.stderr));
+        }
+        let serve = Serve::start_with(&dir, &["--workers", "1"]);
+        assert_eq!(serve.get("/").0, "liblib liblib ");
+        assert!(run("sh", &["-c", &swap]).status.success());
+        assert_eq!(serve.get("/").0, "lib2lib2 lib2lib2 ");
+    }
+}
+
+/// A command may move any folder: as it runs, and long after it was
+/// started. An include after one looks at every folder again.
+#[cfg(unix)]
+#[test]
+fn a_folder_replaced_by_a_command_is_seen_in_the_same_request() {
+    let index = |command: &str| {
+        format!(
+            r#"<?php
+$x = __DIR__ . '/lib/x.php';
+include $x;
+$swap = file_get_contents(__DIR__ . '/swap');
+{command}
+for ($i = 0; $i < 1000 && !@readlink(__DIR__ . '/lib'); $i++) usleep(10000);
+include $x;"#
+        )
+    };
+    for (name, command) in [
+        ("by_exec", "exec($swap);"),
+        ("by_backticks", "`$swap`;"),
+        // (Nothing it does is there yet at the include in between.)
+        ("by_shell_later", "$p = proc_open('sleep 0.3; ' . $swap, [], $pipes); include $x;"),
+        ("by_program_later", "$p = proc_open(['sh', '-c', 'sleep 0.3; ' . $swap], [], $pipes); include $x;"),
+    ] {
+        let (dir, swap) = two_libs(name, &index(command));
+        std::fs::write(dir.join("swap"), swap).expect("write");
+        let serve = Serve::start_with(&dir, &["--workers", "1"]);
+        let between = if name.ends_with("later") { "liblib " } else { "" };
+        assert_eq!(serve.get("/").0, format!("liblib {between}lib2lib2 "), "{name}");
+    }
+}
+
+/// Another process moves the folder: seen once the script asks for it.
+#[cfg(unix)]
+#[test]
+fn clearstatcache_true_has_the_folders_looked_at_again() {
+    let (dir, swap) = two_libs(
+        "cleared",
+        "<?php
+$x = __DIR__ . '/lib/x.php';
+include $x;
+touch(__DIR__ . '/ready');
+for ($i = 0; $i < 1000 && !@readlink(__DIR__ . '/lib'); $i++) usleep(10000);
+clearstatcache(true);
+include $x;",
+    );
+    let serve = Serve::start_with(&dir, &["--workers", "1"]);
+    let mover = std::thread::spawn({
+        let ready = dir.join("ready");
+        move || {
+            let started = Instant::now();
+            while !ready.exists() && started.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(run("sh", &["-c", &swap]).status.success());
+        }
+    });
+    assert_eq!(serve.get("/").0, "liblib lib2lib2 ");
+    mover.join().expect("moved");
+}
+
+/// Only a regular file is one to include: a pipe is not opened (nothing
+/// would ever write to it).
+#[cfg(unix)]
+#[test]
+fn a_pipe_is_not_included() {
+    let dir = site("pipe", &[("index.php", "<?php var_dump(@include __DIR__ . '/pipe.php');")]);
+    assert!(run("mkfifo", &[dir.join("pipe.php").to_str().expect("utf-8")]).status.success());
+    assert_eq!(Serve::start(&dir).get("/").0, "bool(false)\n");
+}
+
 /// `--package-check hash` reads every file for every request; `trust`
 /// looks at no packaged file (an edit isn't seen), and at others as `stat`.
 #[test]

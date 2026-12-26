@@ -177,6 +177,11 @@ pub trait Ctx {
     fn cwd(&self) -> &std::path::Path;
     /// chdir(): the request's working directory is now `dir` (absolute).
     fn set_cwd(&mut self, dir: std::path::PathBuf);
+    /// The script is about to change which folder or link a path leads to
+    /// (rename(), unlink(), rmdir(), clearstatcache(true): where PHP clears
+    /// its realpath cache), so an include looks again. `for_good`: it
+    /// starts a command, which may do so at any time from now on.
+    fn folders_changed(&mut self, _for_good: bool) {}
     /// The name the running builtin was called by (an alias's own name:
     /// gzread, not fread), for its messages.
     fn builtin_name(&self) -> &'static str;

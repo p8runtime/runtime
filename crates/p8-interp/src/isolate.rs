@@ -470,6 +470,7 @@ impl Isolate {
             loader: None,
             included: p8_runtime::fast::HashSet::default(),
             included_order: Vec::new(),
+            folders: crate::folders::Folders::default(),
             ids,
             native_class: None,
             ext_state: HashMap::default(),
@@ -613,6 +614,8 @@ pub struct Context<'i> {
     pub(crate) included: p8_runtime::fast::HashSet<std::path::PathBuf>,
     /// The files run so far, in order (get_included_files).
     pub(crate) included_order: Vec<String>,
+    /// The folders the included files are under.
+    pub(crate) folders: crate::folders::Folders,
     /// Object ids (handles), reused as PHP reuses them.
     pub(crate) ids: Rc<Ids>,
     /// A builtin's arguments while it runs (kept for its capacity).

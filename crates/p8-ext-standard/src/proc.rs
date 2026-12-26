@@ -109,6 +109,7 @@ fn proc_open(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
             let mut c = Command::new(std::ffi::OsStr::from_bytes(program));
             c.args(rest.iter().map(|a| std::ffi::OsStr::from_bytes(a)));
             crate::process::in_request_dir(ctx, &mut c);
+            ctx.folders_changed(true);
             c
         }
         None => crate::process::shell(ctx, command.to_php_string().unwrap_or_else(PhpStr::empty).as_bytes()),

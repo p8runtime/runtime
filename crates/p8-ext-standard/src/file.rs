@@ -964,6 +964,7 @@ fn unlink(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
         ctx.warn(&format!("unlink({p}): Is a directory"));
         return Ok(Value::FALSE);
     }
+    ctx.folders_changed(false);
     let r = std::fs::remove_file(&os);
     Ok(done(ctx, "unlink", &p, r))
 }
@@ -1005,6 +1006,7 @@ fn rmdir(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
         return Ok(done);
     }
     user_stream::clear_stat_cache(ctx);
+    ctx.folders_changed(false);
     let r = std::fs::remove_dir(at(ctx, &p));
     Ok(done(ctx, "rmdir", &p, r))
 }
@@ -1029,6 +1031,7 @@ fn rename(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
         _ => {}
     }
     user_stream::clear_stat_cache(ctx);
+    ctx.folders_changed(false);
     let r = std::fs::rename(at(ctx, &from), at(ctx, &to));
     Ok(done(ctx, "rename", &format!("{from},{to}"), r))
 }
@@ -1331,8 +1334,12 @@ fn umask(_: &mut dyn Ctx, _: &mut [Value]) -> Result<Value, Throw> {
     Ok(Value::int(0o022))
 }
 
-fn clearstatcache(ctx: &mut dyn Ctx, _: &mut [Value]) -> Result<Value, Throw> {
+/// clearstatcache(bool $clear_realpath_cache = false, string $filename = "")
+fn clearstatcache(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
     user_stream::clear_stat_cache(ctx);
+    if arg(args, 0).to_bool() {
+        ctx.folders_changed(false);
+    }
     Ok(Value::NULL)
 }
 
