@@ -288,12 +288,13 @@ impl Context<'_> {
     /// written with.
     fn alias_called(&self, callee: &Value, data: &ClosureData) -> Option<Vec<u8>> {
         let code = data.func.user()?;
+        // (`C::m`, `[$o, 'm']`, or an object, called by its __invoke.)
         let callee = callee.deref();
         let named = match callee.as_array() {
             Some(a) => a.get_int(1)?.deref(),
             None => callee,
         };
-        let name = named.as_str()?.as_bytes();
+        let name = if named.is_object() { &b"__invoke"[..] } else { named.as_str()?.as_bytes() };
         let name = name.rsplit(|&b| b == b':').next().unwrap_or(name).to_ascii_lowercase();
         if code.code.name.as_bytes().eq_ignore_ascii_case(&name) {
             return None;

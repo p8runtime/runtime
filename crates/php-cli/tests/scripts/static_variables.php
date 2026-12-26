@@ -67,6 +67,7 @@ class PC { use PT { f as g; i as j; plain as other; } } class PD extends PC { st
 $p = PC::g(?, 0); echo 'partial of an alias ', PC::f(0, 0), $p(0), PC::g(0, 0), ' ';
 $o = new PC; $q = $o->j(?, 0); echo $o->i(0, 0), $q(0), $o->j(0, 0), ' '; $q = [$o, 'J'](?, 0); echo $q(0), ' ';
 foreach (['other', 'plain'] as $name) { $q = ['PD', $name](?, 2); echo $q(1), ' '; } echo "\n";
+class PI { use PT { i as __invoke; } } $o = new PI; $p = $o(?, 0); echo 'partial of an object ', $o->i(0, 0), $p(0), $o(0, 0), "\n";
 try { PC::g(?); } catch (Error $e) { echo $e->getMessage(), "\n"; }
 $f = function ($hold = false) { static $n = 1; if ($hold) { $GLOBALS['r'] =& $n; } return ++$n; };
 $f(true); $g = clone $f; $h = $f->bindTo(null); $r = 9; echo 'referred to ', $f(), ' ', $g(), ' ', $h(), ' ', $r;
