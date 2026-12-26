@@ -29,7 +29,6 @@ const MOST: usize = 4096;
 const TOO_LONG: usize = 4096;
 
 /// The folders found so far in this request.
-#[derive(Default)]
 pub(crate) struct Folders {
     /// A folder as a path names it, and that folder's real path: each one
     /// exists, is a directory and no link, and so is every folder above it.
@@ -37,9 +36,17 @@ pub(crate) struct Folders {
     real: HashMap<Rc<[u8]>, Rc<[u8]>>,
     /// When the first of them was looked at.
     since: Option<Instant>,
+    /// How long after that all are forgotten (`KEPT`).
+    kept: Duration,
     /// Nothing is remembered from now on: a command the script started may
     /// change any folder at any time.
     off: bool,
+}
+
+impl Default for Folders {
+    fn default() -> Folders {
+        Folders { real: HashMap::default(), since: None, kept: KEPT, off: false }
+    }
 }
 
 impl Folders {
@@ -65,7 +72,7 @@ impl Folders {
         if path.first() != Some(&b'/') || path.len() >= TOO_LONG {
             return None;
         }
-        if self.since.is_some_and(|t| t.elapsed() > KEPT) || self.real.len() >= MOST {
+        if self.since.is_some_and(|t| t.elapsed() > self.kept) || self.real.len() >= MOST {
             self.forget(false);
         }
         let (folder, name) = split(path)?;
@@ -223,7 +230,8 @@ mod tests {
         folders.forget(false);
         assert_eq!(site.finds(folders, "lib/a.php"), None, "a link now");
         assert!(site.finds(folders, "old/a.php").is_some());
-        folders.since = Instant::now().checked_sub(KEPT * 2);
+        folders.kept = Duration::from_millis(20);
+        std::thread::sleep(Duration::from_millis(30));
         std::fs::rename(site.0.join("old"), site.0.join("older")).expect("away");
         symlink("older", site.0.join("old")).expect("link");
         assert_eq!(site.finds(folders, "old/a.php"), None, "looked at too long ago");
