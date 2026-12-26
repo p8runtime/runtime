@@ -40,6 +40,16 @@ pub fn opcache(platform: p8::Platform, ini: &[(String, String)], cli: bool) -> p
     platform.opcache(settings)
 }
 
+/// `--package-check`'s word, for a script's run and for `serve`.
+pub fn package_check(word: &str) -> Option<p8::PackageCheck> {
+    match word {
+        "hash" => Some(p8::PackageCheck::Hash),
+        "stat" => Some(p8::PackageCheck::Stat),
+        "trust" => Some(p8::PackageCheck::Trust),
+        _ => None,
+    }
+}
+
 /// The extensions p8 loads (`server`: with what the built-in web server
 /// adds). A WASI build has no sockets, so it is a PHP built without
 /// mysqli, curl, pdo_mysql, sockets and pdo_pgsql: they are not loaded.

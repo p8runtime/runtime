@@ -14,9 +14,12 @@
 //!   compiled. A file changed since `p8 compile`, a new one and `eval()`'d
 //!   code compile from source, as without a package; with no package (or
 //!   one this p8 cannot use) the whole project does, and stderr says so.
-//!   `--workers N` requests run at once, each on a worker of its own (an
-//!   isolate on its own thread, sharing every compiled file: APS 8); SIGINT
-//!   or SIGTERM stops it once the requests in progress have finished.
+//!   Every request looks at each file it uses, and reads only the ones
+//!   that changed (`--package-check stat`, the default; `hash` reads them
+//!   all, `trust` looks at no packaged file). `--workers N` requests run
+//!   at once, each on a worker of its own (an isolate on its own thread,
+//!   sharing every compiled file: APS 8); SIGINT or SIGTERM stops it once
+//!   the requests in progress have finished.
 //!
 //! A script named `compile` or `serve` runs as `p8 ./compile`, or after
 //! any option (`p8 -f compile`).
@@ -40,7 +43,7 @@ const USAGE: &str = "usage: p8 [--dump] [-l] [--repeat N | --again] [-d name=val
        p8 compile [dir] [--package <file>] [--cli] [--bake <file>]   (every PHP file under dir, default the current directory, compiled into dir/.p8/package, for p8 serve; --package: written there instead; --cli: for `p8 --package <file> <script>` runs instead; --bake: also a copy of p8 that runs scripts with it, implies --cli)
        p8 compile [dir] --native <file> [--native-host <libp8_native.a>]   (also an executable with the package and its functions as machine code, which runs scripts: <file> script.php; implies --cli)
        p8 compile [dir] --native <file> --serve [--native-host <libp8_native.a>]   (the same, for a server: <file> serve [dir], with p8 serve's options)
-       p8 serve [dir] [--listen <addr>:<port>] [--workers N] [-d name=value]...   (dir, default the current directory, served over HTTP from dir/.p8/package; default 127.0.0.1:8000, two workers per core)";
+       p8 serve [dir] [--listen <addr>:<port>] [--workers N] [--package-check hash|stat|trust] [-d name=value]...   (dir, default the current directory, served over HTTP from dir/.p8/package; default 127.0.0.1:8000, two workers per core; a changed file runs its new code at the next request: --package-check says how that is seen, by its size, times and inode (stat, the default), by reading it (hash), or not at all for a packaged file (trust))";
 
 // (Shared with the native executables `p8 compile --native` builds.)
 use php_cli::server::{self, Serve, package_of};
@@ -394,14 +397,7 @@ impl Cli {
                 "--again" => (repeat, again) = (2, true),
                 // php has no long options of these names.
                 "--package" => package = Some(args.next()?),
-                "--package-check" => {
-                    check = match args.next()?.as_str() {
-                        "hash" => p8::PackageCheck::Hash,
-                        "stat" => p8::PackageCheck::Stat,
-                        "trust" => p8::PackageCheck::Trust,
-                        _ => return None,
-                    }
-                }
+                "--package-check" => check = php_cli::package_check(&args.next()?)?,
                 // No php.ini is read anyway.
                 "-n" => {}
                 other if other.starts_with("-d") => setting(&other[2..]),
@@ -521,15 +517,21 @@ mod tests {
         assert_eq!(command(&["compile", "site", "--native", "app", "--serve", "--cli"]), None);
         assert_eq!(command(&["compile", "site", "--native", "app", "--serve", "--bake", "b"]), None);
         let serve = |dir: &str, listen: &str, workers: Option<usize>, ini: &[(&str, &str)]| {
-            Some(Command::Serve(Serve { dir: dir.into(), listen: listen.into(), workers, ini: ini.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect() }))
+            Some(Command::Serve(Serve { dir: dir.into(), listen: listen.into(), workers, check: p8::PackageCheck::Stat, ini: ini.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect() }))
         };
         assert_eq!(command(&["serve"]), serve(".", LISTEN, None, &[]));
         assert_eq!(command(&["serve", "site", "--listen", "0.0.0.0:80"]), serve("site", "0.0.0.0:80", None, &[]));
         assert_eq!(command(&["serve", "--listen", "[::1]:9000", "site"]), serve("site", "[::1]:9000", None, &[]));
         assert_eq!(command(&["serve", "site", "--workers", "3", "-d", "max_execution_time=1", "-dprecision=5"]), serve("site", LISTEN, Some(3), &[("max_execution_time", "1"), ("precision", "5")]));
+        for (word, check) in [("hash", p8::PackageCheck::Hash), ("stat", p8::PackageCheck::Stat), ("trust", p8::PackageCheck::Trust)] {
+            let parsed = command(&["serve", "--package-check", word, "site"]);
+            assert!(matches!(&parsed, Some(Command::Serve(serve)) if serve.check == check && serve.dir == "site"), "{word}: {parsed:?}");
+        }
         assert!(default_workers() >= 2);
         for wrong in [
-            &["compile", "a", "b"][..],
+            &["serve", "--package-check", "mtime"][..],
+            &["serve", "--package-check"],
+            &["compile", "a", "b"],
             &["compile", "--listen", "x:1"],
             &["compile", "--package"],
             &["serve", "--listen"],
