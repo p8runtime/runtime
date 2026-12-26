@@ -54,7 +54,7 @@ function show($label, $read) {
     echo $label, ": ";
     try {
         echo json_encode($read()), "\n";
-    } catch (Error $e) {
+    } catch (Throwable $e) {
         echo get_class($e), " ", $e->getMessage(), ", line ", $e->getLine(), "\n";
     }
 }
@@ -242,6 +242,27 @@ for ($i = 0; $i < 3; $i++) {
             return many(array_pop($o), $plain, 1);
         });
     }
+}
+
+// A lazy object whose first initialization wrote its properties and then
+// failed: still lazy, so each read of one runs the initializer again.
+function lazy($kind) {
+    $runs = 0;
+    $init = function ($o) use (&$runs) {
+        $o->b = new Leaf("written, then failed");
+        throw new Exception("initializer " . ++$runs);
+    };
+    $class = new ReflectionClass(Bare::class);
+    $o = $kind == "proxy" ? $class->newLazyProxy($init) : $class->newLazyGhost($init);
+    try { $class->initializeLazyObject($o); } catch (Exception) {}
+    return $o;
+}
+$bare = new Bare;
+$bare->b = new Leaf("bare");
+chain($bare);
+foreach (["proxy", "ghost"] as $kind) {
+    show("lazy $kind, a pair", fn() => chain(lazy($kind)));
+    show("lazy $kind, one read each", function () use ($kind) { $b = lazy($kind)->b; return $b->c; });
 }
 
 // A copy read out is the reader's own.

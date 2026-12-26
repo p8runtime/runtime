@@ -144,6 +144,10 @@ held by a temporary: [last late][after]7
 thrown from a temporary: [last late]Error from the destructor, line 208
 held by a temporary: [last late][after]7
 thrown from a temporary: [last late]Error from the destructor, line 208
+lazy proxy, a pair: Exception initializer 2, line 253
+lazy proxy, one read each: Exception initializer 2, line 253
+lazy ghost, a pair: Exception initializer 2, line 253
+lazy ghost, one read each: Exception initializer 2, line 253
 a copy: [[1,2,3],[1,2]]
 branches: "leaf+leaf+leaf+leaf+leaf+leaf+leaf+leaf-leaf-"
 a generator: ["firstholder","secondholder","thirdholder"]
