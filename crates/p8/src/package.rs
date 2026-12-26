@@ -292,6 +292,10 @@ impl Package {
         self.check
     }
 
+    pub(crate) fn checked_by(self, check: PackageCheck) -> Package {
+        Package { check, ..self }
+    }
+
     fn record(&self, i: usize) -> Option<Record<'_>> {
         let at = i.checked_mul(RECORD)?;
         let r = self.index.get(at..at + RECORD)?;
