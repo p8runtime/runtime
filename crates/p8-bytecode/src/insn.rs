@@ -470,6 +470,9 @@ fn lower_in(code: &[Instr], pc: usize, consts: &[Frozen], ncv: Reg, classes: &[C
         Instr::This { dst } => enc::this(enc::This { dst: o(dst)? }),
         Instr::FetchProp { dst, obj, name, quiet } => match prop_site(name, nconsts) {
             Some(site) => {
+                if let Some(pair) = prop_pair(code, pc, nconsts, o) {
+                    return Some(pair);
+                }
                 let mode = Opnd::Flag(if quiet { kinds::IS } else { kinds::R });
                 enc::fetch_prop(enc::FetchProp { mode, dst: o(dst)?, obj: if obj == THIS { Opnd::This } else { o(obj)? }, site: Opnd::Imm(site) })
             }
@@ -914,6 +917,25 @@ fn isset_jump(code: &[Instr], pc: usize, o: impl Fn(Reg) -> Option<Opnd>, ko: im
     enc::isset_jump(enc::IssetJump { when: Opnd::Flag(when), var: o(var)?, target: Opnd::Imm(target), key: ko(keys)? })
 }
 
+/// `$a->b->c`, FETCH_PROP_PAIR at `pc`: a FetchProp into a temporary and
+/// the FetchProp of that temporary right after it, which overwrites it or
+/// has it freed by the instruction after. The `Instr`s stay as they are
+/// (each keeps its pc), so the second read, and a jump to it, runs alone.
+/// Not when the first read overwrites its own object: that release comes
+/// before the second read.
+#[inline(always)]
+fn prop_pair(code: &[Instr], pc: usize, nconsts: usize, o: impl Fn(Reg) -> Option<Opnd>) -> Option<Insn> {
+    let Instr::FetchProp { dst: tmp, obj, name, .. } = code[pc] else { return None };
+    let Some(&Instr::FetchProp { dst, obj: of, name: then, .. }) = code.get(pc + 1) else { return None };
+    let last = dst == tmp || matches!(code.get(pc + 2), Some(&Instr::Free { reg }) if reg == tmp);
+    if of != tmp || obj == tmp || !last {
+        return None;
+    }
+    let site = |name: Reg| prop_site(name, nconsts).map(Opnd::Imm);
+    let obj = if obj == THIS { Opnd::This } else { o(obj)? };
+    enc::fetch_prop_pair(enc::FetchPropPair { dst: o(dst)?, obj, tmp: o(tmp)?, site: site(name)?, then: site(then)? })
+}
+
 /// The most Frees one `Op::FreeRun` releases: two in its a and b bytes,
 /// four in its imm.
 pub const FREE_RUN: usize = 6;
@@ -1104,6 +1126,36 @@ mod tests {
             assert_eq!(at(pc).op, Op::P8_ISSET_DIM_REG, "pc {pc}");
         }
         assert_eq!(at(14), Insn { op: Op::P8_ISSET_JUMP_F_KINT, a: 1, b: 3, c: 0, imm: 9 });
+    }
+
+    #[test]
+    fn a_property_of_a_property_becomes_one_read() {
+        use crate::const_operand as c;
+        let read = |dst, obj, name| Instr::FetchProp { dst, obj, name, quiet: false };
+        let code = [
+            // `$this->a->b->c`: the first two; the third overwrites its own object.
+            read(5, THIS, c(3)),
+            read(5, 5, c(4)),
+            read(5, 5, c(6)),
+            // Into another register, the temporary freed after.
+            read(5, 2, c(3)),
+            read(6, 5, c(4)),
+            Instr::Free { reg: 5 },
+            // Not freed; another object; a name in a register.
+            read(5, 2, c(3)),
+            read(6, 5, c(4)),
+            read(5, 2, c(3)),
+            read(5, 1, c(4)),
+            read(5, 2, c(3)),
+            read(5, 5, 1),
+        ];
+        let consts = consts();
+        let at = |pc| lower_at(&code, pc, &consts, 3).unwrap();
+        assert_eq!(at(0), Insn { op: Op::P8_FETCH_PROP_PAIR_THIS, a: 5, b: 5, c: 0, imm: 3 | 4 << 16 });
+        assert_eq!(at(3), Insn { op: Op::P8_FETCH_PROP_PAIR_REG, a: 6, b: 2, c: 5, imm: 3 | 4 << 16 });
+        for pc in [1, 2, 4, 6, 7, 8, 9, 10] {
+            assert_eq!(at(pc).op, Op::P8_FETCH_PROP_R_REG, "pc {pc}");
+        }
     }
 
     #[test]
