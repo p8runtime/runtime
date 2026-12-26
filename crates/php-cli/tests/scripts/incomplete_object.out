@@ -1,26 +1,26 @@
 -- get
 
-Warning: {closure:Standard input code:4}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in Standard input code on line 4
+Warning: {closure:%s:4}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in %s on line 4
 NULL
 -- get missing
 
-Warning: {closure:Standard input code:5}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in Standard input code on line 5
+Warning: {closure:%s:5}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in %s on line 5
 NULL
 -- isset
 
-Warning: {closure:Standard input code:6}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in Standard input code on line 6
+Warning: {closure:%s:6}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in %s on line 6
 bool(false)
 -- empty
 
-Warning: {closure:Standard input code:7}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in Standard input code on line 7
+Warning: {closure:%s:7}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in %s on line 7
 bool(true)
 -- ??
 
-Warning: {closure:Standard input code:8}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in Standard input code on line 8
+Warning: {closure:%s:8}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in %s on line 8
 string(7) "default"
 -- ?->
 
-Warning: {closure:Standard input code:9}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in Standard input code on line 9
+Warning: {closure:%s:9}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in %s on line 9
 NULL
 -- set
 Error: The script tried to modify a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
@@ -34,9 +34,9 @@ Error: The script tried to modify a property on an incomplete object. Please ens
 Error: The script tried to modify a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
 -- dim get
 
-Warning: {closure:Standard input code:15}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in Standard input code on line 15
+Warning: {closure:%s:15}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in %s on line 15
 
-Warning: Trying to access array offset on null in Standard input code on line 15
+Warning: Trying to access array offset on null in %s on line 15
 NULL
 -- dim set
 Error: The script tried to modify a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
@@ -48,11 +48,11 @@ Error: Undefined constant __PHP_Incomplete_Class::X
 Error: Object of type __PHP_Incomplete_Class is not callable
 -- dynamic
 
-Warning: {closure:Standard input code:20}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in Standard input code on line 20
+Warning: {closure:%s:20}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in %s on line 20
 NULL
 -- property_exists
 
-Warning: property_exists(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in Standard input code on line 21
+Warning: property_exists(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in %s on line 21
 bool(false)
 -- is_object
 bool(true)
@@ -109,7 +109,7 @@ string(51) "{"__PHP_Incomplete_Class_Name":"Abc","a":1,"b":[5]}"
 bool(true)
 -- new get
 
-Warning: {closure:Standard input code:33}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "unknown" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in Standard input code on line 33
+Warning: {closure:%s:33}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "unknown" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in %s on line 33
 NULL
 -- new set
 Error: The script tried to modify a property on an incomplete object. Please ensure that the class definition "unknown" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
@@ -125,7 +125,7 @@ object(__PHP_Incomplete_Class)#4 (1) {
 string(14) "O:3:"zzz":0:{}"
 -- nested get
 
-Warning: {closure:Standard input code:39}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in Standard input code on line 39
+Warning: {closure:%s:39}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in %s on line 39
 NULL
 -- nested set
 Error: The script tried to modify a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
