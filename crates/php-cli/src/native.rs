@@ -79,13 +79,13 @@ pub fn run(args: Vec<String>, native: Embedded) -> i32 {
     if server { serve(args, platform) } else { script(args, platform) }
 }
 
-/// `serve [dir] [--listen <addr>:<port>] [--workers N] [-d name=value]...`:
-/// `p8 serve`'s server, on `platform`.
+/// `serve [dir] [--listen <addr>:<port>] [--workers N] [--package-check
+/// hash|stat|trust] [-d name=value]...`: `p8 serve`'s server, on `platform`.
 fn serve(args: Vec<String>, platform: p8::Platform) -> i32 {
     let mut args = args.into_iter();
     let serve = args.next().filter(|word| word == "serve").and_then(|_| crate::server::Serve::parse(args));
     let Some(serve) = serve else {
-        eprintln!("usage: <this executable> serve [dir] [--listen <addr>:<port>] [--workers N] [-d name=value]...");
+        eprintln!("usage: <this executable> serve [dir] [--listen <addr>:<port>] [--workers N] [--package-check hash|stat|trust] [-d name=value]...");
         return 64;
     };
     serve.run(Some(platform))
