@@ -341,10 +341,7 @@ fn dim_set<Key: Kind>(hx: &Hx, var: u32, key: u32) -> Option<bool> {
     let kv = hx.v::<Key>(key);
     Some(if let Some(a) = hx.w[r(var)].as_array() {
         if Key::ID == KSTR {
-            match kv.as_str() {
-                Some(s) => a.get_str_key(s).is_some_and(is_set),
-                None => return None,
-            }
+            a.get_str_key(kv.as_str()?).is_some_and(is_set)
         } else if let Some(i) = kv.as_int() {
             a.get_int(i).is_some_and(is_set)
         } else if Key::ID == REG
@@ -357,10 +354,7 @@ fn dim_set<Key: Kind>(hx: &Hx, var: u32, key: u32) -> Option<bool> {
     } else {
         match isset_elem(&hx.w[..], var as Reg, hx.src::<Key>(key)) {
             Some(set) => set,
-            None => match isset_scalar(&hx.w[r(var)], kv) {
-                Some(set) => set,
-                None => return None,
-            },
+            None => isset_scalar(&hx.w[r(var)], kv)?,
         }
     })
 }
