@@ -639,6 +639,9 @@ pub(crate) fn free_temps(
             Instr::AssignProp { obj, name, val, dst, take: false } if obj != val && name != val && dst != val && dies(val) => {
                 Instr::AssignProp { obj, name, val, dst, take: true }
             }
+            // (A condition nothing reads after its branch.)
+            Instr::JumpIf { cond, target, last: false } if dies(cond) => Instr::JumpIf { cond, target, last: true },
+            Instr::JumpIfNot { cond, target, last: false } if dies(cond) => Instr::JumpIfNot { cond, target, last: true },
             _ => continue,
         };
         *instr = taken;
