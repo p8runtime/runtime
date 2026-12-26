@@ -67,6 +67,13 @@ op APPEND_DIM append_dim out=append_dim_out::<S> var=REG val=REG|K res=USED|UNUS
 /// `__get`, a lazy object, an unset or undeclared property, the entry
 /// filled; `step` runs the same code).
 op FETCH_PROP fetch_prop out=fetch_prop_out::<S> mode=R|IS dst=REG obj=REG|THIS site=IMM16
+/// `tmp = obj->(property site)` with the `dst = tmp->(property then)` after
+/// it, `tmp` read there for the last time (overwritten, or freed next):
+/// `$a->b->c`. Done as one read when both entries answer, past what it
+/// did; else this is the first read alone, and the loop goes on with the
+/// second (what the first's entry does not answer runs out of line on the
+/// operands, `fetch_prop_pair_out`).
+op FETCH_PROP_PAIR fetch_prop_pair out=fetch_prop_pair_out::<S> dst=REG obj=REG|THIS tmp=REG site=IMM16 then=IMM16
 /// `obj->(property site) = val` (`AssignProp`); `dst` = the value when USED.
 /// What the entry does not answer runs out of line on the operands
 /// (`assign_prop_out`: a hook, `__set`, a lazy object, a dynamic
