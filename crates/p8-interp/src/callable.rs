@@ -34,22 +34,48 @@ pub(crate) struct ClosureData {
     /// partial application, not written as a closure: its $this and scope
     /// are the method's (ZEND_ACC_FAKE_CLOSURE, ZEND_PARTIAL).
     pub fake: bool,
-    /// Its `static` variables by index, each a reference to its value or
-    /// undefined until it is first reached; None before the first is. A
-    /// closure written as one has its own, a copy of it (`clone`, bindTo)
-    /// starts from their values then; `$c->call()` and `$c->__invoke(...)`
-    /// run on the same ones. One made of a function or a method has none:
-    /// it runs on the function's.
+    /// Its `static` variables; None before the first is reached, and when
+    /// it has none. A closure written as one has its own, a copy of it
+    /// (`clone`, bindTo) starts from their values then; `$c->call()` runs
+    /// on the same ones. One made of a function or a method has none: it
+    /// runs on the function's.
     pub statics: RefCell<Option<Statics>>,
 }
 
-/// A closure's `static` variables (`ClosureData::statics`).
-pub(crate) type Statics = Rc<RefCell<Vec<Value>>>;
+/// A closure's `static` variables by index, each its value (a reference
+/// once its code has bound it) or undefined until it is first reached.
+pub(crate) struct OwnStatics(pub(crate) RefCell<Vec<Value>>);
+
+/// The same, held by each closure that runs on them.
+pub(crate) type Statics = Rc<OwnStatics>;
+
+impl NativeData for OwnStatics {
+    fn holds(&self, out: &mut Holds) {
+        if let Ok(values) = self.0.try_borrow() {
+            out.values(&*values);
+        }
+    }
+
+    fn release(&self) {
+        let n = self.0.borrow().len();
+        drop(self.0.replace(vec![Value::UNDEF; n]));
+    }
+}
 
 impl ClosureData {
-    /// What a copy of the closure holds.
-    fn copied(&self) -> ClosureData {
-        let own = |v: &Value| if v.is_undef() { Value::UNDEF } else { Value::reference(Rc::new(RefCell::new(v.deref()))) };
+    /// What a copy of the closure holds (zend_create_closure_ex). `call`:
+    /// one made for the one call Closure::call() makes, which runs on the
+    /// closure's own `static` variables; a generator's lives on after it,
+    /// and has a copy.
+    fn copied(&self, call: bool) -> ClosureData {
+        let generator = self.func.user().is_some_and(|f| f.code.is_generator);
+        let statics = if call && !generator {
+            self.own_statics()
+        } else {
+            // (As an array's copy holds its elements: a variable something
+            // else refers to is shared, any other starts from its value.)
+            self.statics.borrow().as_ref().map(|s| Rc::new(OwnStatics(RefCell::new(s.0.borrow().iter().map(p8_runtime::array::dup).collect()))))
+        };
         ClosureData {
             func: self.func.clone(),
             is_static: self.is_static,
@@ -59,7 +85,7 @@ impl ClosureData {
             captured: RefCell::new(self.captured.borrow().clone()),
             trampoline: self.trampoline.clone(),
             fake: self.fake,
-            statics: RefCell::new(self.statics.borrow().as_ref().map(|s| Rc::new(RefCell::new(s.borrow().iter().map(own).collect())))),
+            statics: RefCell::new(statics),
         }
     }
 
@@ -68,7 +94,9 @@ impl ClosureData {
         let mut statics = self.statics.borrow_mut();
         if statics.is_none() && !self.fake {
             let n = self.func.user().map_or(0, |f| f.code.statics);
-            *statics = Some(Rc::new(RefCell::new(vec![Value::UNDEF; usize::from(n)])));
+            if n > 0 {
+                *statics = Some(Rc::new(OwnStatics(RefCell::new(vec![Value::UNDEF; usize::from(n)]))));
+            }
         }
         statics.clone()
     }
@@ -76,7 +104,7 @@ impl ClosureData {
 
 /// `clone $closure`.
 pub(crate) fn clone_data(o: &Object) -> Rc<dyn NativeData> {
-    Rc::new(closure_data(o).expect("a Closure").copied())
+    Rc::new(closure_data(o).expect("a Closure").copied(false))
 }
 
 /// What a Closure runs.
@@ -115,8 +143,6 @@ pub(crate) fn closure_data(o: &Object) -> Option<&ClosureData> {
     o.native::<ClosureData>()
 }
 
-/// (`static` variables another closure runs on too are not listed: each
-/// holder would count what they hold.)
 impl NativeData for ClosureData {
     fn holds(&self, out: &mut Holds) {
         if let Some(this) = &self.this {
@@ -127,10 +153,8 @@ impl NativeData for ClosureData {
         }
         if let Ok(statics) = self.statics.try_borrow()
             && let Some(statics) = &*statics
-            && Rc::strong_count(statics) == 1
-            && let Ok(values) = statics.try_borrow()
         {
-            out.values(&*values);
+            out.shared(statics);
         }
     }
 
@@ -253,7 +277,8 @@ impl Context<'_> {
 
     /// Closure::bind / bindTo: a copy bound to `new_this` and the scope
     /// `scope` names ("static" or none: its own).
-    pub(crate) fn bind(&mut self, closure: &Rc<Object>, new_this: Value, scope: Option<Value>) -> Result<Value, Throw> {
+    /// `call`: for the one call Closure::call() makes.
+    pub(crate) fn bind(&mut self, closure: &Rc<Object>, new_this: Value, scope: Option<Value>, call: bool) -> Result<Value, Throw> {
         let Some(data) = closure_data(closure) else { return Ok(Value::NULL) };
         let this = new_this.into_object().ok();
         // zend_valid_closure_binding: a closure made from a method (or by
@@ -319,7 +344,7 @@ impl Context<'_> {
             scope => scope,
         };
         let called = this.as_ref().map(|t| Rc::clone(&t.class)).or_else(|| scope.clone());
-        Ok(self.new_closure(ClosureData { this, scope, called, ..data.copied() }))
+        Ok(self.new_closure(ClosureData { this, scope, called, ..data.copied(call) }))
     }
 
     /// Closure::fromCallable, and `f(...)`: a Closure calling `callable`.
@@ -330,6 +355,13 @@ impl Context<'_> {
             return Ok(Value::object(o));
         }
         let data = self.callable_data(callable)?;
+        // (A Closure's `__invoke` is the Closure.)
+        if let (ClosureFunc::Method(_, name), Some(o)) = (&data.func, &data.this)
+            && closure_data(o).is_some()
+            && name.as_bytes().ends_with(b"__invoke")
+        {
+            return Ok(Value::object(Rc::clone(o)));
+        }
         Ok(self.new_closure(data))
     }
 

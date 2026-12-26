@@ -41,3 +41,23 @@ Deprecated: Calling static trait method T::up is deprecated, it should only be c
 1
 22 22 called at once
 11u11
+replaces an abstract one 1121
+partial of an alias 112 1i1i2i 3i PD12 overridden 
+Partial application of PC::g() expects exactly 2 arguments, 1 given
+referred to 10 11 12 12 still held 131415
+no longer 343
+cloned while it runs 34
+1111 generator call
+call 1234
+copy of invoke 5565 the closure the closure
+gone
+collected call
+gone
+collected plain
+gone
+collected invoke
+11 12 13 {"q":13} finally
+
+Fatal error: Duplicate declaration of static variable $a in %s(90) : eval()'d code on line 2
+Stack trace:
+#0 {main}

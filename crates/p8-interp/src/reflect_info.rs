@@ -75,7 +75,7 @@ impl Context<'_> {
         for (at, ins) in code.code.iter().enumerate() {
             if let p8_bytecode::Instr::StaticVar { var, index, .. } = ins {
                 let reached = match &own {
-                    Some(own) => own.borrow().get(usize::from(*index)).filter(|v| !v.is_undef()).map(Value::deref),
+                    Some(own) => own.0.borrow().get(usize::from(*index)).filter(|v| !v.is_undef()).map(Value::deref),
                     None => statics.and_then(|s| s.get(index)).map(|cell| cell.borrow().deref()),
                 };
                 let v = match reached {

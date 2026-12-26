@@ -495,7 +495,7 @@ pub(crate) fn enum_try_from(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Val
 fn closure_bind_to(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]) -> Result<Value, Throw> {
     let new_this = args.first().map(Value::deref).unwrap_or(Value::NULL);
     let scope = args.get(1).map(Value::deref);
-    ctx.bind_closure(this, new_this, scope)
+    ctx.bind_closure(this, new_this, scope, false)
 }
 
 /// Closure::bind(Closure $closure, ?object $newThis, object|string|null $newScope = "static")
@@ -505,7 +505,7 @@ fn closure_bind(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
     };
     let new_this = args.get(1).map(Value::deref).unwrap_or(Value::NULL);
     let scope = args.get(2).map(Value::deref);
-    ctx.bind_closure(&closure, new_this, scope)
+    ctx.bind_closure(&closure, new_this, scope, false)
 }
 
 /// Closure::call(object $newThis, mixed ...$args): bound to the object
@@ -516,11 +516,7 @@ fn closure_call(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]) -> Res
         Some(o) => Value::str(o.class.name.clone()),
         None => Value::NULL,
     };
-    let bound = ctx.bind_closure(this, new_this, Some(scope))?;
-    // (On the closure's own `static` variables, not copies.)
-    if let (Some(from), Some(to)) = (crate::callable::closure_data(this), bound.as_object().and_then(|o| crate::callable::closure_data(o))) {
-        to.statics.replace(from.own_statics());
-    }
+    let bound = ctx.bind_closure(this, new_this, Some(scope), true)?;
     let rest = if args.is_empty() { &mut [][..] } else { &mut args[1..] };
     ctx.call(&bound, rest)
 }

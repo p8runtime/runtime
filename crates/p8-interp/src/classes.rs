@@ -520,6 +520,7 @@ impl Context<'_> {
                 if own.contains(&key) {
                     return Ok(());
                 }
+                let mut replaces = false;
                 if let Some(other) = from_trait.get(&key) {
                     // The same trait method reached twice (a trait used
                     // directly and through another trait): no collision.
@@ -531,22 +532,20 @@ impl Context<'_> {
                     if m.is_abstract {
                         return Ok(());
                     }
-                    if methods.get_sym(key).is_some_and(|x| x.is_abstract) {
-                        from_trait.insert(key, t.name.clone());
-                        methods.insert_sym(key, Rc::new(m));
-                        return Ok(());
+                    replaces = methods.get_sym(key).is_some_and(|x| x.is_abstract);
+                    if !replaces {
+                        return Err(c.fatal_at(
+                            format!(
+                                "Trait method {}::{} has not been applied as {name}::{}, because of collision with {}::{}",
+                                text(&t.name),
+                                text(&m.name),
+                                text(&m.name),
+                                text(other),
+                                text(&m.name)
+                            ),
+                            def.line,
+                        ));
                     }
-                    return Err(c.fatal_at(
-                        format!(
-                            "Trait method {}::{} has not been applied as {name}::{}, because of collision with {}::{}",
-                            text(&t.name),
-                            text(&m.name),
-                            text(&m.name),
-                            text(other),
-                            text(&m.name)
-                        ),
-                        def.line,
-                    ));
                 }
                 if m.is_abstract && methods.get_sym(key).is_some_and(|x| !x.is_abstract) {
                     return Ok(());
@@ -556,7 +555,9 @@ impl Context<'_> {
                     m.func = c.copy_code(m.func);
                 }
                 from_trait.insert(key, t.name.clone());
-                trait_order.push(key);
+                if !replaces {
+                    trait_order.push(key);
+                }
                 methods.insert_sym(key, Rc::new(m));
                 Ok(())
             };

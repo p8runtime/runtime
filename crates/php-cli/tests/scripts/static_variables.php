@@ -60,3 +60,31 @@ class Par { use T; } class Chi extends Par { static function up() { return paren
 echo 'fresh copy '; T::up(); eval('class Late { use T; }'); echo Late::up(), "\n";
 foreach ([1, 2] as $_) { (function () { static $a = 1, $b = [2]; $b[] = $a++; echo count($b), $a, ' '; })(); } echo "called at once\n";
 echo implode(array_map(fn($q) => (function () { static $n = 0; return ++$n; })(), [1, 2])), usort($an, function ($a, $b) { static $n = 0; echo 'u', ++$n; return 0; }), "\n";
+trait Need { abstract public static function f(); } trait Have { public static function f() { static $n = 0; return ++$n; } }
+class N1 { use Need, Have; } class N2 { use Need, Have; } class N3 { use Have, Need; } echo 'replaces an abstract one ', N1::f(), N2::f(), N1::f(), N3::f(), "\n";
+trait PT { static function f($a, $b) { static $n = 0; return ++$n; } function i($a, $b) { static $n = 0; return ++$n . __FUNCTION__; } static function plain($a, $b) { return static::class . $a . $b; } }
+class PC { use PT { f as g; i as j; plain as other; } } class PD extends PC { static function plain($a, $b) { return 'overridden'; } }
+$p = PC::g(?, 0); echo 'partial of an alias ', PC::f(0, 0), $p(0), PC::g(0, 0), ' ';
+$o = new PC; $q = $o->j(?, 0); echo $o->i(0, 0), $q(0), $o->j(0, 0), ' '; $q = [$o, 'J'](?, 0); echo $q(0), ' ';
+foreach (['other', 'plain'] as $name) { $q = ['PD', $name](?, 2); echo $q(1), ' '; } echo "\n";
+try { PC::g(?); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+$f = function ($hold = false) { static $n = 1; if ($hold) { $GLOBALS['r'] =& $n; } return ++$n; };
+$f(true); $g = clone $f; $h = $f->bindTo(null); $r = 9; echo 'referred to ', $f(), ' ', $g(), ' ', $h(), ' ', $r;
+unset($r); $g = clone $f; echo ' still held ', $g(), $f(), $h(), "\n";
+$f = function ($hold = false) { static $n = 1; if ($hold) { $GLOBALS['s'] =& $n; } return ++$n; };
+$f(true); unset($s); $g = clone $f; echo 'no longer ', $f(), $f(), $g(), "\n";
+$f = function () { static $n = 0; $n++; $c = clone Closure::getCurrent(); return $n < 3 ? $c() : $n; }; echo 'cloned while it runs ', $f(), $f(), "\n";
+$g = function () { static $n = 0; yield ++$n; }; foreach ([$g->call(new A), $g->call(new A), $g(), $g->call(new A)] as $q) foreach ($q as $v) echo $v; echo " generator call\n";
+$x = function () { static $n = 0; return ++$n; }; echo 'call ', $x->call(new A), $x(), $x->call(new A), $x(), "\n";
+$i = $x->__invoke(...); $j = clone $i; $k = $i->bindTo(new A); echo 'copy of invoke ', $i(), $j(), $x(), $k(), ' ', $i === $x ? 'the closure' : 'another', ' ', Closure::fromCallable([$x, '__invoke']) === $x ? 'the closure' : 'another', "\n";
+class Y { public $g; public $f; function __destruct() { echo "gone\n"; } }
+function cycles($how) {
+    $y = new Y;
+    $f = function ($o = null) { static $k; if ($o) $k = $o; yield 1; yield 2; };
+    if ($how == 'call') { $gen = $f->call($y, $y); $gen->current(); } elseif ($how == 'plain') { $gen = $f($y); $gen->current(); }
+    else { $f = function ($o = null) { static $k; $k = $o; }; $f($y); $gen = $f->__invoke(...); }
+    $y->g = $gen; $y->f = $f;
+}
+foreach (['call', 'plain', 'invoke'] as $how) { cycles($how); echo gc_collect_cycles() > 0 ? 'collected ' : 'kept ', $how, "\n"; }
+function fin($n) { try { if ($n) return; } finally { static $q = 10; echo ++$q, ' '; } } fin(1); fin(0); fin(1); echo json_encode((new ReflectionFunction('fin'))->getStaticVariables()), " finally\n";
+eval('function dup() { static $a = 1; ' . str_repeat("\n static \$a = 1;", 65537) . ' }'); echo "not reached\n";

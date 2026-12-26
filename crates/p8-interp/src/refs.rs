@@ -102,7 +102,7 @@ impl Context<'_> {
         let running = self.frames.last().and_then(|f| f.owner.as_ref().map(|o| (o, f.func.code.is_generator)));
         let made_by = running.and_then(|(o, generator)| if generator { crate::generators::closure_of(o) } else { Some(Rc::clone(o)) });
         if let Some(statics) = made_by.as_deref().and_then(crate::callable::closure_data).and_then(|d| d.own_statics()) {
-            let mut statics = statics.borrow_mut();
+            let mut statics = statics.0.borrow_mut();
             let slot = &mut statics[usize::from(index)];
             let new = slot.is_undef();
             return (make_ref(slot), new);

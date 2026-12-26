@@ -234,8 +234,9 @@ pub trait Ctx {
     /// function name`, …); None when it can.
     fn why_not_callable(&mut self, v: &Value) -> Option<String>;
     /// A copy of a Closure bound to `new_this` (null: unbound) and the
-    /// class scope `scope` names (None: its own).
-    fn bind_closure(&mut self, closure: &Rc<crate::object::Object>, new_this: Value, scope: Option<Value>) -> Result<Value, Throw>;
+    /// class scope `scope` names (None: its own). `call`: for the one call
+    /// Closure::call() makes.
+    fn bind_closure(&mut self, closure: &Rc<crate::object::Object>, new_this: Value, scope: Option<Value>, call: bool) -> Result<Value, Throw>;
     /// Closure::fromCallable: a Closure calling `callable`.
     fn closure_from(&mut self, callable: &Value) -> Result<Value, Throw>;
     /// A new object of class `class` (declared), its constructor not run
