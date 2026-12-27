@@ -69,3 +69,12 @@ u('getValue', fn() => (new ReflectionProperty($o, 'u'))->getValue($o));
 class Now { public $q = 1; }
 $m = @unserialize("O:3:\"Now\":2:{s:4:\"\0*\0z\";i:1;s:6:\"\0Now\0w\";i:2;}");
 u('gone', fn() => $m); u('gone json', fn() => json_encode($m)); u('gone keys', fn() => array_map('bin2hex', array_keys((array) $m))); u('gone read', fn() => $m->z ?? 'none');
+// Two private properties of one name, objects inside objects, and what a refused write leaves.
+class Par { private $s = 7; protected $p = 8; public $u = 9; public $o; } class Chi extends Par { private $s = 1; }
+$mk = fn($x) => unserialize(serialize($x), ['allowed_classes' => false]);
+u('two of a name', fn() => [serialize($mk(new Chi)) === serialize(new Chi), count((array) $mk(new Chi)), $mk(new Par) == $mk(new Chi)]);
+u('nested', function () use ($mk) { $x = new Par; $x->o = [$y = new Chi, $y, new Chi]; return serialize($mk($x)) === serialize($x); });
+u('known again', fn() => get_class(unserialize(serialize($mk(new Chi)))));
+foreach (['write' => fn($o) => $o->u = 1, '++' => fn($o) => $o->u++, '[]' => function ($o) { $o->u[] = 1; }, '??=' => fn($o) => $o->zz ??= 1, 'unset' => function ($o) { unset($o->u); }, 'reference' => function ($o) { $r = &$o->u; }] as $what => $f)
+    u("$what, then the object", function () use ($mk, $f) { $o = $mk(new Par); try { $f($o); } catch (Error $e) { echo $e->getMessage(), "\n"; } return serialize($o) === serialize(new Par); });
+u('first-class callable', fn() => $mk(new Par)->m(...));
