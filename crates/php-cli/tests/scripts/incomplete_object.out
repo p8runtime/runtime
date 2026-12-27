@@ -206,8 +206,6 @@ array(3) {
 -- clone
 bool(true)
 -- query
-
-Deprecated: http_build_query(): Passing an object for argument #1 $data to http_build_query() is deprecated, call get_object_vars() first instead in %s on line 55
 string(46) "__PHP_Incomplete_Class_Name=X&secret=7&p=8&u=9"
 -- is_callable
 Error: The script tried to call a method on an incomplete object. Please ensure that the class definition "Nop" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition

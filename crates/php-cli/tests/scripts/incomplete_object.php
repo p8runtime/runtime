@@ -52,7 +52,7 @@ u('foreach', function () use ($o) { foreach ($o as $k => $v) echo "$k => $v\n"; 
 u('dump', fn() => $o); print_r($o); var_export($o); echo "\n";
 u('compare', fn() => [$o == clone $o, $o == unserialize($s, ['allowed_classes' => false]), $o == unserialize(str_replace('i:7', 'i:6', $s), ['allowed_classes' => false])]);
 u('clone', fn() => serialize(clone $o) === $s);
-u('query', fn() => http_build_query($o));
+u('query', fn() => @http_build_query($o));
 $n = unserialize('O:3:"Nop":0:{}');
 u('is_callable', fn() => is_callable([$n, 'missing']));
 u('is_callable syntax', fn() => is_callable([$n, 'missing'], true));
