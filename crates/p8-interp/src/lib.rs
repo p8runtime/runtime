@@ -774,6 +774,9 @@ impl Context<'_> {
 
     /// Run a file's top-level code; returns the exit status.
     pub fn run_main(&mut self, main: Arc<Function>) -> i32 {
+        if self.isolate.kept.keep {
+            self.isolate.kept.needs_cleanup = true;
+        }
         if let Ok(path) = p8_runtime::os::canonicalize(p8_runtime::cwd::join(&self.cwd, std::path::Path::new(&*main.file))) {
             self.included_order.push(path.to_string_lossy().into_owned());
             self.included.insert(path);
@@ -894,6 +897,12 @@ impl Context<'_> {
             regs = Vec::with_capacity(crate::isolate::FIRST_REGS);
         }
         self.frames.clear();
+        self.const_sites.clear();
+        if self.isolate.kept.keep
+            && !self.isolate.kept.cleanup_closures(&mut self.closures, &self.isolate.unbuilt)
+        {
+            self.isolate.kept.needs_cleanup = true;
+        }
         self.isolate.regs = regs;
         self.out.flush_all();
         self.out.send_head();
@@ -1356,8 +1365,9 @@ impl Context<'_> {
     #[inline(always)]
     fn resolve(&mut self, clo: &Closure, site: u16) -> Result<Callee, Throw> {
         match clo.sites[site as usize].get() {
-            Some(c) => Ok(c.clone()),
-            None => self.resolve_slow(clo, site),
+            Some(Site::User(f)) => Ok(Callee::User(f)),
+            Some(Site::Builtin(i)) => Ok(Callee::Builtin(i as usize)),
+            _ => self.resolve_slow(clo, site),
         }
     }
 
@@ -1387,10 +1397,17 @@ impl Context<'_> {
         let callee = twin.map_or(callee, Callee::Builtin);
         // A user function's closure is made with the first site that calls
         // it: `fast` then finds it at the index this site caches.
-        if let Callee::User(f) = callee {
-            self.closure_at(f);
+        let cached = match callee {
+            Callee::User(f) => {
+                self.closure_at(f);
+                Some(Site::User(f))
+            }
+            Callee::Builtin(i) => u32::try_from(i).ok().map(Site::Builtin),
+        };
+        if cached.is_some() {
+            clo.mark_dirty(DIRTY_SITES);
+            clo.sites[site as usize].set(cached);
         }
-        let _ = clo.sites[site as usize].set(callee.clone());
         Ok(callee)
     }
 
@@ -2094,7 +2111,7 @@ impl Context<'_> {
                         reg!(dst) = Value::reference(cell);
                         // The loop's PropRef finds the slot cached next time.
                         if let (Some(site), Some(o)) = (const_index(c).and_then(|i| clo.props.get(i)), target.as_object()) {
-                            self.remember_prop(site, o, &name);
+                            self.remember_prop(clo, site, o, &name);
                         }
                     }
                     Rare::AssignPropRef => {
@@ -2188,7 +2205,6 @@ impl Context<'_> {
                                     let param = registry.sig(i).and_then(|s| s.params.first()).map(|p| p.name.to_string()).unwrap_or_default();
                                     Some((registry.must_be_ref(i, 0), registry.function(i).name.to_string(), param))
                                 }
-                                _ => None,
                             },
                             _ => {
                                 let callable = match c {
@@ -2544,7 +2560,7 @@ impl Context<'_> {
                     if let (Some(site), Some(o)) = (site, target.as_object())
                         && site.get().class != Rc::as_ptr(&o.class) as usize
                     {
-                        self.remember_prop(site, o, &name);
+                        self.remember_prop(clo, site, o, &name);
                     }
                     reg!(dst) = v;
                 }
@@ -2594,7 +2610,7 @@ impl Context<'_> {
                     if let (Some(site), Some(o)) = (site, target.as_object())
                         && site.get().class != Rc::as_ptr(&o.class) as usize
                     {
-                        self.remember_prop(site, o, &name);
+                        self.remember_prop(clo, site, o, &name);
                     }
                     reg!(dst) = if post { old } else { new };
                 }
@@ -2699,7 +2715,7 @@ impl Context<'_> {
                     regs[base + dst as usize] = r?;
                     // The next write of this name here finds the slot cached.
                     if let (Some(site), Some(o)) = (site, target.as_object()) {
-                        self.remember_prop(site, o, &name);
+                        self.remember_prop(clo, site, o, &name);
                     }
                 }
                 Instr::IssetProp { dst, obj, name } => return self.isset_prop_ops(regs, clo, base, at, (dst, obj, name)),
@@ -2838,7 +2854,7 @@ impl Context<'_> {
         let site = &clo.code.sites[method as usize];
         let m = self.method_frame(&target, Some(site.sym), site.display.as_bytes())?;
         if let Some(o) = target.as_object() {
-            self.remember_method(&clo.methods[method as usize], o, &m);
+            self.remember_clo_method(clo, method as usize, o, &m);
             self.remember_user_method(&clo.methods[method as usize], o, &m);
         }
         self.call_method(regs, m, base + args as usize, argc.into(), (base + dst as usize) as u32, pc)
@@ -2870,7 +2886,7 @@ impl Context<'_> {
         let site = &clo.code.sites[method as usize];
         let m = self.method_frame(&target, Some(site.sym), site.display.as_bytes())?;
         if let Some(o) = target.as_object() {
-            self.remember_method(slot, o, &m);
+            self.remember_clo_method(clo, method as usize, o, &m);
             self.remember_user_method(slot, o, &m);
         }
         self.call_method(regs, m, base + args as usize, argc.into(), (base + dst as usize) as u32, pc)
@@ -2974,7 +2990,7 @@ impl Context<'_> {
             None => {
                 let w = &regs[base..base + func.nregs as usize];
                 let m = self.static_frame(func, class, Some(site.sym), site.display.as_bytes(), w)?;
-                self.remember_static(cache, &target, &m);
+                self.remember_static(clo, method as usize, &target, &m);
                 self.remember_static_user(clo, method as usize, &target, &m);
                 m
             }
@@ -3217,6 +3233,7 @@ impl Context<'_> {
         if let Some(site) = const_index(name_reg).and_then(|i| clo.class_consts.get(i))
             && let Some(((key, keep), scope)) = self.class_const_key(clo, class, &name, w)
         {
+            clo.mark_dirty(DIRTY_CLASS_CONSTS);
             *site.borrow_mut() = ConstSite { key, _keep: keep, scope, value: v.clone() };
         }
         w[dst as usize] = v;
@@ -3532,6 +3549,7 @@ impl Context<'_> {
             && let Some(c) = self.classes.get(&name.sym)
             && clo.class_refs[class as usize].borrow().strong_count() == 0
         {
+            clo.mark_dirty(DIRTY_CLASS_REFS);
             *clo.class_refs[class as usize].borrow_mut() = Rc::downgrade(c);
         }
         Ok(Next::Go(at + 1))
@@ -3554,7 +3572,7 @@ impl Context<'_> {
     pub(crate) fn fetch_const_ops(&mut self, regs: &mut [Value], clo: &Closure, base: usize, at: usize, (dst, site): (Reg, u16)) -> Result<Next, Throw> {
         let s = &clo.code.sites[site as usize];
         let v = match clo.sites[site as usize].get() {
-            Some(Callee::Constant(v)) => v.clone(),
+            Some(Site::Constant(idx)) => self.const_sites[idx as usize].clone(),
             _ => match self.constant_by_key(s.sym).map(|v| (v, s.sym)).or_else(|| s.fallback.as_ref().and_then(|g| self.constant_by_key(g.1).map(|v| (v, g.1)))) {
                 // Deprecated: said on every fetch, so never cached.
                 // A builtin one says what its #[\Deprecated] does.
@@ -3568,7 +3586,11 @@ impl Context<'_> {
                     v
                 }
                 Some((v, _)) => {
-                    let _ = clo.sites[site as usize].set(Callee::Constant(v.clone()));
+                    if let Ok(idx) = u32::try_from(self.const_sites.len()) {
+                        self.const_sites.push(v.clone());
+                        clo.mark_dirty(DIRTY_SITES);
+                        clo.sites[site as usize].set(Some(Site::Constant(idx)));
+                    }
                     v
                 }
                 None => {
@@ -3639,7 +3661,7 @@ impl Context<'_> {
         let v = self.fetch_prop(&target, &name, quiet)?;
         regs[base + dst as usize] = v;
         if let (Some(site), Some(o)) = (site, target.as_object()) {
-            self.remember_prop(site, o, &name);
+            self.remember_prop(clo, site, o, &name);
         }
         Ok(Next::Go(at + 1))
     }
@@ -3729,7 +3751,7 @@ impl Context<'_> {
         if let (Some(site), Some(o)) = (site, target.as_object())
             && site.get().class != Rc::as_ptr(&o.class) as usize
         {
-            self.remember_prop(site, o, &name);
+            self.remember_prop(clo, site, o, &name);
         }
         let w = &mut regs[base..base + nregs];
         if take {
@@ -3856,7 +3878,6 @@ impl Context<'_> {
         let by_ref = match self.resolve(clo, site)? {
             Callee::User(f) => self.codes()[f as usize].param_by_ref(n as usize),
             Callee::Builtin(i) => self.isolate.registry.by_ref(i, n as usize),
-            Callee::Constant(_) => false,
         };
         regs[base + dst as usize] = Value::bool(by_ref);
         Ok(Next::Go(at + 1))
@@ -4397,7 +4418,6 @@ impl Context<'_> {
         let by_ref = match self.resolve(clo, site)? {
             Callee::User(f) => self.codes()[f as usize].param_by_ref(n as usize),
             Callee::Builtin(i) => self.isolate.registry.by_ref(i, n as usize),
-            Callee::Constant(_) => false,
         };
         let w = &mut regs[base..base + clo.code.nregs as usize];
         w[arg as usize] = if by_ref { Value::reference(make_ref(w, var)) } else { self.operand(w, clo, var) };
@@ -5006,7 +5026,6 @@ impl Context<'_> {
                 self.call_builtin(regs, base, i, args, argc.into(), dst)?;
                 Ok(Next::Go(pc))
             }
-            Callee::Constant(_) => unreachable!("a call site resolves to a function"),
         }
     }
 
@@ -5873,6 +5892,7 @@ impl Context<'_> {
         let site = GlobalSite { main: Arc::as_ptr(&main.func.code) as usize, index };
         let sites = clo.globals.get_or_init(|| clo.consts.iter().map(|_| Cell::new(GlobalSite::default())).collect());
         if let Some(entry) = sites.get(usize::from(k)) {
+            clo.mark_dirty(DIRTY_GLOBALS);
             entry.set(site);
         }
     }

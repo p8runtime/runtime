@@ -100,6 +100,7 @@ impl Context<'_> {
 
     pub(crate) fn remember_new(clo: &Closure, i: u16, info: &Rc<NewInfo>) {
         if let Some(site) = clo.news.get(i as usize) {
+            clo.mark_dirty(crate::sites::DIRTY_NEWS);
             *site.borrow_mut() = Rc::downgrade(info);
         }
     }

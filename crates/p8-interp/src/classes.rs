@@ -296,8 +296,8 @@ impl Context<'_> {
         let class = match self.isolate.kept.find(def, &bases) {
             Some(class) => class,
             None => {
-                let class = self.link(def, &bases)?;
-                self.isolate.kept.add_class(def, &file, &bases, &class);
+                let mut class = self.link(def, &bases)?;
+                self.isolate.kept.add_class(def, &file, &bases, &mut class);
                 class
             }
         };

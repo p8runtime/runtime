@@ -680,7 +680,7 @@ fn fetch_prop_miss(w: &mut [Value; WINDOW], clo: &Closure, top: &Frame, dst: u32
     let scope = top.scope.as_ref();
     let v = match cached_prop(entry.get(), o, || scope) {
         Some(v) => v,
-        None if refill_prop(entry, o, &clo.consts[site as usize], scope) => cached_prop(entry.get(), o, || scope)?,
+        None if refill_prop(clo, entry, o, &clo.consts[site as usize], scope) => cached_prop(entry.get(), o, || scope)?,
         None => dynamic_prop(o, &clo.consts[site as usize])?,
     };
     Some(put(&mut w[r(dst)], v))
@@ -722,7 +722,7 @@ pub(crate) fn assign_prop<S: spec::AssignProp>(hx: Hx, args::AssignProp { obj, v
         && (e.plain_write == class || typed_write(e, o, cell, v, hx.reinit))
     {
         store_slot(cell, v.clone())
-    } else if assign_prop_guarded(entry, o, v, &hx.clo.consts[site as usize], hx.top.scope.as_ref(), hx.reinit) {
+    } else if assign_prop_guarded(hx.clo, entry, o, v, &hx.clo.consts[site as usize], hx.top.scope.as_ref(), hx.reinit) {
         // (What it released is not told: the test after is made.)
         true
     } else {
@@ -786,11 +786,11 @@ fn store_through(cell: &std::cell::Cell<Value>, reference: Value) -> bool {
 /// of line: the entry's own class and scope, the common case, never come
 /// here (a typed property's write among them: `typed_write` in the arm).
 #[inline(never)]
-fn assign_prop_guarded(entry: &std::cell::Cell<PropSite>, o: &p8_runtime::object::Object, v: &Value, name: &Value, scope: Option<&Rc<Class>>, reinit: bool) -> bool {
+fn assign_prop_guarded(clo: &Closure, entry: &std::cell::Cell<PropSite>, o: &p8_runtime::object::Object, v: &Value, name: &Value, scope: Option<&Rc<Class>>, reinit: bool) -> bool {
     let at = (scope.map_or(0, |c| Rc::as_ptr(c) as usize), scope.map(|c| &**c));
     let found = match plain_slot(entry.get(), o, at, v, reinit) {
         Some(found) => Some(found),
-        None if refill_prop(entry, o, name, scope) => plain_slot(entry.get(), o, at, v, reinit),
+        None if refill_prop(clo, entry, o, name, scope) => plain_slot(entry.get(), o, at, v, reinit),
         None => None,
     };
     match found {
