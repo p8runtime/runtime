@@ -296,6 +296,16 @@ pub fn locate(ctx: &mut dyn Ctx, func: &str, path: &str) -> Located {
     find(ctx, Some(func), path)
 }
 
+/// Fast O(1) check that the built-in `file://` wrapper has neither been
+/// overridden nor unregistered in this request (allocates nothing when no
+/// stream wrapper state exists).
+pub fn plain_file_is_builtin(ctx: &dyn Ctx) -> bool {
+    let Some(st) = ctx.ext_data_ref(KEY).and_then(|s| s.downcast_ref::<State>()) else {
+        return true;
+    };
+    user_wrapper(st, b"file").is_none() && !st.removed.iter().any(|r| r == b"file")
+}
+
 /// [`locate`] without its warning: what serves a path, to decide by.
 pub fn peek(ctx: &mut dyn Ctx, path: &str) -> Located {
     find(ctx, None, path)
@@ -305,7 +315,7 @@ fn find(ctx: &mut dyn Ctx, func: Option<&str>, path: &str) -> Located {
     let b = path.as_bytes();
     let n = b.iter().take_while(|&&c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.')).count();
     let scheme = (b.get(n) == Some(&b':') && n > 1 && (b[n + 1..].starts_with(b"//") || (n == 4 && b.starts_with(b"data:")))).then(|| &b[..n]);
-    let has_state = ctx.ext_data(KEY).is_some();
+    let has_state = ctx.ext_data_ref(KEY).is_some();
     let mut file_url = false;
     if let Some(scheme) = scheme {
         let lower = scheme.to_ascii_lowercase();
@@ -492,7 +502,7 @@ pub fn adopt(ctx: &mut dyn Ctx, resource: &Value) {
 /// The request's end: the streams still open close (flushed first), the
 /// last opened first, as PHP frees its resources (zend_close_rsrc_list).
 pub fn close_open(ctx: &mut dyn Ctx) -> Result<(), Throw> {
-    let Some(st) = ctx.ext_data(KEY).as_mut().and_then(|s| s.downcast_mut::<State>()) else { return Ok(()) };
+    let Some(st) = ctx.ext_data_mut(KEY).and_then(|s| s.downcast_mut::<State>()) else { return Ok(()) };
     let open = std::mem::take(&mut st.open);
     for o in open.iter().rev().filter_map(Weak::upgrade) {
         free(ctx, &o, &mut [])?;
@@ -1012,7 +1022,7 @@ pub fn url_stat(ctx: &mut dyn Ctx, func: &str, w: &Wrapper, path: &str, flags: i
 
 /// php_clear_stat_cache: the next stat asks again.
 pub fn clear_stat_cache(ctx: &mut dyn Ctx) {
-    if let Some(st) = ctx.ext_data(KEY).as_mut().and_then(|s| s.downcast_mut::<State>()) {
+    if let Some(st) = ctx.ext_data_mut(KEY).and_then(|s| s.downcast_mut::<State>()) {
         st.stat = None;
         st.lstat = None;
     }

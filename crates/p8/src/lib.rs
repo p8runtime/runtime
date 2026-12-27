@@ -28,10 +28,11 @@ use p8_runtime::array::{Key, PhpArray};
 use p8_runtime::ext::{Ctx, Registry};
 use p8_runtime::string::PhpStr;
 use p8_runtime::value::Value;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 mod file_cache;
@@ -103,7 +104,7 @@ impl Platform {
             compiler: Arc::new(Compiler {
                 registry: Arc::new(Registry::new(extensions)),
                 cache: None,
-                let_go: AtomicUsize::new(0),
+                let_go: AtomicU64::new(0),
                 loading: Mutex::default(),
                 files: None,
                 package: None,
@@ -323,7 +324,9 @@ impl Platform {
         if let Some(code) = self.compiler.native {
             inner.set_native(code);
         }
-        Isolate { inner, compiler: Arc::clone(&self.compiler), let_go: 0 }
+        let compiler = Arc::clone(&self.compiler);
+        let loader = Rc::new(Load { compiler: Arc::clone(&compiler), local: RefCell::new(LocalCache::default()) });
+        Isolate { inner, compiler, loader, let_go: 0 }
     }
 
     /// Compile a file's source.
@@ -377,7 +380,7 @@ struct Compiler {
     registry: Arc<Registry>,
     cache: Option<Mutex<HashMap<String, Kept>>>,
     /// How many times `cache` let a program go.
-    let_go: AtomicUsize,
+    let_go: AtomicU64,
     /// The files being loaded now, each with the lock its loader holds
     /// (see `Compiler::file`).
     loading: Mutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -523,7 +526,7 @@ impl Compiler {
     /// A kept program was let go (its file changed): every isolate lets go
     /// of what it made of it (`Isolate::new_context`).
     fn let_go(&self) {
-        self.let_go.fetch_add(1, Ordering::Relaxed);
+        self.let_go.fetch_add(1, Ordering::Release);
     }
 
     /// `file` loaded (from the package, the file cache, or compiled), and
@@ -558,26 +561,45 @@ impl Compiler {
     /// `file` (or it can't be read). `seen`: what the file system just said
     /// of it.
     fn load_file(&self, file: &str, seen: Option<&std::fs::Metadata>) -> Option<Result<Arc<p8_bytecode::Program>, Error>> {
-        let Some(check) = self.check else { return self.file_unread(file).map(Ok) };
+        self.load_file_validated(file, seen, None).map(|r| r.map(|(p, _)| p))
+    }
+
+    /// Like `load_file`, also returning a post-validation cache token for an
+    /// isolate's lock-free `LocalCache` (only when `Stamp::vouches_for` passed
+    /// or `PackageCheck::Trust` served a packaged `Source::Unread` entry).
+    fn load_file_validated(
+        &self,
+        file: &str,
+        seen: Option<&std::fs::Metadata>,
+        precomputed: Option<Stamp>,
+    ) -> Option<Result<LoadedFile, Error>> {
+        let Some(check) = self.check else {
+            let trust = self.package.as_ref().is_some_and(|p| p.check() == PackageCheck::Trust);
+            return self.file_unread(file).map(|p| Ok((p, trust.then_some(LocalValid::TrustUnread))));
+        };
         if check == PackageCheck::Trust
             && let Some(program) = self.file_unread(file)
         {
-            return Some(Ok(program));
+            return Some(Ok((program, Some(LocalValid::TrustUnread))));
         }
-        let stamp = if check == PackageCheck::Hash { None } else { seen.map(Stamp::from).or_else(|| Stamp::of(file)) };
-        if let (Some(cache), Some(_)) = (&self.cache, &stamp)
+        let stamp = if check == PackageCheck::Hash {
+            None
+        } else {
+            precomputed.or_else(|| seen.map(Stamp::from).or_else(|| Stamp::of(file)))
+        };
+        if let (Some(cache), Some(st)) = (&self.cache, stamp)
             && let Some(entry) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(file)
-            && entry.stamp == stamp
+            && entry.stamp == Some(st)
         {
-            return Some(Ok(Arc::clone(&entry.program)));
+            return Some(Ok((Arc::clone(&entry.program), Some(LocalValid::Stat(st)))));
         }
         // (The stamp is older than the source: a change between the two
         // gives the file another one.)
         let taken = std::time::SystemTime::now();
         let source = std::fs::read(file).ok()?;
         READ_HERE.with(|n| n.set(n.get() + 1));
-        let stamp = stamp.filter(|s| s.vouches_for(source.len(), taken));
-        Some(self.file(&source, file, stamp))
+        let vouched = stamp.filter(|s| s.vouches_for(source.len(), taken));
+        Some(self.file(&source, file, vouched).map(|p| (p, vouched.map(LocalValid::Stat))))
     }
 
     /// The program of the file at `file` (a resolved path) when the
@@ -652,38 +674,111 @@ fn load_error(e: Error) -> p8_interp::LoadError {
     p8_interp::LoadError { parse: e.kind == ErrorKind::Parse, message: e.message, line: e.line }
 }
 
+/// How an entry in a worker's lock-free `LocalCache` is validated on hit.
+#[derive(Clone, Copy)]
+enum LocalValid {
+    /// Settled filesystem stamp that passed `Stamp::vouches_for`: hit only
+    /// when the current stat matches byte-for-byte.
+    Stat(Stamp),
+    /// Packaged `Source::Unread` entry under effective `PackageCheck::Trust`.
+    TrustUnread,
+}
+
+type LoadedFile = (Arc<p8_bytecode::Program>, Option<LocalValid>);
+
+const LOCAL_CACHE_MOST: usize = 4096;
+
+#[derive(Default)]
+struct LocalCache {
+    epoch: u64,
+    entries: p8_runtime::fast::HashMap<Box<str>, (LocalValid, Arc<p8_bytecode::Program>)>,
+}
+
 /// What compiles the files a context's script includes.
-struct Load(Arc<Compiler>);
+struct Load {
+    compiler: Arc<Compiler>,
+    local: RefCell<LocalCache>,
+}
 
 impl p8_interp::Loader for Load {
     fn load(&self, source: &[u8], file: &str) -> Result<Arc<p8_bytecode::Program>, p8_interp::LoadError> {
-        self.0.file(source, file, None).map_err(load_error)
+        self.compiler.file(source, file, None).map_err(load_error)
     }
 
     fn code_cache(&self) -> Option<Arc<dyn p8_runtime::opcache::CodeCache>> {
-        self.0.opcache.as_ref()?;
-        Some(Arc::clone(&self.0) as Arc<dyn p8_runtime::opcache::CodeCache>)
+        self.compiler.opcache.as_ref()?;
+        Some(Arc::clone(&self.compiler) as Arc<dyn p8_runtime::opcache::CodeCache>)
     }
 
     fn loads_files(&self) -> bool {
-        self.0.loads_files()
+        self.compiler.loads_files()
     }
 
     fn load_file(&self, file: &str, seen: Option<&std::fs::Metadata>) -> Option<Result<Arc<p8_bytecode::Program>, p8_interp::LoadError>> {
-        Some(self.0.load_file(file, seen)?.map_err(load_error))
+        let use_local = self.compiler.opcache.as_ref().is_none_or(|o| !o.settings.started()) && self.compiler.check != Some(PackageCheck::Hash);
+        if !use_local {
+            return Some(self.compiler.load_file(file, seen)?.map_err(load_error));
+        }
+        let epoch = self.compiler.let_go.load(Ordering::Acquire);
+        let mut precomputed = None;
+        {
+            let mut local = self.local.borrow_mut();
+            if local.epoch != epoch {
+                local.entries.clear();
+                local.epoch = epoch;
+            }
+            if let Some((valid, program)) = local.entries.get(file) {
+                match *valid {
+                    LocalValid::TrustUnread => return Some(Ok(Arc::clone(program))),
+                    LocalValid::Stat(s) => {
+                        let st = seen.map(Stamp::from).or_else(|| Stamp::of(file));
+                        precomputed = st;
+                        if st == Some(s) {
+                            return Some(Ok(Arc::clone(program)));
+                        }
+                    }
+                }
+            }
+        }
+        match self.compiler.load_file_validated(file, seen, precomputed) {
+            None => {
+                self.local.borrow_mut().entries.remove(file);
+                None
+            }
+            Some(Ok((program, Some(valid)))) => {
+                if self.compiler.let_go.load(Ordering::Acquire) == epoch {
+                    let mut local = self.local.borrow_mut();
+                    if local.epoch == epoch {
+                        if local.entries.len() >= LOCAL_CACHE_MOST && !local.entries.contains_key(file) {
+                            local.entries.clear();
+                        }
+                        local.entries.insert(Box::from(file), (valid, Arc::clone(&program)));
+                    }
+                }
+                Some(Ok(program))
+            }
+            Some(Ok((program, None))) => {
+                self.local.borrow_mut().entries.remove(file);
+                Some(Ok(program))
+            }
+            Some(Err(e)) => {
+                self.local.borrow_mut().entries.remove(file);
+                Some(Err(load_error(e)))
+            }
+        }
     }
 
     fn load_eval(&self, code: &[u8], file: &str) -> Result<Arc<p8_bytecode::Program>, p8_interp::LoadError> {
         let source = [b"<?php ".as_slice(), code].concat();
-        match compile(&self.0.registry, &source, file, true) {
+        match compile(&self.compiler.registry, &source, file, true) {
             Ok(program) => Ok(program),
             Err(e) => Err(p8_interp::LoadError { parse: e.kind == ErrorKind::Parse, message: e.message, line: e.line }),
         }
     }
 
     fn load_partial(&self, source: &[u8], file: &str, name: &[u8], class: Option<&[u8]>, is_static: bool) -> Result<Arc<p8_bytecode::Function>, p8_interp::LoadError> {
-        self.0.partials.fetch_add(1, Ordering::Relaxed);
-        let program = compile(&self.0.registry, source, file, false).map_err(|e| p8_interp::LoadError { parse: e.kind == ErrorKind::Parse, message: e.message, line: e.line })?;
+        self.compiler.partials.fetch_add(1, Ordering::Relaxed);
+        let program = compile(&self.compiler.registry, source, file, false).map_err(|e| p8_interp::LoadError { parse: e.kind == ErrorKind::Parse, message: e.message, line: e.line })?;
         // A program just compiled is held only here: its one closure is
         // taken out of it and given the partial application's name.
         let unshared = || p8_interp::LoadError { parse: false, message: "partial application: the closure's code is shared".into(), line: 0 };
@@ -772,8 +867,10 @@ pub enum ErrorKind {
 pub struct Isolate {
     inner: p8_interp::Isolate,
     compiler: Arc<Compiler>,
+    /// Persistent per-isolate loader holding the lock-free `LocalCache`.
+    loader: Rc<Load>,
     /// `Compiler::let_go` when it last did too.
-    let_go: usize,
+    let_go: u64,
 }
 
 impl Isolate {
@@ -811,13 +908,13 @@ impl Isolate {
     /// isolate until it is dropped, which ends the request.
     pub fn new_context<'i>(&'i mut self, host: &'i mut dyn Host) -> Context<'i> {
         self.compiler.begin_request();
-        let let_go = self.compiler.let_go.load(Ordering::Relaxed);
+        let let_go = self.compiler.let_go.load(Ordering::Acquire);
         if self.let_go != let_go {
             self.let_go = let_go;
             self.inner.forget_code();
         }
         let mut inner = self.inner.new_context(host);
-        inner.set_loader(Rc::new(Load(Arc::clone(&self.compiler))));
+        inner.set_loader(Rc::clone(&self.loader) as Rc<dyn p8_interp::Loader>);
         Context { inner, warnings: Vec::new() }
     }
 }

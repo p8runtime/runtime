@@ -334,6 +334,7 @@ fn change_owner(ctx: &mut dyn Ctx, args: &mut [Value], func: &str, group: bool, 
         return Ok(Value::bool(user_stream::url_op(ctx, func, &w, "stream_metadata", &mut call, Value::NULL)?));
     }
     user_stream::clear_stat_cache(ctx);
+    ctx.folders_changed(false);
     let id = if group { id_of(ctx, func, &arg(args, 1), "/etc/group", "gid") } else { id_of(ctx, func, &arg(args, 1), "/etc/passwd", "uid") };
     let Some(id) = id else { return Ok(Value::FALSE) };
     let (uid, gid) = if group { (None, Some(id)) } else { (Some(id), None) };

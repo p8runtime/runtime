@@ -12,6 +12,7 @@
 
 use p8_runtime::fast::HashMap;
 use p8_runtime::os::{OsStrExt, OsStringExt};
+use std::borrow::Cow;
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -58,31 +59,49 @@ impl Folders {
         self.off |= for_good;
     }
 
+    /// Clear entries between requests while keeping bucket capacity (shrinking
+    /// only if oversized) so the next request verifies directories fresh.
+    pub(crate) fn reset_for_reuse(&mut self) {
+        self.real.clear();
+        if self.real.capacity() > MOST {
+            self.real.shrink_to(MOST);
+        }
+        self.since = None;
+        self.off = false;
+    }
+
     /// The regular file at `path`, by its real path, and what the file
     /// system says of it now. None: to be resolved in full.
     ///
     /// On Linux only, where realpath(3) gives a name back as the path spells
     /// it: macOS gives the spelling the folder has (`Lib.php` for `lib.php`),
     /// and WASI's paths start at the folders it was given.
-    pub(crate) fn file(&mut self, path: &Path) -> Option<(PathBuf, Metadata)> {
+    pub(crate) fn file<'a>(&mut self, path: &'a Path) -> Option<(Cow<'a, Path>, Metadata)> {
         if !cfg!(target_os = "linux") || self.off {
             return None;
         }
-        let path = path.as_os_str().as_bytes();
-        if path.first() != Some(&b'/') || path.len() >= TOO_LONG {
+        let bytes = path.as_os_str().as_bytes();
+        if bytes.first() != Some(&b'/') || bytes.len() >= TOO_LONG {
             return None;
         }
         if self.since.is_some_and(|t| t.elapsed() > self.kept) || self.real.len() >= MOST {
             self.forget(false);
         }
-        let (folder, name) = split(path)?;
+        let (folder, name) = split(bytes)?;
         if matches!(name, b"" | b"." | b"..") {
             return None;
         }
-        let file = joined(&self.folder(folder)?, name);
+        let resolved_folder = self.folder(folder)?;
+        if *resolved_folder == *folder {
+            // Folder is already canonical and `path == [folder, "/", name]`:
+            // stat directly with zero allocations.
+            let meta = std::fs::symlink_metadata(path).ok()?;
+            return meta.is_file().then_some((Cow::Borrowed(path), meta));
+        }
+        let file = joined(&resolved_folder, name);
         let file = PathBuf::from(std::ffi::OsString::from_vec(file));
         let meta = std::fs::symlink_metadata(&file).ok()?;
-        meta.is_file().then_some((file, meta))
+        meta.is_file().then_some((Cow::Owned(file), meta))
     }
 
     /// The real path of the folder `path` names (absolute, or empty for the
@@ -157,7 +176,8 @@ mod tests {
         }
 
         fn finds(&self, folders: &mut Folders, path: &str) -> Option<String> {
-            let (file, meta) = folders.file(Path::new(&format!("{}/{path}", self.0.display())))?;
+            let full = format!("{}/{path}", self.0.display());
+            let (file, meta) = folders.file(Path::new(&full))?;
             assert!(meta.is_file());
             Some(file.strip_prefix(&self.0).expect("in the site").display().to_string())
         }

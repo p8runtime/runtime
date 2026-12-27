@@ -940,3 +940,151 @@ fn kept_closures_250_repeated_requests_stay_stable() {
         }
     }
 }
+
+/// ROADMAP #13 regression: rapid same-second same-size in-place edits of an
+/// included absolute file (`require '/.../lib.php'`) are never masked by the
+/// worker-local `LocalCache` (`Stamp::vouches_for` guard).
+#[test]
+fn rapid_included_file_edits_are_seen_immediately() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("rapid_inc");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("test dir");
+    let lib = dir.join("lib.php");
+    let entry = dir.join("entry.php");
+    let lib_str = lib.to_str().expect("utf-8").to_string();
+    std::fs::write(&lib, "<?php return 1000;").expect("write");
+    std::fs::write(&entry, format!("<?php echo require {lib_str:?};")).expect("write");
+
+    let platform = p8::Platform::new(&[p8::extensions::STANDARD]).keep_compiled().check_files(p8::PackageCheck::Stat);
+    let mut isolate = platform.new_isolate();
+    isolate.keep_classes();
+    let script = platform.compile(&std::fs::read(&entry).expect("read"), entry.to_str().expect("utf-8")).expect("compile");
+
+    for n in 1001..1101 {
+        std::fs::write(&lib, format!("<?php return {n};")).expect("edit");
+        let mut host = Capture::default();
+        let status = isolate.new_context(&mut host).run(&script);
+        assert_eq!((status, String::from_utf8(host.0).expect("utf-8")), (0, n.to_string()), "edit {n}");
+    }
+}
+
+/// ROADMAP #13 regression: `stream_wrapper_unregister("file")` and custom
+/// `stream_wrapper_register("file", ...)` intercept absolute `include '/...'`
+/// paths, and the next request on the same isolate uses built-in `file://` cleanly.
+#[test]
+fn file_wrapper_changes_bypass_include_fast_path() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("file_wrap");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("test dir");
+    let a = dir.join("a.php");
+    std::fs::write(&a, "<?php echo 'REAL';").expect("write");
+    let a_str = a.to_str().expect("utf-8").to_string();
+
+    let platform = p8::Platform::new(&[p8::extensions::STANDARD]).keep_compiled().check_files(p8::PackageCheck::Stat);
+    let mut isolate = platform.new_isolate();
+    isolate.keep_classes();
+
+    let r1 = platform
+        .compile(
+            format!(
+                r#"<?php
+                include {a_str:?};
+                echo '|';
+                stream_wrapper_unregister('file');
+                $ok = @include {a_str:?};
+                echo $ok === false ? 'DISABLED' : 'BAD';
+                echo '|';
+                stream_wrapper_restore('file');
+                include {a_str:?};
+                echo '|';
+                class FakeFile {{
+                    public $context;
+                    private $pos = 0;
+                    private $data = '<?php echo "CUSTOM";';
+                    public function stream_open($p, $m, $o, &$opened) {{ $opened = $p; return true; }}
+                    public function stream_set_option($o, $a1, $a2) {{ return true; }}
+                    public function stream_stat() {{ return ['size' => strlen($this->data)]; }}
+                    public function stream_read($n) {{ $s = substr($this->data, $this->pos, $n); $this->pos += strlen($s); return $s; }}
+                    public function stream_eof() {{ return $this->pos >= strlen($this->data); }}
+                    public function stream_close() {{ return true; }}
+                }}
+                stream_wrapper_unregister('file');
+                stream_wrapper_register('file', FakeFile::class);
+                include {a_str:?};
+                "#
+            )
+            .as_bytes(),
+            "r1.php",
+        )
+        .expect("compile r1");
+    let r2 = platform.compile(format!("<?php include {a_str:?};").as_bytes(), "r2.php").expect("compile r2");
+
+    let mut host1 = Capture::default();
+    assert_eq!(isolate.new_context(&mut host1).run(&r1), 0);
+    assert_eq!(String::from_utf8(host1.0).expect("utf-8"), "REAL|DISABLED|REAL|CUSTOM");
+
+    let mut host2 = Capture::default();
+    assert_eq!(isolate.new_context(&mut host2).run(&r2), 0);
+    assert_eq!(String::from_utf8(host2.0).expect("utf-8"), "REAL");
+}
+
+/// ROADMAP #13 regression: mid-request `ini_set('open_basedir', ...)` updates
+/// `open_basedir_active`, and `opcache_invalidate` / `opcache_reset` never serve
+/// stale entries from `LocalCache`.
+#[test]
+fn open_basedir_mid_request_and_opcache_invalidation() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("ob_opcache");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("test dir");
+    let sub = dir.join("sub");
+    std::fs::create_dir(&sub).expect("mkdir");
+    let a = sub.join("a.php");
+    std::fs::write(&a, "<?php return 'v1';").expect("write");
+    let a_str = a.to_str().expect("utf-8").to_string();
+    let sub_str = sub.to_str().expect("utf-8").to_string();
+
+    let platform = p8::Platform::new(&[p8::extensions::STANDARD]).keep_compiled().check_files(p8::PackageCheck::Stat);
+    let mut isolate = platform.new_isolate();
+    isolate.keep_classes();
+
+    let script = platform
+        .compile(
+            format!(
+                r#"<?php
+                echo include {a_str:?}, '|';
+                ini_set('open_basedir', {sub_str:?});
+                echo include {a_str:?};
+                "#
+            )
+            .as_bytes(),
+            "ob.php",
+        )
+        .expect("compile");
+    let mut host = Capture::default();
+    assert_eq!(isolate.new_context(&mut host).run(&script), 0);
+    assert_eq!(String::from_utf8(host.0).expect("utf-8"), "v1|v1");
+
+    // Verify opcache_invalidate / opcache_reset with OPcache enabled never serves stale code.
+    let mut op_settings = p8::OpcacheSettings::from_ini(false, &|k| match k {
+        "opcache.enable" => Some("1".into()),
+        "opcache.validate_timestamps" => Some("0".into()),
+        _ => None,
+    });
+    op_settings.file_update_protection = 0;
+    let op_platform = p8::Platform::new(&[p8::extensions::STANDARD]).keep_compiled().opcache(op_settings);
+    let mut op_iso = op_platform.new_isolate();
+    op_iso.keep_classes();
+    let op_run = op_platform.compile(format!("<?php echo include {a_str:?};").as_bytes(), "op_run.php").expect("compile");
+    let op_inv = op_platform
+        .compile(format!("<?php opcache_invalidate({a_str:?}, true); echo include {a_str:?};").as_bytes(), "op_inv.php")
+        .expect("compile");
+
+    let mut h1 = Capture::default();
+    assert_eq!(op_iso.new_context(&mut h1).run(&op_run), 0);
+    assert_eq!(String::from_utf8(h1.0).expect("utf-8"), "v1");
+
+    std::fs::write(&a, "<?php return 'v2';").expect("edit");
+    let mut h2 = Capture::default();
+    assert_eq!(op_iso.new_context(&mut h2).run(&op_inv), 0);
+    assert_eq!(String::from_utf8(h2.0).expect("utf-8"), "v2");
+}

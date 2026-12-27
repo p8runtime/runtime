@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// its size; one that then gives it its old modification time back still
 /// changes its ctime, which no program can set; a file put in its place is
 /// another inode.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Stamp {
     device: u64,
     inode: u64,

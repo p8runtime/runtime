@@ -11,6 +11,7 @@ use p8_runtime::ext::{Ctx, Throw};
 use p8_runtime::user_stream::{self, Located};
 use p8_runtime::string::PhpStr;
 use p8_runtime::value::Value;
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -66,7 +67,68 @@ impl Context<'_> {
         current: &str,
     ) -> Result<Option<Result<Arc<Program>, ()>>, Throw> {
         let name = name.to_php_string().unwrap_or_else(PhpStr::empty);
-        let shown = String::from_utf8_lossy(name.as_bytes()).into_owned();
+        let bytes = name.as_bytes();
+        // Fast path for ordinary absolute filesystem includes (`require __DIR__ . '/...'`):
+        // avoids `include_path` INI lookup, `String` lossy conversion, and
+        // `user_stream::locate` when the built-in `file://` wrapper is untouched.
+        if bytes.first() == Some(&b'/')
+            && user_stream::plain_file_is_builtin(self)
+            && let Ok(abs) = std::str::from_utf8(bytes)
+        {
+            let path = Path::new(abs);
+            let fast_found = if !self.open_basedir_active { self.folders.file(path) } else { None };
+            if let Some((real_cow, seen)) = fast_found {
+                if kind.once() && self.included.contains(real_cow.as_ref()) {
+                    return Ok(None);
+                }
+                let loads = self.loader.as_ref().is_some_and(|l| l.loads_files());
+                match real_cow {
+                    Cow::Borrowed(p) => {
+                        if loads
+                            && let Some(loader) = self.loader.clone()
+                            && let Some(program) = loader.load_file(abs, Some(&seen))
+                        {
+                            return self.declare_loaded(p.to_path_buf(), abs, program).map(|p| Some(Ok(p)));
+                        }
+                        if let Ok(source) = std::fs::read(p) {
+                            return self.compile_included(p.to_path_buf(), abs, &source).map(|p| Some(Ok(p)));
+                        }
+                    }
+                    Cow::Owned(real) => {
+                        let file_str = real.to_string_lossy().into_owned();
+                        if loads
+                            && let Some(loader) = self.loader.clone()
+                            && let Some(program) = loader.load_file(&file_str, Some(&seen))
+                        {
+                            return self.declare_loaded(real, &file_str, program).map(|p| Some(Ok(p)));
+                        }
+                        if let Ok(source) = std::fs::read(&real) {
+                            return self.compile_included(real, &file_str, &source).map(|p| Some(Ok(p)));
+                        }
+                    }
+                }
+            } else if path.is_file() {
+                let real = p8_runtime::os::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+                if kind.once() && self.included.contains(&real) {
+                    return Ok(None);
+                }
+                let file_str = real.to_string_lossy().into_owned();
+                if self.loader.as_ref().is_some_and(|l| l.loads_files())
+                    && let Some(loader) = self.loader.clone()
+                    && let Some(program) = loader.load_file(&file_str, None)
+                {
+                    return self.declare_loaded(real, &file_str, program).map(|p| Some(Ok(p)));
+                }
+                if let Ok(source) = std::fs::read(path) {
+                    return self.compile_included(real, &file_str, &source).map(|p| Some(Ok(p)));
+                }
+            }
+            let verb = kind.name();
+            let include_path = self.include_path();
+            self.warn(format!("{verb}({abs}): Failed to open stream: No such file or directory"));
+            return self.include_failed(kind, abs, &include_path);
+        }
+        let shown = String::from_utf8_lossy(bytes).into_owned();
         let include_path = self.include_path();
         let verb = kind.name();
         if !name.is_empty() {
@@ -97,7 +159,7 @@ impl Context<'_> {
             }
             let file = real.to_string_lossy().into_owned();
             if let Some(program) = loader.load_file(&file, found.seen.as_ref()) {
-                return self.declare_loaded(real, file, program).map(|p| Some(Ok(p)));
+                return self.declare_loaded(real, &file, program).map(|p| Some(Ok(p)));
             }
         }
         let source = found.and_then(|f| std::fs::read(&f.path).ok().map(|s| (f, s)));
@@ -116,7 +178,7 @@ impl Context<'_> {
         // The file is known by its resolved path (__FILE__, __DIR__), as PHP
         // opens it, not as the include named it.
         let file = real.to_string_lossy().into_owned();
-        self.compile_included(real, file, &source).map(|p| Some(Ok(p)))
+        self.compile_included(real, &file, &source).map(|p| Some(Ok(p)))
     }
 
     /// opcache_compile_file(): the file found as include finds it, compiled
@@ -196,36 +258,36 @@ impl Context<'_> {
         }
         // A file that does not compile leaves the stream to go unclosed, as
         // PHP's close finds the exception pending.
-        let program = self.compile_included(real, file, &source)?;
+        let program = self.compile_included(real, &file, &source)?;
         user_stream::close(self, &mut stream)?;
         Ok(Some(Ok(program)))
     }
 
     /// An included file's code compiled and declared, the file counted as
     /// included under `file`.
-    fn compile_included(&mut self, real: PathBuf, file: String, source: &[u8]) -> Result<Arc<Program>, Throw> {
+    fn compile_included(&mut self, real: PathBuf, file: &str, source: &[u8]) -> Result<Arc<Program>, Throw> {
         let loader = match &self.loader {
             Some(l) => Rc::clone(l),
             None => {
-                self.included_order.push(file.clone());
+                self.included_order.push(file.to_string());
                 self.included.insert(real);
                 return Err(self.throw("Error", format!("Failed opening required '{file}' (no compiler)")));
             }
         };
-        let program = loader.load(source, &file);
+        let program = loader.load(source, file);
         self.declare_loaded(real, file, program)
     }
 
     /// What the loader made of an included file declared, the file counted
     /// as included under `file`.
-    fn declare_loaded(&mut self, real: PathBuf, file: String, program: Result<Arc<Program>, LoadError>) -> Result<Arc<Program>, Throw> {
-        self.included_order.push(file.clone());
+    fn declare_loaded(&mut self, real: PathBuf, file: &str, program: Result<Arc<Program>, LoadError>) -> Result<Arc<Program>, Throw> {
+        self.included_order.push(file.to_string());
         self.included.insert(real);
         let program = match program {
             Ok(p) => p,
             // A ParseError the includer can catch (PHP 7+).
-            Err(e) if e.parse => return Err(Throw::Error { class: "ParseError", message: e.message, file: Rc::from(file.as_str()), line: e.line, props: Vec::new() }),
-            Err(e) => return Err(Throw::Fatal { message: e.message, file: Rc::from(file.as_str()), line: e.line }),
+            Err(e) if e.parse => return Err(Throw::Error { class: "ParseError", message: e.message, file: Rc::from(file), line: e.line, props: Vec::new() }),
+            Err(e) => return Err(Throw::Fatal { message: e.message, file: Rc::from(file), line: e.line }),
         };
         self.declare_included(program)
     }
@@ -239,7 +301,9 @@ impl Context<'_> {
                 return Err(Throw::Fatal { message, file: Rc::from(&*f.file), line: f.line });
             }
         }
-        self.early_bind(&program.classes, Some(Rc::from(&*program.main.file)))?;
+        if !program.classes.is_empty() {
+            self.early_bind(&program.classes, Some(Rc::from(&*program.main.file)))?;
+        }
         Ok(program)
     }
 }
@@ -267,11 +331,11 @@ impl Context<'_> {
     /// way ([`crate::folders`]). Not under open_basedir, which PHP keeps no
     /// resolved paths under either.
     fn find_included(&mut self, name: &str, include_path: &str, current: &str) -> Option<Found> {
-        let limited = Ctx::ini_get(self, b"open_basedir").is_some_and(|v| !v.to_php_string().is_none_or(|s| s.is_empty()));
+        let limited = self.open_basedir_active;
         let folders = &mut self.folders;
         candidates(name, include_path, current, &self.cwd, |path| {
-            if !limited && let Some((path, seen)) = folders.file(&path) {
-                return Some(Found { path, seen: Some(seen) });
+            if !limited && let Some((real, seen)) = folders.file(&path) {
+                return Some(Found { path: real.into_owned(), seen: Some(seen) });
             }
             path.is_file().then_some(Found { path, seen: None })
         })
