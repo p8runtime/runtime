@@ -175,6 +175,11 @@ fn the_compile_errors_of_a_coalesce_assignment_are_phps() {
         ("in_array(1, [1], true)['x'] ??= 1;", BUILTIN),
         ("implode('', [])->x ??= 1;", BUILTIN),
         ("min(1, 2)->x ??= 1;", BUILTIN),
+        ("defined('MISSING')[0] ??= 1;", BUILTIN),
+        ("sprintf('%s', 'a')[0] ??= 1;", BUILTIN),
+        ("sprintf('%d', 1)[0] ??= 1;", BUILTIN),
+        ("printf('hi')[0] ??= 1;", BUILTIN),
+        ("printf('%s', 'a')[0] ??= 1;", BUILTIN),
         ("\"abc\"[0] ??= 1;", "Cannot use temporary expression in write context"),
     ] {
         let (status, out) = request(&platform, &mut isolate, &format!("<?php {code} echo 'ran';"));

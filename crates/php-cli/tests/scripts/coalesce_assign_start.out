@@ -16,3 +16,6 @@ TypeError: array_pop(): Argument #1 ($array) must be of type array, null given
 e1.5double s1.5double enullNULL snullNULL e"5"string s"5"string etrueboolean strueboolean e1.5double s1.5double efalseboolean sfalseboolean 
 {"lm":[{"k":"v"}]}
 {"w":3}
+1|[]
+7|[]|{"N\\SB":7}
+1

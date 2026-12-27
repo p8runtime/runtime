@@ -28,3 +28,11 @@ $a = new A; $a[1.5] ??= 1; $a[null] ??= 1; $a['5'] ??= 1; $a[true] ??= 1; $a[+'1
 function g() { $b = []; $i = 0; $b['l' . 'm'][$i++][yield 1] ??= yield 2; return $b; }
 $g = g(); $g->current(); $g->send('k'); $g->send('v'); echo json_encode($g->getReturn()), "\n";
 $b = []; $b[match (true) { default => (function () { $q = []; return $q['z'] ??= 'w'; })() }] ??= 3; echo json_encode($b), "\n";
+
+// Variable class name on static property: read resolves $c before the key, write resolves $c again.
+class SA { public static $a = [SB::class => 1]; public static $u = []; }
+class SB { public static $a = []; public static $u = []; }
+$c = SA::class; echo ($c::$a[$c = SB::class] ??= 7), '|', json_encode(SB::$a), "\n";
+$c = SA::class; echo ($c::$u[$c = SB::class] ??= 7), '|', json_encode(SA::$u), '|', json_encode(SB::$u), "\n";
+// Non-specialized defined()/sprintf() forms still compile in write context.
+$x = 'MISSING'; @(\defined($x)[0] ??= 1); @(\defined('A::B')[0] ??= 1); echo (\sprintf('%x', 1)[0] ??= 'z'), "\n";

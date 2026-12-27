@@ -4650,7 +4650,7 @@ impl<'src> Compiler<'src> {
     /// nothing can be written into (zend_try_compile_special_func, and the
     /// functions with a frameless handler for as many arguments). The name
     /// a namespace may have a function of its own for is a call; so are the
-    /// forms special for some arguments only (sprintf's, array_map's).
+    /// forms special for some arguments only (defined, sprintf, printf).
     fn is_opcode_call(&self, func: &Expr, args: &[p8_syntax::ast::Arg]) -> bool {
         let Expr::Variable { name, .. } = func else { return false };
         if !self.is_builtin(func) || args.iter().any(|a| a.unpack || a.name.is_some()) {
@@ -4658,10 +4658,46 @@ impl<'src> Compiler<'src> {
         }
         let (full, fallback) = self.ns_name(self.text(*name), &self.use_functions, true);
         let n = args.len();
+        let special_sprintf = || -> bool {
+            let Some(Frozen::Str(fmt)) = args.first().and_then(|a| self.literal(&a.value)) else { return false };
+            let b = fmt.as_bytes();
+            if b.len() >= 256 {
+                return false;
+            }
+            let (mut i, mut placeholders) = (0, 0usize);
+            while i < b.len() {
+                if b[i] == b'%' {
+                    i += 1;
+                    if i == b.len() {
+                        return false;
+                    }
+                    match b[i] {
+                        b's' | b'd' => placeholders += 1,
+                        b'%' => {}
+                        _ => return false,
+                    }
+                }
+                i += 1;
+            }
+            placeholders == n - 1
+        };
         fallback.is_none()
             && match full.to_ascii_lowercase().as_slice() {
                 b"strlen" | b"is_null" | b"is_bool" | b"is_int" | b"is_float" | b"is_string" | b"is_array" | b"is_object" | b"is_resource" | b"is_scalar" | b"boolval" | b"intval" | b"floatval" | b"strval"
-                | b"count" | b"sizeof" | b"gettype" | b"is_numeric" | b"dechex" | b"strtolower" | b"strtoupper" => n == 1,
+                | b"count" | b"sizeof" | b"gettype" | b"is_numeric" | b"dechex" | b"strtolower" | b"strtoupper" | b"clone" => n == 1,
+                b"defined" => {
+                    n == 1
+                        && match self.literal(&args[0].value) {
+                            Some(Frozen::Str(s)) => !s.as_bytes().iter().any(|&b| b == b'\\' || b == b':'),
+                            Some(Frozen::Int(_) | Frozen::Float(_) | Frozen::Bool(_) | Frozen::Null) => true,
+                            _ => false,
+                        }
+                }
+                b"sprintf" => n >= 1 && special_sprintf(),
+                b"printf" => {
+                    (n == 1 && matches!(self.literal(&args[0].value), Some(Frozen::Str(fmt)) if !fmt.as_bytes().contains(&b'%')))
+                        || (n >= 1 && special_sprintf())
+                }
                 b"func_num_args" | b"func_get_args" | b"get_called_class" => n == 0,
                 b"get_class" => n <= 1,
                 b"trim" | b"ltrim" | b"rtrim" | b"implode" | b"dirname" | b"class_exists" => n == 1 || n == 2,
@@ -4748,6 +4784,18 @@ impl<'src> Compiler<'src> {
                 &kept_start
             }
             Expr::ClassConstFetch { class: c, constant, span } => {
+                // For `$c::$a[key] ??= v`, PHP reads `$c` before evaluating `key`
+                // for the initial read, while the write resolves `$c` again.
+                let read_class = if !steps.is_empty() && !self.is_word(c) && matches!(c, Expr::Variable { .. }) {
+                    let dst = f.temp();
+                    let r = self.expr_to(f, c, Some(dst))?;
+                    if r != dst {
+                        f.emit(Instr::Move { dst, src: r });
+                    }
+                    Some(Expr::Znode { reg: dst as u32, once: false, span: c.span() })
+                } else {
+                    None
+                };
                 class = if self.is_word(c) { None } else { self.keep(f, c)? };
                 let constant = match constant {
                     Expr::IndirectVariable { name: n, span } => {
@@ -4757,16 +4805,20 @@ impl<'src> Compiler<'src> {
                     other => *other,
                 };
                 kept_start = Expr::ClassConstFetch { class: class.as_ref().unwrap_or(c), constant, span: *span };
-                return self.coalesce_path(f, &kept_start, &steps, value, None);
+                if let Some(rc) = read_class.as_ref() {
+                    let read_start = Expr::ClassConstFetch { class: rc, constant, span: *span };
+                    return self.coalesce_path(f, &read_start, &kept_start, &steps, value, None);
+                }
+                return self.coalesce_path(f, &kept_start, &kept_start, &steps, value, None);
             }
             other => other,
         };
-        self.coalesce_path(f, start, &steps, value, refused)
+        self.coalesce_path(f, start, start, &steps, value, refused)
     }
 
     /// `coalesce_assign` from its start on; `steps`: the last first;
     /// `refused`: the start, when nothing can be written into it.
-    fn coalesce_path(&mut self, f: &mut FnBuilder, start: &Expr, steps: &[&Expr], value: &Expr, refused: Option<Span>) -> Result<Reg> {
+    fn coalesce_path(&mut self, f: &mut FnBuilder, read_start: &Expr, write_start: &Expr, steps: &[&Expr], value: &Expr, refused: Option<Span>) -> Result<Reg> {
         let mut path = Vec::with_capacity(steps.len());
         for step in steps.iter().rev() {
             let kept = match step {
@@ -4778,19 +4830,20 @@ impl<'src> Compiler<'src> {
             };
             path.push((*step, kept));
         }
-        with_path(start, &path, &mut |var| {
-            let current = self.quiet(f, var)?;
-            let dst = f.temp();
-            let set = f.emit(Instr::JumpIfSet { src: current, dst, target: 0 });
-            let val = self.expr(f, value)?;
-            if let Some(span) = refused {
-                return Err(CompileError { message: "Cannot use result of built-in function in write context".into(), line: self.line(span) });
-            }
+        let current = with_path(read_start, &path, &mut |var| self.quiet(f, var))?;
+        let dst = f.temp();
+        let set = f.emit(Instr::JumpIfSet { src: current, dst, target: 0 });
+        let val = self.expr(f, value)?;
+        if let Some(span) = refused {
+            return Err(CompileError { message: "Cannot use result of built-in function in write context".into(), line: self.line(span) });
+        }
+        with_path(write_start, &path, &mut |var| {
             self.assign_from(f, var, val)?;
-            f.emit(Instr::Move { dst, src: val });
-            f.patch(set, f.here());
-            Ok(dst)
-        })
+            Ok(0)
+        })?;
+        f.emit(Instr::Move { dst, src: val });
+        f.patch(set, f.here());
+        Ok(dst)
     }
 
     /// A name written as it is (a property's, a class's, a constant's).
