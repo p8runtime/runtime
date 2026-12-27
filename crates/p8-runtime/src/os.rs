@@ -128,9 +128,11 @@ mod wasi {
         fn size(&self) -> u64;
         fn atime(&self) -> i64;
         fn mtime(&self) -> i64;
+        fn mtime_nsec(&self) -> i64;
         /// The status change time: std gives none on WASI; the modification
         /// time stands in.
         fn ctime(&self) -> i64;
+        fn ctime_nsec(&self) -> i64;
         /// No st_blksize: PHP's -1 (as `u64::MAX`, cast back to -1).
         fn blksize(&self) -> u64;
         /// No st_blocks: PHP's -1 (as `u64::MAX`, cast back to -1).
@@ -181,8 +183,14 @@ mod wasi {
         fn mtime(&self) -> i64 {
             secs(self.modified())
         }
+        fn mtime_nsec(&self) -> i64 {
+            self.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| i64::from(d.subsec_nanos()))
+        }
         fn ctime(&self) -> i64 {
             secs(self.modified())
+        }
+        fn ctime_nsec(&self) -> i64 {
+            self.mtime_nsec()
         }
         fn blksize(&self) -> u64 {
             u64::MAX

@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 /// The layout's version: change it when the layout changes in a way the
 /// key (see the file cache) would not notice.
-pub const FORMAT: u32 = 34;
+pub const FORMAT: u32 = 36;
 
 /// How deeply nested arrays and closures may be read (each level is a
 /// native stack frame).
@@ -543,7 +543,7 @@ record!(Program { main, functions, classes });
 // back, nothing is lowered again.
 record!(Function {
     name, sym, ret_type, strict, classes, class, is_static, params, returns_ref, code, insns, lines, consts, ncv, nregs, frees_temps, cv_names, sites, file, required, line,
-    handlers, decls, is_generator, eval, own_location, lambdas, bound, silences, arg_vars, meta, partials, compile_diags,
+    handlers, decls, is_generator, eval, own_location, statics, lambdas, bound, silences, arg_vars, meta, partials, compile_diags,
 } unstored { native } if one_insn_per_instruction);
 
 /// The loop reads `insns[pc]` and `step` reads `code[pc]`: one of each per pc.

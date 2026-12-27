@@ -43,6 +43,10 @@ impl Context<'_> {
         let mut out = PhpArray::new();
         // The code (whether or not its closure has been made: reading it
         // makes none), and a Closure object's captured values.
+        let own = match callee {
+            Callee::Closure(o) => closure_data(o).and_then(|d| d.own_statics()),
+            _ => None,
+        };
         let (code, captured) = match callee {
             Callee::Function(name) => {
                 match self.sym_of(name.as_bytes()).and_then(|key| self.functions.get(&key)) {
@@ -70,8 +74,12 @@ impl Context<'_> {
         let statics = self.statics.get(&(Arc::as_ptr(code) as usize)).map(|s| &s.cells);
         for (at, ins) in code.code.iter().enumerate() {
             if let p8_bytecode::Instr::StaticVar { var, index, .. } = ins {
-                let v = match statics.and_then(|s| s.get(index)) {
-                    Some(cell) => cell.borrow().deref(),
+                let reached = match &own {
+                    Some(own) => own.0.borrow().get(usize::from(*index)).filter(|v| !v.is_undef()).map(Value::deref),
+                    None => statics.and_then(|s| s.get(index)).map(|cell| cell.borrow().deref()),
+                };
+                let v = match reached {
+                    Some(v) => v,
                     // Not run yet: a constant initializer's value, as PHP shows it.
                     None => match (code.code.get(at + 1), code.code.get(at + 2)) {
                         (Some(p8_bytecode::Instr::Assign { var: v, src }), _) if v == var && let Some(k) = p8_bytecode::const_index(*src) => {
