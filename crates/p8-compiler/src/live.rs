@@ -393,9 +393,12 @@ impl Frame<'_> {
                 w!(var, src);
             }
             RefDim { var, root, keys, n, .. } => {
-                u!(var, root);
+                // (`var` is written, never read: in a temporary, the object
+                // an earlier expression left there goes before the keys'.)
+                u!(root);
                 o.uses |= self.range(keys, n as usize);
-                w!(var, root);
+                w!(root);
+                def!(var);
             }
             DimSetRef { root, keys, n, src, .. } => {
                 u!(root, src);
@@ -497,6 +500,13 @@ impl Frame<'_> {
                         RareOp::IssetStatic | RareOp::CallableArgByRef => {
                             u!(y, c);
                             defp!(a);
+                        }
+                        // The reference goes to `a`, which is not read (as
+                        // RefDim's `var`).
+                        RareOp::PropRef | RareOp::StaticRef => {
+                            u!(y, c);
+                            w!(y, c);
+                            def!(a);
                         }
                         RareOp::Partial => {
                             let n = self.partials.get(class as usize).map_or(0, |p| p.args.len());

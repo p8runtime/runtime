@@ -10,3 +10,19 @@ reference: Dw
 bound: Dw
 append: Dw
 two: Dww
+$r = &$o->p[(new T("p"))->id]; tp. tp. tp.
+$r = &$o->p[$k][(new T("p"))->id]; tp. tp. tp.
+$r = &$o->p[(string)new T("p")]; tp. tp. tp.
+$r = &$o->p[(new T("p"))->id][]; tp. tp. tp.
+$r = &$z[$k][(new T("p"))->id]; tp. tp. tp.
+$r = &S::$q[(new T("p"))->id]; tp. tp. tp.
+$o->p[$k][(new T("p"))->id] = 1; tp. tp. tp.
+unset($o->p[$k][(new T("p"))->id]); tp. tp. tp.
+$r = &o($o)->p[k("x")]; tok. tok. tok.
+$r = &o($o)->s; to. to. to.
+$r = &S::$s; t. t. t.
+by($o->p[(new T("p"))->id]); tpc. tpc. tpc.
+by($z[$k][k("x")]); tkc. tkc. tkc.
+by(S::$q[k("x")]); tkc. tkc. tkc.
+by(o($o)->s); toc. toc. toc.
+foreach (o($o)->p as &$v) {} to. to. to.
