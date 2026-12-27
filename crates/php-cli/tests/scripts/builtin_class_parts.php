@@ -38,3 +38,31 @@ foreach ([0, 1, 2, 3, 1] as $n) $at($n);
 $st->next(); echo $st->key(), $st->current()->n, "\n"; $st->next(); $at(1); echo $st->key(), "\n";
 show(fn() => (new SplObjectStorage)->seek(0));
 foreach (new LimitIterator($st, 1, 1) as $k => $v) echo $k, $v->n, "\n";
+
+// Members keep the class that declares them, what they share, and their types.
+class P1 extends ArrayObject { private $x = 1; function a() { return $this->x; } function setA($v) { $this->x = $v; } }
+class P2 extends P1 { private $x = 2; function b() { return $this->x; } }
+class O1 extends SplObjectStorage { private $x = 1; public $p; public $q; function a() { return $this->x; } function setA($v) { $this->x = $v; } }
+class O2 extends O1 { private $x = 2; function b() { return $this->x; } }
+class L1 extends SplQueue { private $x = 1; public $p; public $q; function a() { return $this->x; } function setA($v) { $this->x = $v; } }
+class L2 extends L1 { private $x = 2; function b() { return $this->x; } }
+foreach (['P2', 'O2', 'L2'] as $c) {
+    $o = new $c; $o->setA(7); @$o->p = 1; @$o->q = &$o->p;
+    $s = serialize($o); echo str_replace("\0", '~', $s), "\n";
+    $u = @unserialize($s); echo $c, ' ', $u->a(), ' ', $u->b(); $u->p = 5; echo ' ', $u->q;
+    $u = new $c; @$u->__unserialize($o->__serialize()); echo ' ', $u->a(), ' ', $u->b(); $u->p = 5; echo ' ', $u->q, ' ', $o->q, "\n";
+}
+class Typed extends ArrayObject { public int $i = 1; public ?float $f = null; }
+class TypedStorage extends SplObjectStorage { public int $i = 1; public ?float $f = null; }
+foreach (['Typed', 'TypedStorage'] as $c) foreach ([['i' => 3, 'f' => 2], ['i' => 'x'], ['i' => '4'], ['f' => []]] as $m) {
+    show(function () use ($c, $m) { $o = new $c; $o->__unserialize($c === 'Typed' ? [0, [], $m, null] : [[], $m]); var_dump($o->i, $o->f); });
+}
+
+// Hooks of an abstract property and an inherited one, and what is no PropertyHookType.
+abstract class Ab { abstract public int $z { get; set; } } class Child extends H {} class Over extends H { public $one { get => 3; } }
+foreach ([['Ab', 'z'], ['Child', 'one'], ['Over', 'one'], ['Child', 'both']] as [$c, $n]) {
+    $p = new ReflectionProperty($c, $n); $g = $p->getHook(PropertyHookType::Get);
+    echo $c, ' ', $p->class, ' ', $g->class, ' ', $g->getName(), ' ', json_encode([$p->hasHook(PropertyHookType::Get), $p->hasHook(PropertyHookType::Set), $g->isAbstract()]), "\n";
+}
+enum Other: string { case Get = 'get'; }
+foreach (['get', null, Other::Get, new H] as $not) foreach (['hasHook', 'getHook'] as $m) show(fn() => (new ReflectionProperty('H', 'one'))->$m($not));

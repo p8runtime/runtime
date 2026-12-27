@@ -391,7 +391,7 @@ fn ao_magic_unserialize(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]
     } else {
         return Err(ctx.throw("InvalidArgumentException", "Passed variable is not an array or object".into()));
     }
-    spl_restore_members(ctx, this, ao_base(this).to_ascii_lowercase().as_bytes(), &members);
+    spl_restore_members(ctx, this, ao_base(this).to_ascii_lowercase().as_bytes(), &members)?;
     if let Some(name) = iterator.as_str() {
         let shown = String::from_utf8_lossy(name.as_bytes()).into_owned();
         let bad = |why: &str| format!("Cannot deserialize ArrayObject with iterator class '{shown}'; {why}");
@@ -800,7 +800,7 @@ fn os_unserialize(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]) -> R
     u.seek(u.at() + 2);
     let Some(members) = u.value(ctx)?.ok().and_then(|v| v.into_array().ok()) else { return Err(bad(ctx, u.at())) };
     u.finish(ctx)?;
-    spl_restore_members(ctx, this, b"splobjectstorage", &members);
+    spl_restore_members(ctx, this, b"splobjectstorage", &members)?;
     Ok(Value::NULL)
 }
 
@@ -834,7 +834,7 @@ fn os_magic_unserialize(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]
         };
         os_attach_to(this, Rc::clone(o), pair[1].clone());
     }
-    spl_restore_members(ctx, this, b"splobjectstorage", &members);
+    spl_restore_members(ctx, this, b"splobjectstorage", &members)?;
     Ok(Value::NULL)
 }
 
@@ -1074,39 +1074,38 @@ fn spl_members(o: &Object, own: &[u8]) -> PhpArray {
             Visibility::Protected => [b"\0*\0".as_slice(), p.name.as_bytes()].concat(),
             Visibility::Private => [b"\0".as_slice(), p.declaring_name.as_bytes(), b"\0", p.name.as_bytes()].concat(),
         };
-        out.insert(Key::from_string(PhpStr::new(key)), slots[i].deref());
+        out.insert(Key::from_string(PhpStr::new(key)), p8_runtime::array::dup(&slots[i]));
     }
     drop(slots);
     for (k, v) in o.dynamic().iter() {
-        out.insert(k, v.deref());
+        out.insert(k, p8_runtime::array::dup(v));
     }
     out
 }
 
-/// Restores __serialize's members: a declared property by its name (the
-/// mangling dropped), anything else as a dynamic one (deprecated, as any
-/// new dynamic property, where the class does not allow them).
-fn spl_restore_members(ctx: &mut dyn Ctx, o: &Object, own: &[u8], members: &PhpArray) {
+/// Restores __serialize's members (object_properties_load): a declared
+/// property as unserialize() sets it, anything else as a dynamic one
+/// (deprecated, as any new dynamic property, where the class does not
+/// allow them). One shared with something else stays shared.
+fn spl_restore_members(ctx: &mut dyn Ctx, o: &Object, own: &[u8], members: &PhpArray) -> Result<(), Throw> {
     for (k, v) in members.iter() {
         let raw = match &k {
             Key::Str(s) => s.as_bytes().to_vec(),
             Key::Int(i) => i.to_string().into_bytes(),
         };
-        let name = match raw.strip_prefix(b"\0") {
-            Some(rest) => rest.iter().position(|&b| b == 0).map_or(rest.to_vec(), |at| rest[at + 1..].to_vec()),
-            None => raw,
-        };
-        match o.class.properties.iter().position(|p| p.name.as_bytes() == name.as_slice() && p.declaring.as_slice() != own) {
-            Some(i) => o.slots()[i].set(v.deref()),
-            None => {
+        let v = p8_runtime::array::dup(v);
+        match crate::serial::declared_slot(&o.class, &raw) {
+            (Some(i), _) if o.class.properties[i].declaring.as_slice() != own => crate::serial::set_slot(ctx, o, i, v)?,
+            (_, name) => {
                 if o.class.flags & p8_runtime::object::CLASS_ALLOW_DYNAMIC == 0 && !o.dynamic().contains_key(&k) {
                     let class = String::from_utf8_lossy(o.class.name.as_bytes()).into_owned();
-                    ctx.deprecated(&format!("Creation of dynamic property {class}::${} is deprecated", String::from_utf8_lossy(&name)));
+                    ctx.deprecated(&format!("Creation of dynamic property {class}::${} is deprecated", String::from_utf8_lossy(name)));
                 }
-                o.dynamic_mut().insert(k, v.deref());
+                o.dynamic_mut().insert(k, v);
             }
         }
     }
+    Ok(())
 }
 
 /// SplDoublyLinkedList::serialize(): "i:<flags>;" then ":" and each
@@ -1171,7 +1170,7 @@ fn dll_magic_unserialize(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value
     };
     set(this, "flags", Value::int(flags));
     put_dll(this, list.values().map(Value::deref).collect());
-    spl_restore_members(ctx, this, b"spldoublylinkedlist", &members);
+    spl_restore_members(ctx, this, b"spldoublylinkedlist", &members)?;
     Ok(Value::NULL)
 }
 
