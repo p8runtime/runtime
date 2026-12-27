@@ -51,6 +51,13 @@ op FETCH_DIM fetch_dim out=fetch_dim_out::<S> mode=R|IS|EMPTY dst=REG arr=REG ke
 /// ArrayAccess object, a string's offset) runs out of line on the operands
 /// (`isset_dim_out`; `step` runs the same code).
 op ISSET_DIM isset_dim out=isset_dim_out::<S> dst=REG var=REG key=REG|KINT|KSTR
+/// `isset(var[key])` with the JUMP_COND of it after it, which reads the
+/// answer for the last time (`JumpIf`'s `last`): jump to `target` when it
+/// is true (T) / false (F), else past the JUMP_COND; the answer is written
+/// nowhere (its register holds nothing that a write would release). The
+/// rest is ISSET_DIM's, which writes it
+/// (`isset_jump_out`): the loop goes on with the JUMP_COND.
+op ISSET_JUMP isset_jump out=isset_jump_out when=T|F var=REG target=IMM key=REG|KINT|KSTR
 /// `var[key] = val`, one dimension (`AssignDim`); `dst` = the value when USED.
 /// The rest (an ArrayAccess object, a string offset, a conversion's
 /// warning) runs out of line on the operands (`assign_dim_out`; `step`

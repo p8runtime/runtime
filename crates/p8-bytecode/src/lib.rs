@@ -206,8 +206,13 @@ pub enum Instr {
     JumpIdentical { a: Reg, b: Reg, target: u32 },
     JumpNotIdentical { a: Reg, b: Reg, target: u32 },
     Jump { target: u32 },
-    JumpIf { cond: Reg, target: u32 },
-    JumpIfNot { cond: Reg, target: u32 },
+    /// Jump when `cond` is true (`JumpIfNot`: false). `last`: `cond` is
+    /// the temporary the IssetDim right before this answers into, nothing
+    /// reads it after this, wherever it goes on, and it holds nothing to
+    /// release going into the IssetDim (the compiler's liveness pass sets
+    /// it): the answer need not be written (ISSET_JUMP).
+    JumpIf { cond: Reg, target: u32, last: bool },
+    JumpIfNot { cond: Reg, target: u32, last: bool },
     /// `a ?? b`: if `src` is set and not null, dst = it and jump
     JumpIfSet { src: Reg, dst: Reg, target: u32 },
     /// An empty array; `n` elements are about to be pushed onto it (a
@@ -505,6 +510,9 @@ pub enum Rare {
     /// method "C::m" in b, looked up as zend_ast_evaluate does (no
     /// __callStatic, never the caller's `$this`).
     ConstCallable,
+    /// Resolve `class` (validating a dynamic class operand and running
+    /// autoloaders) before later subexpressions run (ZEND_FETCH_CLASS).
+    ResolveClass,
     /// A call of a builtin PHP compiles to an opcode
     /// (zend_try_compile_special_func), when the name resolves to it at
     /// compile time: the arguments evaluated into c registers from b (as a

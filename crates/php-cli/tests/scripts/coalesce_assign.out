@@ -1,0 +1,86 @@
+++: => [1,["v"]]
+++, set: => [1,["w"]]
+--, used by the value: => [0,[0]]
+call: ka k1 => {"a":1}
+call, null there: ka k1 => {"a":1}
+concatenation: => {"ax":"y"}
+assignment: ka => [{"a":"b"},"b"]
+constant: => {"8":1,"AA":2}
+float: k1.5 [Implicit conversion from float 1.5 to int loses precision] [Implicit conversion from float 1.5 to int loses precision] => {"1":1}
+null and bool: kNULL [Using null as an array offset is deprecated, use an empty string instead] [Using null as an array offset is deprecated, use an empty string instead] k1 => {"":1,"1":2}
+object: ~1 TypeError: Cannot access offset of type S on array
+array: karray TypeError: Cannot access offset of type array on array
+element of itself: => {"x":"y","y":3}
+its element changes: => {"x":"z","y":"z"}
+variable: => {"5":5}
+variable by a call: => {"7":7}
+variable, then a change: => [1,{"1":["v"]}]
+a change, then the variable: => [1,[{"1":"v"}]]
+variable, unset: [Using null as an array offset is deprecated, use an empty string instead] [Undefined variable $y] [Using null as an array offset is deprecated, use an empty string instead] => {"":1}
+variable, made a reference: => [{"z":1},"z"]
+variable, a reference before: => [{"z":"z"},"z"]
+worked out, its variable unset: => [{"a!":1},false]
+inside each other: k1 k2 k3 => [{"1":3},{"2":3},1]
+inside each other, set: k1 k2 k6 => [{"1":"x","y":6},{"2":"y","1":6},1]
+in a key, its array too: ki kj kl km => {"i":"j","l":"m","j":"m"}
+nested: ka kb k3 => {"a":{"b":3}}
+nested, set: ka kb => {"a":{"b":0}}
+literal and ++: => [3,{"x":["v"],"1":{"y":{"2":"w"}}}]
+the array changes in the key: => {"k":"there"}
+the array changes in the value: ka Error: Cannot use a scalar value as an array
+the array is replaced: ka kb => {"n":1,"a":{"b":1}}
+a copy: k0 => [[],[[]]]
+property: => [1,{"p":["v"],"q":null,"o":null}]
+its name: kq k1 => {"p":[],"q":1,"o":null}
+its name and a key: kq ka kb k1 => {"p":[],"q":{"a":{"b":1}},"o":null}
+property of a property: ko kq k1 => {"p":[],"q":null,"o":{"p":[],"q":1,"o":null}}
+through an element: => [2,[{"p":{"1":"w"},"q":"v","o":null}]]
+dynamic: kn => {"n":1}
+the object changes: kq => [true,true]
+magic: km isset(m) k1 set(m) km isset(m) get(m) => 1
+$this: kq => [1,{"p":["v"],"q":2,"o":null}]
+static: ka kb k1 => [1,{"0":"v","a":{"b":1}}]
+static, class by a call: kO k2 kO kc k3 => [2,{"0":"v","a":{"b":1},"c":3}]
+static, class by name: k1 => 1
+variable variable: kv k1 kw ka k2 => [1,{"a":2}]
+$GLOBALS: kglob k1 karr ka k2 => [1,{"a":2}]
+assigned through $$n: => {"2":5}
+assigned to $GLOBALS: => {"2":5}
+an element that is a reference: => {"1":6}
+in parentheses: => {"5":5}
+a reference in the value: => {"2":2}
+a constant declared here: => {"2":7}
+$$n: => [[],["b"]]
+${worked out}: => [["b"],[]]
+$GLOBALS[$n]: => [[],["gb"]]
+$c::$x: => [null,"R2"]
+$o->$n: => {"q":"q"}
+$o->{worked out}: => {"p1":"q"}
+its array is replaced: k1 k5 => [{"z":1,"b":{"1":2}},{"0":9,"5":3}]
+call: f k1 f ka k2 f ka f kb kc k4 => {"p":{"a":2,"b":{"c":4}},"q":1,"o":null}
+call, property of a property: f k1 f ka k2 => {"p":[],"q":null,"o":{"p":{"a":2},"q":1,"o":null}}
+call giving an ArrayAccess: f ka exists("a") k1 set("a",1) => {"a":1}
+ArrayAccess: kx exists("x") k1 set("x",1) | kx exists("x") get("x") => {"x":1}
+ArrayAccess, null there: kx exists("x") get("x") k1 set("x",1) => {"x":1}
+ArrayAccess, nested: set("in",{"d":[],"null":false}) | kin ky exists("in") get("in") exists("y") k1 get("in") set("y",1) => {"y":1}
+ArrayAccess, missing nested: kno ky exists("no") k1 get("no") [Indirect modification of overloaded element of AA has no effect] => []
+ArrayAccess, object key: exists({"n":3}) TypeError: Cannot access offset of type S in isset or empty
+~3 ArrayAccess in a property: kx exists("x") k1 set("x",1) => {"x":1}
+throws: ka str4 ~4 finally [] Exception: no
+key throws: ka [] Exception: no
+used: ka k1 ka kx ky k3 kz k4 => [1,1,{"a":1,"y":3},{"x":3},5]
+used, by an argument: ka ka => 10
+in a loop: kx ky => {"xn":"x","x":["x","x"],"yn":"y","y":["y"]}
+in a generator: key value => {"a":"v"}
+released: str5 ~5 | strq ~q => {"o":null,"5":1}
+object key, not set: kv ~n | => {"n":"v"}
+object key, set: ~n | => {"n":1}
+object keys: kv ~in ~n | ~in ~n | => {"n":"v"}
+object key, the value throws: ~n caught | => []
+object key, finally: ~n finally caught | => []
+object key, a generator, send: waits ~n | gone => {"n":"v"}
+object key, a generator, throw: waits ~n caught | gone => []
+object key, a generator, none: waits ~n gone => []
+string offset: k1 k5 => "abc  x"
+of a scalar: k1 Error: Cannot use a scalar value as an array
+of null: kp k1 Error: Attempt to assign property "p" on null
