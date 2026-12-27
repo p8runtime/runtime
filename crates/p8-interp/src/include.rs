@@ -34,8 +34,9 @@ pub trait Loader {
     /// loader looks at it itself: it reads the source only if it has to
     /// (not for a file compiled ahead of time and trusted, or one that is
     /// still as it was when it was read). None: the source is read here
-    /// and [`Loader::load`]ed.
-    fn load_file(&self, _file: &str) -> Option<Result<Arc<Program>, LoadError>> {
+    /// and [`Loader::load`]ed. `seen`: what the file system just said of
+    /// it, when the include looked at it to find it.
+    fn load_file(&self, _file: &str, _seen: Option<&std::fs::Metadata>) -> Option<Result<Arc<Program>, LoadError>> {
         None
     }
     /// A partial application's closure (PHP 8.6): `source` is a file whose
@@ -84,23 +85,23 @@ impl Context<'_> {
                 Located::Builtin => {}
             }
         }
-        let found = if name.is_empty() { None } else { resolve(&shown, &include_path, current, &self.cwd) };
+        let found = if name.is_empty() { None } else { self.find_included(&shown, &include_path, current) };
         // A loader that looks at files itself reads only those it has to.
-        if let Some(path) = &found
+        if let Some(found) = &found
             && self.loader.as_ref().is_some_and(|l| l.loads_files())
             && let Some(loader) = self.loader.clone()
         {
-            let real = p8_runtime::os::canonicalize(path).unwrap_or_else(|_| path.clone());
+            let real = found.real();
             if kind.once() && self.included.contains(&real) {
                 return Ok(None);
             }
             let file = real.to_string_lossy().into_owned();
-            if let Some(program) = loader.load_file(&file) {
+            if let Some(program) = loader.load_file(&file, found.seen.as_ref()) {
                 return self.declare_loaded(real, file, program).map(|p| Some(Ok(p)));
             }
         }
-        let source = found.as_ref().and_then(|p| std::fs::read(p).ok().map(|s| (p.clone(), s)));
-        let Some((path, source)) = source else {
+        let source = found.and_then(|f| std::fs::read(&f.path).ok().map(|s| (f, s)));
+        let Some((found, source)) = source else {
             if name.is_empty() {
                 self.warn(format!("{verb}(): Filename cannot be empty"));
             } else {
@@ -108,7 +109,7 @@ impl Context<'_> {
             }
             return self.include_failed(kind, &shown, &include_path);
         };
-        let real = p8_runtime::os::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        let real = found.real();
         if kind.once() && self.included.contains(&real) {
             return Ok(None);
         }
@@ -243,7 +244,39 @@ impl Context<'_> {
     }
 }
 
+/// The file an include found.
+struct Found {
+    path: PathBuf,
+    /// What the file system said of it, when `path` is its real path.
+    seen: Option<std::fs::Metadata>,
+}
+
+impl Found {
+    /// Its real path (as it was found, when it is gone since).
+    fn real(&self) -> PathBuf {
+        match self.seen {
+            Some(_) => self.path.clone(),
+            None => p8_runtime::os::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone()),
+        }
+    }
+}
+
 impl Context<'_> {
+    /// The file `name` names, as [`resolve`] finds it: by the folders this
+    /// request has looked at already, when it is a file with no link on the
+    /// way ([`crate::folders`]). Not under open_basedir, which PHP keeps no
+    /// resolved paths under either.
+    fn find_included(&mut self, name: &str, include_path: &str, current: &str) -> Option<Found> {
+        let limited = Ctx::ini_get(self, b"open_basedir").is_some_and(|v| !v.to_php_string().is_none_or(|s| s.is_empty()));
+        let folders = &mut self.folders;
+        candidates(name, include_path, current, &self.cwd, |path| {
+            if !limited && let Some((path, seen)) = folders.file(&path) {
+                return Some(Found { path, seen: Some(seen) });
+            }
+            path.is_file().then_some(Found { path, seen: None })
+        })
+    }
+
     fn include_path(&self) -> String {
         match Ctx::ini_get(self, b"include_path").as_ref().and_then(Value::as_str) {
             Some(s) => String::from_utf8_lossy(s.as_bytes()).into_owned(),
@@ -299,17 +332,20 @@ impl Context<'_> {
 /// Relative paths (`./x`, an include_path entry of `.`) are the request's
 /// working directory's, `cwd` (p8_runtime::cwd, #459).
 fn resolve(name: &str, include_path: &str, current: &str, cwd: &Path) -> Option<PathBuf> {
+    candidates(name, include_path, current, cwd, |path| path.is_file().then_some(path))
+}
+
+/// What `look` makes of the first place [`resolve`] looks in where it finds
+/// something.
+fn candidates<T>(name: &str, include_path: &str, current: &str, cwd: &Path, mut look: impl FnMut(PathBuf) -> Option<T>) -> Option<T> {
     let path = Path::new(name);
     if path.is_absolute() || name.starts_with("./") || name.starts_with("../") {
-        let path = p8_runtime::cwd::join(cwd, path);
-        return path.is_file().then_some(path);
+        return look(p8_runtime::cwd::join(cwd, path));
     }
     for dir in include_path.split(':').filter(|d| !d.is_empty()) {
-        let candidate = p8_runtime::cwd::join(cwd, &Path::new(dir).join(name));
-        if candidate.is_file() {
-            return Some(candidate);
+        if let Some(found) = look(p8_runtime::cwd::join(cwd, &Path::new(dir).join(name))) {
+            return Some(found);
         }
     }
-    let beside = p8_runtime::cwd::join(cwd, &Path::new(current).parent()?.join(name));
-    beside.is_file().then_some(beside)
+    look(p8_runtime::cwd::join(cwd, &Path::new(current).parent()?.join(name)))
 }

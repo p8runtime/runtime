@@ -20,6 +20,18 @@ pub(crate) struct Stamp {
     changed: (i64, i64),
 }
 
+impl From<&std::fs::Metadata> for Stamp {
+    fn from(meta: &std::fs::Metadata) -> Stamp {
+        Stamp {
+            device: meta.dev(),
+            inode: meta.ino(),
+            size: meta.size(),
+            modified: (meta.mtime(), meta.mtime_nsec()),
+            changed: (meta.ctime(), meta.ctime_nsec()),
+        }
+    }
+}
+
 /// How long after a file changed it can change again and keep its times:
 /// they are only as fine as the file system's clock (a few milliseconds
 /// on Linux, a whole second or two on some file systems).
@@ -28,14 +40,7 @@ const SETTLES_NS: i128 = 2_000_000_000;
 impl Stamp {
     /// Of the file at `file`; None when there is none to look at.
     pub(crate) fn of(file: &str) -> Option<Stamp> {
-        let meta = std::fs::metadata(file).ok()?;
-        Some(Stamp {
-            device: meta.dev(),
-            inode: meta.ino(),
-            size: meta.size(),
-            modified: (meta.mtime(), meta.mtime_nsec()),
-            changed: (meta.ctime(), meta.ctime_nsec()),
-        })
+        Some(Stamp::from(&std::fs::metadata(file).ok()?))
     }
 
     /// Whether what is read now, `len` bytes, can be known by this stamp,
