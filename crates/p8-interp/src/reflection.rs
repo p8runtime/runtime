@@ -1563,7 +1563,13 @@ fn rpr_get_value(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]) -> Re
                 Ok(v)
             }
         }
-        None => Ok(o.dynamic().get(&Key::from_string(PhpStr::from(name.as_str()))).map_or(Value::NULL, Value::deref)),
+        None => {
+            if let Some(message) = p8_runtime::object::incomplete(&o, "access a property") {
+                ctx.warn(&format!("ReflectionProperty::getValue(): {message}"));
+                return Ok(Value::NULL);
+            }
+            Ok(o.dynamic().get(&Key::from_string(PhpStr::from(name.as_str()))).map_or(Value::NULL, Value::deref))
+        }
     }
 }
 
@@ -1591,6 +1597,9 @@ fn rpr_set_value(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]) -> Re
             o.slots()[i].assign(v)
         }
         None => {
+            if let Some(message) = p8_runtime::object::incomplete(&o, "modify a property") {
+                return Err(ctx.throw("Error", message));
+            }
             o.dynamic_mut().insert(Key::from_string(PhpStr::from(name.as_str())), v);
         }
     }

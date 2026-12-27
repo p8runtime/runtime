@@ -916,7 +916,9 @@ impl Context<'_> {
             Some(target) => target,
             None => {
                 std::mem::swap(&mut self.isolate.regs, regs);
-                let target = match self.why_not_callable(&callable, true) {
+                let why = self.why_not_callable(&callable, true);
+                let (why, asked) = asked_incomplete(&callable, why);
+                let target = match why {
                     Ok(None) => self.resolve_callable(&callable),
                     Ok(Some(why)) => {
                         let sig = self.isolate.registry.sig(i).expect("call_user_func's signature");
@@ -926,7 +928,7 @@ impl Context<'_> {
                     Err(t) => Err(t),
                 };
                 std::mem::swap(&mut self.isolate.regs, regs);
-                target?
+                target.map_err(|t| self.after(regs, t, asked))?
             }
         };
         Ok(target)
@@ -1750,6 +1752,9 @@ impl Context<'_> {
         // __call / __callStatic answer what is not there, or not visible.
         let magic = |c: &Class, object: bool| c.method(if object { b"__call" } else { b"__callstatic" }).is_some();
         let Some(m) = found else {
+            if let Some(message) = object.as_ref().and_then(|o| p8_runtime::object::incomplete(o, "call a method")) {
+                return Err(self.throw("Error", message));
+            }
             let this_fits = || self.frames.last().and_then(|f| f.this.as_ref()).is_some_and(|t| t.class.is_a(&class.lower));
             let via = if object.is_some() { magic(&class, true) } else { magic(&class, false) || (magic(&class, true) && this_fits()) };
             return Ok(if via { None } else { Some(format!("class {} does not have a method \"{}\"", text(class.name.as_bytes()), text(method))) });
@@ -1780,6 +1785,24 @@ impl Context<'_> {
 
 trait Lossy {
     fn to_string_lossy(&self) -> String;
+}
+
+/// Why a method of an incomplete object cannot be called, where the TypeError
+/// of call_user_func() or Closure::fromCallable() says so: asking for it
+/// threw `asked`, which that TypeError then has as its previous exception.
+/// What `why_not_callable` gave, and `asked`.
+pub(crate) fn asked_incomplete(callable: &Value, why: Result<Option<String>, Throw>) -> (Result<Option<String>, Throw>, Option<Throw>) {
+    let callable = callable.deref();
+    let pair = || callable.as_array().and_then(|a| Some((a.get_int(0)?.deref().into_object().ok()?, a.get_int(1)?.deref().into_str().ok()?)));
+    match why {
+        Err(asked @ Throw::Error { .. }) => match pair() {
+            Some((o, method)) if o.class.lower == p8_runtime::object::INCOMPLETE_CLASS => {
+                (Ok(Some(format!("class {} does not have a method \"{}\"", text(o.class.name.as_bytes()), text(method.as_bytes())))), Some(asked))
+            }
+            _ => (Err(asked), None),
+        },
+        why => (why, None),
+    }
 }
 
 impl Lossy for PhpStr {

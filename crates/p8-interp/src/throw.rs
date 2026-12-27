@@ -362,6 +362,23 @@ impl Context<'_> {
         with
     }
 
+    /// Error `t` with the one raised before it, if any, as its previous
+    /// exception.
+    #[cold]
+    pub(crate) fn after(&mut self, regs: &[Value], t: Throw, before: Option<Throw>) -> Throw {
+        let Some(before) = before else { return t };
+        let read = |i: usize| regs.get(i).cloned().unwrap_or_default();
+        // (Both are raised in the same call.)
+        let (call, callee) = (self.failed_call.clone(), self.failed_callee.clone());
+        let before = self.exception(&read, before);
+        (self.failed_call, self.failed_callee) = (call, callee);
+        let t = self.exception(&read, t);
+        if let (Throw::Object(e), Throw::Object(before)) = (&t, before) {
+            crate::builtin_classes::set_previous(e, before);
+        }
+        t
+    }
+
     /// The object an engine error becomes, with the trace of where it was raised.
     fn exception_object(&mut self, regs: &dyn Fn(usize) -> Value, class: &'static str, message: String, file: Rc<str>, line: u32, props: Vec<(&'static str, Value)>) -> Throw {
         let found = self.sym_of(class.as_bytes()).and_then(|key| self.classes.get(&key).cloned().or_else(|| self.builtin_on_demand(key)));
