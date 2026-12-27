@@ -584,3 +584,359 @@ fn a_script_runs_only_where_its_names_mean_the_same() {
     let mut host = Capture::default();
     isolate.new_context(&mut host).run(&script);
 }
+
+/// Three-request end-to-end isolation with `keep_classes()` and compiled
+/// includes: R1 warms caller + receiver method, R2 enters via the persisted
+/// method hit and resolves different conditional function/class/const/static,
+/// R3 omits them and verifies autoloader + clean undefined errors.
+#[test]
+fn kept_closures_three_request_persisted_method_hit_and_autoload() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("kept_closures_3req");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("test dir");
+    let shared = dir.join("shared.php");
+    std::fs::write(
+        &shared,
+        "<?php
+        class KeptWorker {
+            public function run($mode) {
+                global $g;
+                if ($mode === 'all') {
+                    $o = new DynDep();
+                    return dyn_fn() . '|' . DYN_CONST . '|' . DynDep::K . '|' . DynDep::$s . '|' . $o->v . '|' . ($g ?? 'null');
+                }
+                if ($mode === 'fn') { return dyn_fn(); }
+                if ($mode === 'const') { return DYN_CONST; }
+                if ($mode === 'class') { return DynDep::K; }
+                if ($mode === 'static') { return DynDep::$s; }
+                return '';
+            }
+        }
+        function call_worker($w, $mode) { return $w->run($mode); }",
+    )
+    .expect("write shared");
+    let shared_path = shared.to_str().expect("utf-8");
+
+    let platform = p8::Platform::new(&[p8::extensions::STANDARD]).keep_compiled();
+    let mut isolate = platform.new_isolate();
+    isolate.keep_classes();
+
+    // R1: warm caller -> KeptWorker::run and all internal caches.
+    let r1 = format!(
+        "<?php
+        include {shared_path:?};
+        define('DYN_CONST', 'C1');
+        function dyn_fn() {{ return 'F1'; }}
+        class DynDep {{ public const K = 'K1'; public static $s = 'S1'; public $v = 'V1'; }}
+        $g = 'G1';
+        $w = new KeptWorker();
+        echo call_worker($w, 'all'), ',', call_worker($w, 'all');"
+    );
+    assert_eq!(request(&platform, &mut isolate, &r1), (0, "F1|C1|K1|S1|V1|G1,F1|C1|K1|S1|V1|G1".into()));
+
+    // R2: enter KeptWorker::run exclusively via persisted MethodSlot::user hit,
+    // with completely different conditional definitions.
+    let r2 = format!(
+        "<?php
+        include {shared_path:?};
+        define('DYN_CONST', 'C2');
+        function dyn_fn() {{ return 'F2'; }}
+        class DynDep {{ public const K = 'K2'; public static $s = 'S2'; public $v = 'V2'; }}
+        $g = 'G2';
+        echo call_worker(new KeptWorker(), 'all');"
+    );
+    assert_eq!(request(&platform, &mut isolate, &r2), (0, "F2|C2|K2|S2|V2|G2".into()));
+
+    // R3: omit declarations; autoloader must be invoked for DynDep, and fn/const must fail cleanly.
+    let r3 = format!(
+        "<?php
+        include {shared_path:?};
+        $loaded = [];
+        spl_autoload_register(function ($name) use (&$loaded) {{
+            $loaded[] = $name;
+            if ($name === 'DynDep') {{
+                eval('class DynDep {{ public const K = \"K3\"; public static $s = \"S3\"; public $v = \"V3\"; }}');
+            }}
+        }});
+        $w = new KeptWorker();
+        $out = [];
+        foreach (['fn', 'const'] as $m) {{
+            try {{ call_worker($w, $m); $out[] = 'LEAK'; }} catch (Error $e) {{ $out[] = $e->getMessage(); }}
+        }}
+        $out[] = call_worker($w, 'class');
+        $out[] = call_worker($w, 'static');
+        $out[] = implode('+', $loaded);
+        echo implode(';', $out);"
+    );
+    assert_eq!(
+        request(&platform, &mut isolate, &r3),
+        (0, "Call to undefined function dyn_fn();Undefined constant \"DYN_CONST\";K3;S3;DynDep".into())
+    );
+}
+
+/// Namespace fallback toggling across requests on a kept closure:
+/// global builtin/constant in R1 -> namespaced override in R2 -> global in R3 -> undefined in R4.
+#[test]
+fn kept_closures_namespace_fallback_toggling() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("kept_closures_ns");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("test dir");
+    let ns_file = dir.join("ns.php");
+    std::fs::write(
+        &ns_file,
+        "<?php
+        namespace Demo;
+        function probe() {
+            return strlen('abcd') . ':' . NS_FALLBACK_K;
+        }",
+    )
+    .expect("write ns");
+    let ns_path = ns_file.to_str().expect("utf-8");
+
+    let platform = p8::Platform::new(&[p8::extensions::STANDARD]).keep_compiled();
+    let mut isolate = platform.new_isolate();
+    isolate.keep_classes();
+
+    let r1 = format!("<?php include {ns_path:?}; define('NS_FALLBACK_K', 'G1'); echo Demo\\probe(), ',', Demo\\probe();");
+    assert_eq!(request(&platform, &mut isolate, &r1), (0, "4:G1,4:G1".into()));
+
+    let r2 = format!(
+        "<?php
+        namespace Demo {{
+            function strlen($s) {{ return 99; }}
+            define('Demo\\NS_FALLBACK_K', 'NS2');
+        }}
+        namespace {{
+            include {ns_path:?};
+            define('NS_FALLBACK_K', 'G2');
+            echo Demo\\probe(), ',', Demo\\probe();
+        }}"
+    );
+    assert_eq!(request(&platform, &mut isolate, &r2), (0, "99:NS2,99:NS2".into()));
+
+    let r3 = format!("<?php include {ns_path:?}; define('NS_FALLBACK_K', 'G3'); echo Demo\\probe();");
+    assert_eq!(request(&platform, &mut isolate, &r3), (0, "4:G3".into()));
+
+    let r4 = format!(
+        "<?php
+        include {ns_path:?};
+        try {{ echo Demo\\probe(); }} catch (Error $e) {{ echo $e->getMessage(); }}"
+    );
+    assert_eq!(request(&platform, &mut isolate, &r4), (0, "Undefined constant \"Demo\\NS_FALLBACK_K\"".into()));
+}
+
+/// `class_alias` retargeting and trait aliases / `#676` copied trait methods
+/// with independent per-class `static` variables across kept requests.
+#[test]
+fn kept_closures_class_alias_and_trait_aliases() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("kept_closures_aliases");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("test dir");
+    let lib = dir.join("lib.php");
+    std::fs::write(
+        &lib,
+        "<?php
+        class TargetA { public static function who() { return 'A'; } public $v = 'a'; }
+        class TargetB { public static function who() { return 'B'; } public $v = 'b'; }
+        function use_alias($obj) {
+            $made = new MyAlias();
+            return MyAlias::who() . ':' . $made->v . ':' . ($obj instanceof MyAlias ? '1' : '0');
+        }
+        trait CounterTrait {
+            public function bump() {
+                static $n = 0;
+                return ++$n;
+            }
+        }
+        class C1 { use CounterTrait { bump as bumpAlias; } }
+        class C2 { use CounterTrait { bump as bumpAlias; } }",
+    )
+    .expect("write lib");
+    let lib_path = lib.to_str().expect("utf-8");
+
+    let platform = p8::Platform::new(&[p8::extensions::STANDARD]).keep_compiled();
+    let mut isolate = platform.new_isolate();
+    isolate.keep_classes();
+
+    let r1 = format!(
+        "<?php
+        include {lib_path:?};
+        class_alias('TargetA', 'MyAlias');
+        $a = new TargetA();
+        $c1 = new C1(); $c2 = new C2();
+        echo use_alias($a), '|', $c1->bump(), ',', $c1->bump(), ',', $c1->bumpAlias(), ',', $c2->bump(), ',', $c2->bumpAlias();"
+    );
+    assert_eq!(request(&platform, &mut isolate, &r1), (0, "A:a:1|1,2,1,1,1".into()));
+
+    let r2 = format!(
+        "<?php
+        include {lib_path:?};
+        class_alias('TargetB', 'MyAlias');
+        $a = new TargetA();
+        $b = new TargetB();
+        $c1 = new C1(); $c2 = new C2();
+        echo use_alias($a), ',', use_alias($b), '|', $c1->bump(), ',', $c1->bumpAlias(), ',', $c2->bump();"
+    );
+    assert_eq!(request(&platform, &mut isolate, &r2), (0, "B:b:0,B:b:1|1,1,1".into()));
+
+    let r3 = format!(
+        "<?php
+        include {lib_path:?};
+        try {{ use_alias(new TargetA()); echo 'LEAK'; }} catch (Error $e) {{ echo $e->getMessage(); }}"
+    );
+    assert_eq!(request(&platform, &mut isolate, &r3), (0, "Class \"MyAlias\" not found".into()));
+}
+
+/// `bindTo`, suspended generators, repeated includes (resetting main statics),
+/// `eval()`, fatal errors, and uncached deprecated constants across kept requests.
+#[test]
+fn kept_closures_bind_to_generators_includes_eval_fatal_and_deprecated_const() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("kept_closures_edge");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("test dir");
+    let lib = dir.join("lib.php");
+    let inc = dir.join("inc.php");
+    std::fs::write(
+        &lib,
+        "<?php
+        class ScopeA { private $secret = 'secA'; }
+        class ScopeB { private $secret = 'secB'; }
+        function make_reader() { return function () { return $this->secret; }; }
+        function gen_seq($tag) {
+            static $calls = 0;
+            $calls++;
+            yield $tag . ':' . $calls . ':1';
+            yield $tag . ':' . $calls . ':2';
+        }
+        function read_dep_const() { return E_STRICT; }",
+    )
+    .expect("write lib");
+    std::fs::write(&inc, "<?php static $inc_n = 0; $inc_n++; echo $inc_n, '.';").expect("write inc");
+    let lib_path = lib.to_str().expect("utf-8");
+    let inc_path = inc.to_str().expect("utf-8");
+
+    let platform = p8::Platform::new(&[p8::extensions::STANDARD]).keep_compiled();
+    let mut isolate = platform.new_isolate();
+    isolate.keep_classes();
+
+    // R1: bindTo ScopeA + eval class, leave generator suspended mid-stream,
+    // repeated include twice, read deprecated constant twice, then warm an eval function.
+    let r1 = format!(
+        "<?php
+        include {lib_path:?};
+        $warns = 0;
+        set_error_handler(function ($no) use (&$warns) {{ if ($no === E_DEPRECATED) {{ $warns++; }} return true; }});
+        $fn = make_reader();
+        $fa = $fn->bindTo(new ScopeA(), ScopeA::class);
+        eval('class EvalScope {{ private $secret = \"secE1\"; }} function ev_f() {{ return \"E1\"; }}');
+        $fe = $fn->bindTo(new EvalScope(), 'EvalScope');
+        $g = gen_seq('r1');
+        $first_yield = $g->current();
+        // Leave $g suspended (never advance to second yield).
+        include {inc_path:?};
+        include {inc_path:?};
+        read_dep_const();
+        read_dep_const();
+        echo $fa(), '|', $fe(), '|', $first_yield, '|', ev_f(), '|w=', $warns;"
+    );
+    assert_eq!(request(&platform, &mut isolate, &r1), (0, "1.1.secA|secE1|r1:1:1|E1|w=2".into()));
+
+    // R2: trigger a fatal error after warming caches (Cannot redeclare function).
+    let r2_fatal = format!(
+        "<?php
+        include {lib_path:?};
+        function dup_fn() {{ return 1; }}
+        eval('function dup_fn() {{ return 2; }}');"
+    );
+    let (status, out) = request(&platform, &mut isolate, &r2_fatal);
+    assert_ne!(status, 0, "redeclare must fatal: {out}");
+    assert!(out.contains("Cannot redeclare function dup_fn"), "fatal output: {out}");
+
+    // R3: bindTo ScopeB, fresh generator starts at call 1 yield 1, repeated include
+    // still resets static to 1 each time, deprecated constant warns on every fetch,
+    // and ev_f from R1 is NOT defined.
+    let r3 = format!(
+        "<?php
+        include {lib_path:?};
+        $warns = 0;
+        set_error_handler(function ($no) use (&$warns) {{ if ($no === E_DEPRECATED) {{ $warns++; }} return true; }});
+        $fn = make_reader();
+        $fb = $fn->bindTo(new ScopeB(), ScopeB::class);
+        $g = gen_seq('r3');
+        $y1 = $g->current(); $g->next(); $y2 = $g->current();
+        include {inc_path:?};
+        include {inc_path:?};
+        read_dep_const();
+        read_dep_const();
+        $ev_missing = !function_exists('ev_f') ? 'no_ev' : 'LEAK';
+        echo $fb(), '|', $y1, ',', $y2, '|', $ev_missing, '|w=', $warns;"
+    );
+    assert_eq!(request(&platform, &mut isolate, &r3), (0, "1.1.secB|r3:1:1,r3:1:2|no_ev|w=2".into()));
+}
+
+/// 250 repeated requests on one `keep_classes()` isolate: exercises kept
+/// closures, `MethodSlot::user`, kept `PropSite`, `const_sites` (including
+/// enum cases), statics, globals, lambdas, generators, and `eval()`, verifying
+/// exact output every time and flat `kept_classes()` count with no growth.
+#[test]
+fn kept_closures_250_repeated_requests_stay_stable() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("kept_closures_250");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("test dir");
+    let app = dir.join("app.php");
+    std::fs::write(
+        &app,
+        "<?php
+        enum Color: string { case Red = 'red'; }
+        class Item {
+            public static $count = 0;
+            public int $n = 0;
+            public function bump(int $by): int {
+                self::$count += $by;
+                $this->n += $by;
+                return $this->n + self::$count;
+            }
+        }
+        function work(int $req): string {
+            global $g;
+            $g = $req;
+            $item = new Item();
+            $v = $item->bump(1) + $item->bump(2);
+            $c = Color::Red;
+            $fn = static fn(int $x) => $x + $req;
+            return $v . ':' . APP_K . ':' . $c->value . ':' . $g . ':' . $fn(1);
+        }",
+    )
+    .expect("write app");
+    let app_path = app.to_str().expect("utf-8");
+
+    let platform = p8::Platform::new(&[p8::extensions::STANDARD]).keep_compiled();
+    let mut isolate = platform.new_isolate();
+    isolate.keep_classes();
+
+    let script = platform
+        .compile(
+            format!(
+                "<?php
+                include {app_path:?};
+                define('APP_K', 'ok');
+                echo work(3);"
+            )
+            .as_bytes(),
+            "entry.php",
+        )
+        .expect("compiles");
+
+    let mut after_first = 0;
+    for i in 0..250 {
+        let mut host = Capture::default();
+        let status = isolate.new_context(&mut host).run(&script);
+        assert_eq!((status, String::from_utf8(host.0).expect("utf-8")), (0, "8:ok:red:3:4".into()), "request {i}");
+        if i == 0 {
+            after_first = isolate.kept_classes();
+            assert_eq!(after_first, 2, "Color and Item kept");
+        } else {
+            assert_eq!(isolate.kept_classes(), after_first, "kept_classes flat at request {i}");
+        }
+    }
+}

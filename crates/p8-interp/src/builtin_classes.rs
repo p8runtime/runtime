@@ -118,7 +118,7 @@ fn declare(
         id: p8_runtime::object::ClassId::fresh(),
         name: PhpStr::from(name),
         lower: lower.clone(),
-        flags: flags | p8_runtime::object::CLASS_INTERNAL,
+        flags: flags | p8_runtime::object::CLASS_INTERNAL | p8_runtime::object::CLASS_KEPT,
         parent,
         interfaces: all_interfaces,
         properties: props,

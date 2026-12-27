@@ -5,14 +5,24 @@
 use super::*;
 use p8_bytecode::callee;
 
-/// A function as one context runs it: the shared compiled code, plus what
-/// belongs to this context alone: its constants as values, and what each
-/// call site and constant fetch resolved to (a feedback vector, in V8's
-/// terms). Compiled code is shared by every context; this is not.
+pub(crate) const DIRTY_EPHEMERAL_PROPS: u8 = 1 << 0;
+pub(crate) const DIRTY_CLASS_CONSTS: u8 = 1 << 1;
+pub(crate) const DIRTY_STATICS: u8 = 1 << 2;
+pub(crate) const DIRTY_NEWS: u8 = 1 << 3;
+pub(crate) const DIRTY_CLASS_REFS: u8 = 1 << 4;
+pub(crate) const DIRTY_METHOD_SITES: u8 = 1 << 5;
+pub(crate) const DIRTY_SITES: u8 = 1 << 6;
+pub(crate) const DIRTY_GLOBALS: u8 = 1 << 7;
+
+/// A function as one context runs it: the shared compiled code, plus its
+/// constants as values and its inline caches (a feedback vector, in V8's
+/// terms). When `Isolate::keep_classes` is enabled, declared functions' and
+/// methods' closures persist across requests within one `Kept` epoch, with
+/// request-scoped caches swept in place at request end.
 pub struct Closure {
     pub(crate) code: Arc<Function>,
     pub(crate) consts: Box<[Value]>,
-    pub(crate) sites: Box<[OnceCell<Callee>]>,
+    pub(crate) sites: Box<[Cell<Option<Site>>]>,
     /// Where `$o->name` found its property last, one entry per constant
     /// (the name is one): PHP's runtime cache slot of FETCH_OBJ_R.
     pub(crate) props: Box<[Cell<PropSite>]>,
@@ -76,6 +86,10 @@ pub struct Closure {
     /// What entering a frame of this code needs to know (`fast::bind`),
     /// worked out once, when the closure is made.
     pub(crate) shape: Shape,
+    /// Which request-scoped cache slices on this closure were populated
+    /// during the current request (`DIRTY_*`), set on cold fill paths so
+    /// request-end cleanup only sweeps slices that were actually mutated.
+    pub(crate) dirty: Cell<u8>,
 }
 
 /// What a call of a closure binds (`Closure::shape`): the numbers
@@ -211,7 +225,7 @@ impl Closure {
 
     fn with_consts(code: Arc<Function>, thaw: impl Fn(&p8_runtime::frozen::Frozen) -> Value) -> Rc<Closure> {
         let consts = code.consts.iter().map(&thaw).collect();
-        let sites = code.sites.iter().map(|_| OnceCell::new()).collect();
+        let sites = code.sites.iter().map(|_| Cell::new(None)).collect();
         let props = code.consts.iter().map(|_| Cell::new(PropSite::default())).collect();
         let methods = code.sites.iter().map(|_| MethodSlot::default()).collect();
         let news = code.classes.iter().map(|_| RefCell::new(std::rc::Weak::new())).collect();
@@ -254,7 +268,76 @@ impl Closure {
         let class_consts = code.consts.iter().map(|_| RefCell::default()).collect();
         let statics = code.consts.iter().map(|_| RefCell::default()).collect();
         let shape = Shape::of(&code);
-        Rc::new(Closure { code, consts, sites, props, methods, index: Cell::new(u32::MAX), news, class_refs, defaults, type_memo, arg_tags, ret_tags, class_consts, statics, globals: OnceCell::new(), shape })
+        Rc::new(Closure { code, consts, sites, props, methods, index: Cell::new(u32::MAX), news, class_refs, defaults, type_memo, arg_tags, ret_tags, class_consts, statics, globals: OnceCell::new(), shape, dirty: Cell::new(0) })
+    }
+
+    #[inline(always)]
+    pub(crate) fn mark_dirty(&self, bit: u8) {
+        self.dirty.set(self.dirty.get() | bit);
+    }
+
+    /// Reset all request-scoped caches populated during the request, keeping
+    /// every backing slice allocation intact for the next request. Returns
+    /// `false` if any `RefCell` is currently borrowed (defensive unwind guard).
+    pub(crate) fn clear_request_caches(&self) -> bool {
+        let dirty = self.dirty.replace(0);
+        if dirty == 0 {
+            return true;
+        }
+        if dirty & DIRTY_SITES != 0 {
+            for s in &self.sites {
+                s.set(None);
+            }
+        }
+        if dirty & DIRTY_EPHEMERAL_PROPS != 0 {
+            for p in &self.props {
+                p.set(PropSite::default());
+            }
+        }
+        if dirty & DIRTY_METHOD_SITES != 0 {
+            for m in &self.methods {
+                let Ok(mut slot) = m.try_borrow_mut() else { return false };
+                if slot.is_some() {
+                    *slot = None;
+                }
+            }
+        }
+        if dirty & DIRTY_NEWS != 0 {
+            for n in &self.news {
+                let Ok(mut slot) = n.try_borrow_mut() else { return false };
+                *slot = std::rc::Weak::new();
+            }
+        }
+        if dirty & DIRTY_CLASS_REFS != 0 {
+            for c in &self.class_refs {
+                let Ok(mut slot) = c.try_borrow_mut() else { return false };
+                *slot = std::rc::Weak::new();
+            }
+        }
+        if dirty & DIRTY_CLASS_CONSTS != 0 {
+            for c in &self.class_consts {
+                let Ok(mut slot) = c.try_borrow_mut() else { return false };
+                if slot.key != 0 {
+                    *slot = ConstSite::default();
+                }
+            }
+        }
+        if dirty & DIRTY_STATICS != 0 {
+            for s in &self.statics {
+                let Ok(mut slot) = s.try_borrow_mut() else { return false };
+                if slot.key != 0 {
+                    *slot = StaticSite::default();
+                }
+            }
+        }
+        if dirty & DIRTY_GLOBALS != 0
+            && let Some(g) = self.globals.get()
+        {
+            for s in g {
+                s.set(GlobalSite::default());
+            }
+        }
+        true
     }
 
     /// The stand-in for a declared function or method whose closure has not
@@ -314,6 +397,12 @@ mod grow {
 
     pub(crate) struct GrowOnly<T>(Vec<T>);
 
+    impl<T> Default for GrowOnly<T> {
+        fn default() -> Self {
+            GrowOnly(Vec::new())
+        }
+    }
+
     impl<T> GrowOnly<T> {
         /// A new table of `n` entries, each `entry`.
         pub(crate) fn filled(n: usize, entry: &T) -> Self
@@ -328,19 +417,35 @@ mod grow {
         pub(crate) fn push(&mut self, entry: T) {
             self.0.push(entry);
         }
+
+        /// Clear the whole table between `Kept` epochs (`Kept::clear`).
+        pub(crate) fn clear(&mut self) {
+            self.0.clear();
+        }
     }
 
     impl<T> GrowOnly<Rc<T>> {
         /// The entry at `i`, made first (`make`) if it is still `stand_in`,
         /// what an entry not made yet is pushed as: the one replacement
         /// there is, once per entry. A made entry stays what it is.
+        /// Also reports whether `stand_in` was just replaced.
         #[inline]
-        pub(crate) fn made_at(&mut self, i: usize, stand_in: &Rc<T>, make: impl FnOnce() -> Rc<T>) -> &Rc<T> {
+        pub(crate) fn made_at(&mut self, i: usize, stand_in: &Rc<T>, make: impl FnOnce() -> Rc<T>) -> (&Rc<T>, bool) {
             let slot = &mut self.0[i];
             if Rc::ptr_eq(slot, stand_in) {
                 *slot = make();
+                (slot, true)
+            } else {
+                (slot, false)
             }
-            slot
+        }
+
+        /// Between requests only: replace an `eval()` closure slot back with
+        /// `stand_in` so heavy eval tables are not retained across requests.
+        pub(crate) fn reset_to(&mut self, i: usize, stand_in: &Rc<T>) {
+            if let Some(slot) = self.0.get_mut(i) {
+                *slot = Rc::clone(stand_in);
+            }
         }
     }
 
@@ -395,12 +500,16 @@ impl Context<'_> {
     /// made ones at the indices its call sites cached.
     pub(crate) fn closure_at(&mut self, i: u32) -> Rc<Closure> {
         let isolate = &*self.isolate;
-        let made = self.closures.made_at(i as usize, &isolate.unbuilt, || {
+        let (made, fresh) = self.closures.made_at(i as usize, &isolate.unbuilt, || {
             let made = Closure::new(Arc::clone(&isolate.kept.codes()[i as usize]), isolate);
             made.index.set(i);
             made
         });
-        Rc::clone(made)
+        let made = Rc::clone(made);
+        if fresh && self.isolate.kept.keep {
+            self.isolate.kept.record_materialized(i);
+        }
+        made
     }
 }
 
@@ -860,13 +969,27 @@ pub(crate) fn dynamic_prop(o: &p8_runtime::object::Object, name: &Value) -> Opti
     (!v.is_undef()).then_some(v)
 }
 
+/// Store `entry` into `site` on `clo`, recording `DIRTY_EPHEMERAL_PROPS` if
+/// either the receiver class or a nonzero scope class is not epoch-kept
+/// (`CLASS_KEPT`) so request-end cleanup sweeps `clo.props` before those
+/// class addresses can be freed and reused.
+#[inline]
+fn store_prop(clo: &Closure, site: &Cell<PropSite>, o: &p8_runtime::object::Object, scope: Option<&Rc<Class>>, entry: PropSite) {
+    let kept_receiver = o.class.flags & p8_runtime::object::CLASS_KEPT != 0;
+    let kept_scope = entry.scope == 0 || scope.is_some_and(|s| s.flags & p8_runtime::object::CLASS_KEPT != 0);
+    if !(kept_receiver && kept_scope) {
+        clo.mark_dirty(DIRTY_EPHEMERAL_PROPS);
+    }
+    site.set(entry);
+}
+
 /// `refill_prop` when the entry does not answer for `o`'s class and this
 /// scope, for the hand arms that go on to their own path test.
 #[inline(always)]
-pub(crate) fn refill_if_missed(site: &Cell<PropSite>, o: &p8_runtime::object::Object, name: &Value, scope: Option<&Rc<Class>>) {
+pub(crate) fn refill_if_missed(clo: &Closure, site: &Cell<PropSite>, o: &p8_runtime::object::Object, name: &Value, scope: Option<&Rc<Class>>) {
     let e = site.get();
     if e.class != Rc::as_ptr(&o.class) as usize || (e.scope != 0 && e.scope != scope.map_or(0, |c| Rc::as_ptr(c) as usize)) {
-        let _ = refill_prop(site, o, name, scope);
+        let _ = refill_prop(clo, site, o, name, scope);
     }
 }
 
@@ -881,7 +1004,7 @@ pub(crate) fn refill_if_missed(site: &Cell<PropSite>, o: &p8_runtime::object::Ob
 /// with its error or magic).
 #[cold]
 #[inline(never)]
-pub(crate) fn refill_prop(site: &Cell<PropSite>, o: &p8_runtime::object::Object, name: &Value, scope: Option<&Rc<Class>>) -> bool {
+pub(crate) fn refill_prop(clo: &Closure, site: &Cell<PropSite>, o: &p8_runtime::object::Object, name: &Value, scope: Option<&Rc<Class>>) -> bool {
     let scope_addr = scope.map_or(0, |c| Rc::as_ptr(c) as usize);
     let e = site.get();
     if e.class == Rc::as_ptr(&o.class) as usize && (e.scope == 0 || e.scope == scope_addr) {
@@ -892,7 +1015,7 @@ pub(crate) fn refill_prop(site: &Cell<PropSite>, o: &p8_runtime::object::Object,
     let Some((slot, prop)) = visible_slot(o, name, scope) else { return false };
     match prop_entry(o, name, slot, prop, scope_addr) {
         Some(entry) => {
-            site.set(entry);
+            store_prop(clo, site, o, scope, entry);
             true
         }
         None => false,
@@ -1033,6 +1156,7 @@ impl Context<'_> {
         if let Some(site) = site
             && let Some((_, (key, keep))) = self.class_key(clo, class, w)
         {
+            clo.mark_dirty(DIRTY_STATICS);
             *site.borrow_mut() = StaticSite { key, scope: self.scope_addr(), _keep: keep, cell: Some(Rc::clone(&cell)) };
         }
         Ok(cell)
@@ -1048,6 +1172,7 @@ impl Context<'_> {
         }
         let c = self.class_of(&clo.code, i, w)?;
         if named {
+            clo.mark_dirty(DIRTY_CLASS_REFS);
             *clo.class_refs[i as usize].borrow_mut() = Rc::downgrade(&c);
         }
         Ok(c)
@@ -1121,6 +1246,13 @@ impl Context<'_> {
         };
         let this = (!s.is_static).then(|| Rc::clone(o));
         Some(crate::classes::MethodFrame::method(func, this, declaring, Rc::clone(&o.class)))
+    }
+
+    /// After a full method lookup: remember an ordinary call on a closure's
+    /// method slot, marking the closure dirty for request-end cleanup.
+    pub(crate) fn remember_clo_method(&self, clo: &Closure, method: usize, o: &Rc<p8_runtime::object::Object>, m: &crate::classes::MethodFrame) {
+        clo.mark_dirty(DIRTY_METHOD_SITES);
+        self.remember_method(&clo.methods[method], o, m);
     }
 
     /// After a full method lookup: remember an ordinary call (the object's
@@ -1336,7 +1468,7 @@ impl Context<'_> {
     /// After `static_frame` resolved a static-syntax call: remember the
     /// method for this target class and scope (not a __call/__callStatic
     /// trampoline).
-    pub(crate) fn remember_static(&self, site: &RefCell<Option<MethodSite>>, target: &Rc<p8_runtime::object::Class>, m: &crate::classes::MethodFrame) {
+    pub(crate) fn remember_static(&self, clo: &Closure, method: usize, target: &Rc<p8_runtime::object::Class>, m: &crate::classes::MethodFrame) {
         // (A trait's own is reported on each call: trait_static_deprecated.)
         if m.trampoline.is_some() || m.closure.is_some() || target.flags & p8_runtime::object::CLASS_TRAIT != 0 {
             return;
@@ -1346,7 +1478,8 @@ impl Context<'_> {
             crate::classes::Code::User(c) => MethodCode::User(Rc::downgrade(c)),
             crate::classes::Code::Native(n, name) => MethodCode::Native(*n, name.clone(), Cell::new(None)),
         };
-        *site.borrow_mut() = Some(MethodSite {
+        clo.mark_dirty(DIRTY_METHOD_SITES);
+        *clo.methods[method].borrow_mut() = Some(MethodSite {
             class: Rc::as_ptr(target) as usize,
             scope: self.scope_addr(),
             code,
@@ -1357,11 +1490,12 @@ impl Context<'_> {
 
     /// After a full property read: remember where a declared, visible,
     /// hookless property of this class is, for the next read here.
-    pub(crate) fn remember_prop(&self, site: &Cell<PropSite>, o: &Rc<p8_runtime::object::Object>, name: &Value) {
+    pub(crate) fn remember_prop(&self, clo: &Closure, site: &Cell<PropSite>, o: &Rc<p8_runtime::object::Object>, name: &Value) {
         let Some(name) = name.as_str() else { return };
         let Ok(Some((slot, prop))) = self.prop_slot(o, name.as_bytes()) else { return };
-        if let Some(entry) = prop_entry(o, name.as_bytes(), slot, prop, self.scope_addr()) {
-            site.set(entry);
+        let scope = self.scope_class();
+        if let Some(entry) = prop_entry(o, name.as_bytes(), slot, prop, scope.map_or(0, |c| Rc::as_ptr(c) as usize)) {
+            store_prop(clo, site, o, scope, entry);
         }
     }
 }
@@ -1455,8 +1589,21 @@ impl SiteClass<'_> {
     }
 }
 
-/// What a call site or constant fetch resolved to, in one context.
-#[derive(Clone)]
+/// What a call site or constant fetch cached for the current request
+/// (`Closure::sites`). `Copy` so it lives in `Cell<Option<Site>>` and
+/// resets in place at request end without reallocating or touching `Rc`.
+#[derive(Clone, Copy)]
+pub(crate) enum Site {
+    /// A user function: its closure's index in `Context::closures`.
+    User(u32),
+    /// A builtin function: its index in `Registry`.
+    Builtin(u32),
+    /// A resolved global constant: its index in `Context::const_sites`.
+    Constant(u32),
+}
+
+/// What a function lookup or call site resolved to, in one context.
+#[derive(Clone, Copy)]
 pub(crate) enum Callee {
     /// A user function: its closure's index in the context's table (an
     /// index, not a reference: a recursive function's call site names the
@@ -1464,7 +1611,6 @@ pub(crate) enum Callee {
     /// freed).
     User(u32),
     Builtin(usize),
-    Constant(Value),
 }
 
 #[cfg(test)]
@@ -1483,14 +1629,17 @@ mod tests {
         let mut table = super::GrowOnly::filled(0, &stand_in);
         table.push(Rc::clone(&stand_in));
         table.push(Rc::clone(&stand_in));
-        let first = Rc::clone(table.made_at(1, &stand_in, || Rc::new("made")));
-        assert!(!Rc::ptr_eq(&first, &stand_in) && *first == "made");
-        let again = Rc::clone(table.made_at(1, &stand_in, || panic!("a made entry is not made again")));
-        assert!(Rc::ptr_eq(&first, &again), "the entry is the one made first");
+        let (first, fresh) = table.made_at(1, &stand_in, || Rc::new("made"));
+        let first = Rc::clone(first);
+        assert!(fresh && !Rc::ptr_eq(&first, &stand_in) && *first == "made");
+        let (again, fresh) = table.made_at(1, &stand_in, || panic!("a made entry is not made again"));
+        let again = Rc::clone(again);
+        assert!(!fresh && Rc::ptr_eq(&first, &again), "the entry is the one made first");
         // Naming something else as the stand-in replaces nothing either.
         let other = Rc::new("other");
-        let still = Rc::clone(table.made_at(1, &other, || panic!("only the stand-in is replaced")));
-        assert!(Rc::ptr_eq(&first, &still));
+        let (still, fresh) = table.made_at(1, &other, || panic!("only the stand-in is replaced"));
+        let still = Rc::clone(still);
+        assert!(!fresh && Rc::ptr_eq(&first, &still));
         assert!(Rc::ptr_eq(&table[0], &stand_in) && table.len() == 2, "the other entry is as pushed");
     }
 
