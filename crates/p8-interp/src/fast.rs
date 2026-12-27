@@ -668,9 +668,10 @@ impl Context<'_> {
                         // (A site not resolved yet, a user function's: the
                         // call, out of line on the arm's operands, `call_ops`,
                         // which resolves it, as `step` runs it.)
-                        let Some(&Callee::Builtin(i)) = clo.sites[(imm & 0xffff) as usize].get() else {
+                        let Some(Site::Builtin(i)) = clo.sites[(imm & 0xffff) as usize].get() else {
                             out!(((imm & 0xffff) as u16, Reg::from(b), c, Reg::from(a)), |cx, regs, clo, base, _, at, ops| cx.call_ops(regs, clo, base, at, ops))
                         };
+                        let i = i as usize;
                         // The rest (`count()` of a Countable, a string
                         // converted, a warning): the builtin's call, out of
                         // line as the Call arm's (`builtin_call`).
@@ -718,7 +719,7 @@ impl Context<'_> {
                     Op::IntrinsicRegs => {
                         ops!(a, b, c, imm);
                         let r = match clo.sites[(imm & 0xffff) as usize].get() {
-                            Some(&Callee::Builtin(_)) => intrinsic(imm >> 16, &w[rx!(b)]),
+                            Some(Site::Builtin(_)) => intrinsic(imm >> 16, &w[rx!(b)]),
                             _ => None,
                         };
                         if let Some(r) = r {
@@ -996,10 +997,10 @@ impl Context<'_> {
                         ops!(a, b, c, imm);
                         // A first read, a deprecated or undefined constant:
                         // out of line on the arm's operands (`fetch_const_ops`).
-                        let Some(Callee::Constant(v)) = clo.sites[imm as usize].get() else {
+                        let Some(Site::Constant(idx)) = clo.sites[imm as usize].get() else {
                             out!((Reg::from(a), imm as u16), |cx, regs, clo, base, _, at, ops| cx.fetch_const_ops(regs, clo, base, at, ops))
                         };
-                        let v = v.clone();
+                        let v = self.const_sites[idx as usize].clone();
                         done!(put(&mut w[rx!(a)], v));
                     }
                     // foreach over an array (a defined, non-reference
@@ -1041,9 +1042,9 @@ impl Context<'_> {
                             };
                         }
                         let by_ref = match clo.sites[(imm & 0xffff) as usize].get() {
-                            Some(&Callee::User(f)) => self.codes()[f as usize].param_by_ref(n),
-                            Some(&Callee::Builtin(i)) => self.isolate.registry.by_ref(i, n),
-                            Some(Callee::Constant(_)) => false,
+                            Some(Site::User(f)) => self.codes()[f as usize].param_by_ref(n),
+                            Some(Site::Builtin(i)) => self.isolate.registry.by_ref(i as usize, n),
+                            Some(Site::Constant(_)) => false,
                             None => miss!(),
                         };
                         if by_ref {
@@ -1070,7 +1071,7 @@ impl Context<'_> {
                             };
                         }
                         match clo.sites[imm as usize].get() {
-                            Some(&Callee::User(target)) => {
+                            Some(Site::User(target)) => {
                                 let target = &self.closures[target as usize];
                                 if !direct(target.shape, &target.code, n) || self.stop.load(AtomicOrdering::Relaxed) != NO_INTERRUPT {
                                     uncached!();
@@ -1080,7 +1081,8 @@ impl Context<'_> {
                                 pc = 0;
                                 continue 'frame;
                             }
-                            Some(&Callee::Builtin(i)) => {
+                            Some(Site::Builtin(i)) => {
+                                let i = i as usize;
                                 // Frameless when the builtin can be and its
                                 // arguments need no conversion (and no header
                                 // callback can run before output).
@@ -1112,7 +1114,7 @@ impl Context<'_> {
                         ops!(a, b, c, imm);
                         let (start, n) = (rx!(a), rx!(b));
                         let site = clo.sites[(imm & 0xffff) as usize].get();
-                        if let Some(&Callee::User(target)) = site {
+                        if let Some(Site::User(target)) = site {
                             let target = &self.closures[target as usize];
                             if direct(target.shape, &target.code, b) && self.stop.load(AtomicOrdering::Relaxed) == NO_INTERRUPT {
                                 let args = rk!((imm >> 16) as usize);
@@ -1145,7 +1147,8 @@ impl Context<'_> {
                                 pc = 0;
                                 continue 'frame;
                             }
-                        } else if let Some(&Callee::Builtin(i)) = site {
+                        } else if let Some(Site::Builtin(i)) = site {
+                            let i = i as usize;
                             let call = self.isolate.registry.call(i);
                             if imm & insn::ARG_CONST != 0 {
                                 // `f('literal')`: the one argument is the
@@ -1515,7 +1518,7 @@ impl Context<'_> {
                         let Some(site) = clo.props.get((imm & 0xffff) as usize) else { slow!() };
                         // (A class or scope the entry has not seen: filled
                         // again for this one, `refill_if_missed`.)
-                        refill_if_missed(site, o, &clo.consts[(imm & 0xffff) as usize], top.scope.as_ref());
+                        refill_if_missed(clo, site, o, &clo.consts[(imm & 0xffff) as usize], top.scope.as_ref());
                         // (Its own handle: the window is written while it is used.)
                         let o = Rc::clone(o);
                         let scope = top.scope.as_ref().map_or(0, |c| Rc::as_ptr(c) as usize);
@@ -1650,7 +1653,7 @@ impl Context<'_> {
                             o
                         };
                         let Some(site) = clo.props.get((imm & 0xffff) as usize) else { slow!() };
-                        refill_if_missed(site, o, &clo.consts[(imm & 0xffff) as usize], top.scope.as_ref());
+                        refill_if_missed(clo, site, o, &clo.consts[(imm & 0xffff) as usize], top.scope.as_ref());
                         let scope = top.scope.as_ref().map_or(0, |c| Rc::as_ptr(c) as usize);
                         let Some(v) = prop_inc_dec(o, site.get(), scope, imm) else { slow!() };
                         done!(put(&mut w[rx!(b)], v));
@@ -1720,7 +1723,7 @@ impl Context<'_> {
                         ops!(a, b, c, imm);
                         let Some(o) = w[rx!(b)].as_object() else { slow!() };
                         let Some(site) = clo.props.get(imm as usize) else { slow!() };
-                        refill_if_missed(site, o, &clo.consts[imm as usize], top.scope.as_ref());
+                        refill_if_missed(clo, site, o, &clo.consts[imm as usize], top.scope.as_ref());
                         let scope = top.scope.as_ref().map_or(0, |c| Rc::as_ptr(c) as usize);
                         let Some(cell) = prop_ref_cached(o, site.get(), scope) else { slow!() };
                         done!(put(&mut w[rx!(a)], Value::reference(cell)));
@@ -1751,9 +1754,9 @@ impl Context<'_> {
                         ops!(a, b, c, imm);
                         let n = usize::from(c);
                         let by_ref = match clo.sites[imm as usize].get() {
-                            Some(&Callee::User(f)) => self.codes()[f as usize].param_by_ref(n),
-                            Some(&Callee::Builtin(i)) => self.isolate.registry.by_ref(i, n),
-                            Some(Callee::Constant(_)) => false,
+                            Some(Site::User(f)) => self.codes()[f as usize].param_by_ref(n),
+                            Some(Site::Builtin(i)) => self.isolate.registry.by_ref(i as usize, n),
+                            Some(Site::Constant(_)) => false,
                             None => out!((Reg::from(a), imm as u16, c), |cx, regs, clo, base, _, at, ops| cx.func_arg_by_ref_ops(regs, clo, base, at, ops)),
                         };
                         done!(put(&mut w[rx!(a)], Value::bool(by_ref)));
@@ -1892,7 +1895,7 @@ impl Context<'_> {
                         };
                         let Some(site) = clo.props.get((imm & 0xffff) as usize) else { slow!() };
                         let y = if imm & insn::PROP_OP_K != 0 { cst!(b) } else { &w[rx!(b)] };
-                        let Some(v) = prop_op(o, site, &clo.consts, (imm & 0xffff) as usize, top.scope.as_ref(), insn::binop(imm >> 16), y) else { slow!() };
+                        let Some(v) = prop_op(clo, o, site, (imm & 0xffff) as usize, top.scope.as_ref(), insn::binop(imm >> 16), y) else { slow!() };
                         done!(put(&mut w[rx!(c)], v));
                     }
                     // `unset($x)`: the register undefined (a destructor due
@@ -2159,7 +2162,7 @@ impl Context<'_> {
                         let Some(site) = clo.props.get(imm as usize) else { general!() };
                         let v = match cached_prop(site.get(), o, || scope) {
                             Some(v) => v,
-                            None if refill_prop(site, o, &clo.consts[imm as usize], scope) => match cached_prop(site.get(), o, || scope) {
+                            None if refill_prop(clo, site, o, &clo.consts[imm as usize], scope) => match cached_prop(site.get(), o, || scope) {
                                 Some(v) => v,
                                 None => general!(),
                             },
@@ -2837,12 +2840,12 @@ fn isset_path(w: &[Value], var: usize, keys: usize, n: usize) -> Option<bool> {
 /// name, `consts[site]`), not in the arm: the arm tests nothing of the
 /// entry.
 #[inline(never)]
-fn prop_op(o: &Rc<Object>, entry: &Cell<PropSite>, consts: &[Value], site: usize, scope: Option<&Rc<Class>>, op: BinOp, y: &Value) -> Option<Value> {
+fn prop_op(clo: &Closure, o: &Rc<Object>, entry: &Cell<PropSite>, site: usize, scope: Option<&Rc<Class>>, op: BinOp, y: &Value) -> Option<Value> {
     let scalar = |v: &Value| matches!(v.kind(), Kind::Null | Kind::Bool | Kind::Int | Kind::Float | Kind::Str);
     let at = scope.map_or(0, |c| Rc::as_ptr(c) as usize);
     let slot = match cached_slot(entry.get(), o, at) {
         Some(slot) => slot,
-        None if refill_prop(entry, o, consts.get(site)?, scope) => cached_slot(entry.get(), o, at)?,
+        None if refill_prop(clo, entry, o, clo.consts.get(site)?, scope) => cached_slot(entry.get(), o, at)?,
         None => return None,
     };
     let p = &o.class.properties[slot];

@@ -248,6 +248,9 @@ pub struct Isolate {
     /// The declared code and the classes linked, kept from one request to
     /// the next by a server's (`keep_classes`).
     pub(crate) kept: crate::kept::Kept,
+    /// Backing storage for `Context::const_sites`, cleared between requests
+    /// with capacity reused.
+    pub(crate) const_sites: Vec<Value>,
 }
 
 /// The names of classes the engine makes objects of itself (a closure, a
@@ -294,6 +297,7 @@ impl Isolate {
             partials: RefCell::new(HashMap::default()),
             native: None,
             kept: Default::default(),
+            const_sites: Vec::new(),
             registry,
         }
     }
@@ -422,7 +426,7 @@ impl Isolate {
         self.interrupt.store(NO_INTERRUPT, AtomicOrdering::Relaxed);
         // Here, not where a request ends: however it ended (one that did
         // not compile runs nothing at its end), this comes next.
-        self.kept.start_request();
+        self.kept.start_request(&self.unbuilt);
         let stop = Arc::clone(&self.interrupt);
         let default = |name: &[u8]| self.registry.ini_default(name).flatten();
         let limit = StackLimit::new(Arc::clone(&stop), default(b"memory_limit"), default(b"memory_hard_limit_percent"));
@@ -436,13 +440,15 @@ impl Isolate {
         let resource_ids = Rc::new(Ids::monotonic_beside(&ids));
         let user_calls = [b"call_user_func".as_slice(), b"call_user_func_array"].map(|n| self.registry.lookup(n).unwrap_or(usize::MAX));
         let user_call_twins = user_calls.map(|i| self.registry.twin(i).unwrap_or(usize::MAX));
-        let closures = GrowOnly::filled(self.kept.codes().len(), &self.unbuilt);
+        let closures = self.kept.take_closures(&self.unbuilt);
+        let const_sites = std::mem::take(&mut self.const_sites);
         Context {
             stop,
             isolate: self,
             frames,
             functions: HashMap::default(),
             closures,
+            const_sites,
             constants: p8_runtime::fast::IndexMap::default(),
             globals: p8_runtime::fast::IndexMap::default(),
             main_cvs: None,
@@ -555,6 +561,9 @@ pub struct Context<'i> {
     /// It only grows, as `codes()` does (`GrowOnly`): an index a call site
     /// kept names the same code for the context's life.
     pub(crate) closures: GrowOnly<Rc<Closure>>,
+    /// Values resolved by `Op::FetchConst` (`Site::Constant(index)`), cleared
+    /// at request end with capacity reused across requests.
+    pub(crate) const_sites: Vec<Value>,
     /// Constants the script defined (define(), const).
     /// The script's own constants, in the order defined, by key
     /// (p8_runtime::ext::const_key): each with its name as defined.
@@ -789,6 +798,21 @@ pub struct Context<'i> {
     /// Last, so that it goes when everything else here has (never read:
     /// its drop is what it is for).
     pub(crate) _leftovers: Leftovers,
+}
+
+impl Drop for Context<'_> {
+    fn drop(&mut self) {
+        // Runs BEFORE fields (including `_leftovers`) drop, so kept closures
+        // release all request-scoped references before reachability GC runs.
+        self.const_sites.clear();
+        if self.const_sites.capacity() <= KEPT_REGS {
+            self.isolate.const_sites = std::mem::take(&mut self.const_sites);
+        }
+        if self.isolate.kept.keep {
+            let closures = std::mem::take(&mut self.closures);
+            self.isolate.kept.return_closures(closures, &self.isolate.unbuilt);
+        }
+    }
 }
 
 /// Frees the cycles left of a request whose objects `release_request` did

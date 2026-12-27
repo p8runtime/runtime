@@ -227,6 +227,11 @@ pub const CLASS_MAGIC_PROPS: u32 = 8192;
 /// #[AllowDynamicProperties] (its own or a parent's): no deprecation for
 /// creating a dynamic property.
 pub const CLASS_ALLOW_DYNAMIC: u32 = 16384;
+/// Retained across requests by the isolate (built-in classes in
+/// `Isolate::builtin_classes`/`made`, and user classes stored in
+/// `Kept::classes`): its `Rc<Class>` address stays exclusively its own for
+/// the entire `Kept` epoch (until `Kept::clear()`).
+pub const CLASS_KEPT: u32 = 32768;
 
 /// A property's hooks (Property::hooks): a get hook, a set hook, and
 /// whether it is virtual (no stored value: no hook uses `$this->name`).
