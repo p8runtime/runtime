@@ -862,25 +862,18 @@ fn object_class(ctx: &mut dyn Ctx, name: &[u8]) -> Result<Option<Rc<Class>>, Opt
     Ok(class)
 }
 
-/// A property from its serialized name: "\0*\0p" protected, "\0C\0p"
-/// private to C, else public (or dynamic). A typed declared property
-/// takes the value as strict code assigns it (php_var_unserialize's
-/// zend_verify_prop_assignable_by_ref, strict): an int for a float is
-/// widened, any other value not of its type is the TypeError.
-fn set_property(ctx: &mut dyn Ctx, o: &Object, key: Key, v: Value) -> Result<(), Throw> {
-    let raw = match &key {
-        Key::Int(i) => i.to_string().into_bytes(),
-        Key::Str(s) => s.as_bytes().to_vec(),
-    };
+/// The declared property a serialized name is for: "\0*\0p" protected,
+/// "\0C\0p" private to C, else by its name; and the name alone.
+pub(crate) fn declared_slot<'a>(class: &Class, raw: &'a [u8]) -> (Option<usize>, &'a [u8]) {
     let (declaring, name): (Option<&[u8]>, &[u8]) = if raw.first() == Some(&0) {
         match raw[1..].iter().position(|&c| c == 0) {
             Some(end) => (Some(&raw[1..1 + end]), &raw[2 + end..]),
-            None => (None, &raw[..]),
+            None => (None, raw),
         }
     } else {
-        (None, &raw[..])
+        (None, raw)
     };
-    let props = &o.class.properties;
+    let props = &class.properties;
     let slot = match declaring {
         Some(b"*") => props.iter().position(|p| p.name.as_bytes() == name && p.visibility == Visibility::Protected),
         Some(c) => props.iter().position(|p| p.name.as_bytes() == name && p.visibility == Visibility::Private && p.declaring_name.as_bytes().eq_ignore_ascii_case(c)),
@@ -892,22 +885,38 @@ fn set_property(ctx: &mut dyn Ctx, o: &Object, key: Key, v: Value) -> Result<(),
             named(Visibility::Public).or_else(|| named(Visibility::Protected)).or_else(|| named(Visibility::Private))
         }
     };
-    match slot {
-        Some(i) => {
-            // (A value an `R:` shares is checked, and widened, in its
-            // reference, which the property then holds.)
-            let v = match v.as_reference() {
-                Some(cell) => {
-                    let inner = cell.borrow().clone();
-                    let checked = ctx.typed_prop_value(o, i, inner, true)?;
-                    *cell.borrow_mut() = checked;
-                    v
-                }
-                None => ctx.typed_prop_value(o, i, v, true)?,
-            };
-            o.slots()[i].set(v)
+    (slot, name)
+}
+
+/// An unserialized value for declared property `i`. A typed one takes it
+/// as strict code assigns it (php_var_unserialize's
+/// zend_verify_prop_assignable_by_ref, strict): an int for a float is
+/// widened, any other value not of its type is the TypeError. (A value an
+/// `R:` shares is checked, and widened, in its reference, which the
+/// property then holds.)
+pub(crate) fn set_slot(ctx: &mut dyn Ctx, o: &Object, i: usize, v: Value) -> Result<(), Throw> {
+    let v = match v.as_reference() {
+        Some(cell) => {
+            let inner = cell.borrow().clone();
+            let checked = ctx.typed_prop_value(o, i, inner, true)?;
+            *cell.borrow_mut() = checked;
+            v
         }
-        None => {
+        None => ctx.typed_prop_value(o, i, v, true)?,
+    };
+    o.slots()[i].set(v);
+    Ok(())
+}
+
+/// A property from its serialized name: the declared one, else dynamic.
+fn set_property(ctx: &mut dyn Ctx, o: &Object, key: Key, v: Value) -> Result<(), Throw> {
+    let raw = match &key {
+        Key::Int(i) => i.to_string().into_bytes(),
+        Key::Str(s) => s.as_bytes().to_vec(),
+    };
+    match declared_slot(&o.class, &raw) {
+        (Some(i), _) => set_slot(ctx, o, i, v)?,
+        (None, name) => {
             o.dynamic_mut().insert(Key::from_string(PhpStr::from(name)), v);
         }
     }
