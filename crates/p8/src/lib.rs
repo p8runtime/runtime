@@ -40,6 +40,8 @@ pub use opcache::OpcacheSettings;
 mod package;
 pub use package::{Package, PackageCheck, PackageError};
 mod request;
+mod stamp;
+use stamp::Stamp;
 
 /// Native code (#402): what a p8-built executable gives the engine to run
 /// some of its package's functions as machine code
@@ -106,6 +108,7 @@ impl Platform {
                 loading: Mutex::default(),
                 files: None,
                 package: None,
+                check: None,
                 compiled: AtomicUsize::new(0),
                 opcache: None,
                 partials: AtomicUsize::new(0),
@@ -247,6 +250,32 @@ impl Platform {
         self.with(Some(Mutex::new(HashMap::new())), files)
     }
 
+    /// Look at every file as a server does that runs the same ones again
+    /// and again (it keeps them, [`Platform::keep_compiled`], and has its
+    /// package, [`Platform::with_package`], if it has one). Each time a
+    /// file is loaded, by [`Platform::compile_file`] or an include, it is
+    /// checked by `check`:
+    ///
+    /// - `Hash`: it is read, and compiled again when its source is not the
+    ///   one it was compiled from.
+    /// - `Stat`: it is looked at (one `stat`), and read only when it is
+    ///   not the file that was read last: another inode or size, or a time
+    ///   that changed (its contents' or its own, mtime and ctime). Then it
+    ///   goes as with `Hash`. The first time it is always read, a packaged
+    ///   file too, and again while it had changed less than 2 seconds
+    ///   before it was read, as it could change once more and keep its
+    ///   times.
+    /// - `Trust`: a packaged file is not looked at; any other is checked
+    ///   as with `Stat`.
+    ///
+    /// Not while OPcache runs ([`Platform::opcache`]), which checks files
+    /// by its own rules.
+    pub fn check_files(self, check: PackageCheck) -> Platform {
+        let compiler = Arc::try_unwrap(self.compiler).unwrap_or_else(|_| panic!("a Platform is configured before it is shared"));
+        let package = compiler.package.map(|p| p.checked_by(check));
+        Platform { compiler: Arc::new(Compiler { package, check: Some(check), ..compiler }) }
+    }
+
     /// Keep every compiled file on disk in `dir` (made if missing), and
     /// read it back instead of compiling it again, in this process or any
     /// later one: what `opcache.file_cache` is to PHP. A file is found by
@@ -300,7 +329,22 @@ impl Platform {
 
     /// Compile a file's source.
     pub fn compile(&self, source: &[u8], file: &str) -> Result<Script, Error> {
-        self.compiler.file(source, file).map(|program| Script { program, registry: Arc::clone(&self.compiler.registry) })
+        self.compiler.file(source, file, None).map(|program| self.script(program))
+    }
+
+    /// The file at `file` (a resolved path) compiled, and read only if it
+    /// has to be ([`Platform::check_files`]). None: this Platform does not
+    /// look at files itself, or could not read this one; the host reads
+    /// it, and has it compiled ([`Platform::compile`]).
+    pub fn compile_file(&self, file: &str) -> Option<Result<Script, Error>> {
+        if !self.compiler.loads_files() {
+            return None;
+        }
+        Some(self.compiler.load_file(file)?.map(|program| self.script(program)))
+    }
+
+    fn script(&self, program: Arc<p8_bytecode::Program>) -> Script {
+        Script { program, registry: Arc::clone(&self.compiler.registry) }
     }
 
     /// A script's bytecode, as text (for `--dump`).
@@ -312,6 +356,8 @@ impl Platform {
 thread_local! {
     /// Files compiled from source on this thread, by any Platform.
     static COMPILED_HERE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Files read to check them, on this thread ([`Platform::check_files`]).
+    static READ_HERE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// How many files have been compiled from their source on the calling
@@ -319,6 +365,12 @@ thread_local! {
 /// requests compiled; [`Platform::compiled_files`] counts every thread's).
 pub fn compiled_on_this_thread() -> usize {
     COMPILED_HERE.with(|n| n.get())
+}
+
+/// How many PHP files have been read on the calling thread by Platforms
+/// that check them ([`Platform::check_files`]): the ones that had to be.
+pub fn read_on_this_thread() -> usize {
+    READ_HERE.with(|n| n.get())
 }
 
 /// What compiles a script and the files it includes.
@@ -334,6 +386,8 @@ struct Compiler {
     files: Option<Arc<file_cache::FileCache>>,
     /// The project's files compiled ahead of time, if there are.
     package: Option<Package>,
+    /// How a server checks its files ([`Platform::check_files`]).
+    check: Option<PackageCheck>,
     /// Files compiled from source.
     compiled: AtomicUsize,
     /// Zend OPcache over the cache, when the host reports one.
@@ -348,6 +402,9 @@ struct Compiler {
 /// loaded again, and what OPcache knows of it.
 struct Kept {
     source: Source,
+    /// The file as it was when `source` was read, if that tells it from
+    /// any later one ([`Platform::check_files`]).
+    stamp: Option<Stamp>,
     program: Arc<p8_bytecode::Program>,
     stats: opcache::ScriptStats,
 }
@@ -400,9 +457,11 @@ impl Drop for Leave<'_> {
 }
 
 impl Compiler {
-    fn file(&self, source: &[u8], file: &str) -> Result<Arc<p8_bytecode::Program>, Error> {
+    /// The program of `file`, whose source is `source`; `stamp` is the
+    /// file as it was when that was read, if it is to be known by it.
+    fn file(&self, source: &[u8], file: &str, stamp: Option<Stamp>) -> Result<Arc<p8_bytecode::Program>, Error> {
         let Some(cache) = &self.cache else { return self.load(source, file).map(|(program, _)| program) };
-        if let Some(program) = self.kept(cache, source, file) {
+        if let Some(program) = self.kept(cache, source, file, &stamp) {
             return Ok(program);
         }
         // Isolates on other threads may want the same file now: one loads
@@ -414,14 +473,15 @@ impl Compiler {
         // new one there for a changed file).
         let _leave = Leave { loading: &self.loading, file, gate: &gate };
         let _held = gate.lock().unwrap_or_else(|e| e.into_inner());
-        match self.kept(cache, source, file) {
+        match self.kept(cache, source, file, &stamp) {
             Some(program) => Ok(program),
-            None => self.load_and_keep(cache, source, file),
+            None => self.load_and_keep(cache, source, file, stamp),
         }
     }
 
-    /// What `cache` keeps of `file` for this source, if it is still valid.
-    fn kept(&self, cache: &Mutex<HashMap<String, Kept>>, source: &[u8], file: &str) -> Option<Arc<p8_bytecode::Program>> {
+    /// What `cache` keeps of `file` for this source, if it is still valid
+    /// (from now on known by `stamp`, if there is one).
+    fn kept(&self, cache: &Mutex<HashMap<String, Kept>>, source: &[u8], file: &str, stamp: &Option<Stamp>) -> Option<Arc<p8_bytecode::Program>> {
         // While OPcache runs, a file it caches is checked by its rules (so,
         // as in PHP, a changed file can run as it was until revalidated);
         // anything else p8 keeps is used again only while its source is
@@ -449,6 +509,9 @@ impl Compiler {
                     if let Some(o) = opcache.filter(|_| entry.stats.opcache) {
                         o.hit(&mut entry.stats);
                     }
+                    if stamp.is_some() {
+                        entry.stamp.clone_from(stamp);
+                    }
                     return Some(Arc::clone(&entry.program));
                 }
                 kept.remove(file);
@@ -466,7 +529,7 @@ impl Compiler {
 
     /// `file` loaded (from the package, the file cache, or compiled), and
     /// kept in `cache`.
-    fn load_and_keep(&self, cache: &Mutex<HashMap<String, Kept>>, source: &[u8], file: &str) -> Result<Arc<p8_bytecode::Program>, Error> {
+    fn load_and_keep(&self, cache: &Mutex<HashMap<String, Kept>>, source: &[u8], file: &str, stamp: Option<Stamp>) -> Result<Arc<p8_bytecode::Program>, Error> {
         let opcache = self.opcache.as_ref().filter(|o| o.active());
         let (program, packaged) = self.load(source, file)?;
         let stats = match opcache {
@@ -486,8 +549,35 @@ impl Compiler {
             Some(hash) => Source::Hash(source.len(), hash),
             None => Source::Bytes(source.to_vec()),
         };
-        cache.lock().unwrap_or_else(|e| e.into_inner()).insert(file.to_string(), Kept { source, program: Arc::clone(&program), stats });
+        cache.lock().unwrap_or_else(|e| e.into_inner()).insert(file.to_string(), Kept { source, stamp, program: Arc::clone(&program), stats });
         Ok(program)
+    }
+
+    /// The program of the file at `file` (a resolved path), which is read
+    /// only if it has to be ([`Platform::check_files`], or the check a run
+    /// opened its package with). None: it is to be read, and loaded with
+    /// `file` (or it can't be read).
+    fn load_file(&self, file: &str) -> Option<Result<Arc<p8_bytecode::Program>, Error>> {
+        let Some(check) = self.check else { return self.file_unread(file).map(Ok) };
+        if check == PackageCheck::Trust
+            && let Some(program) = self.file_unread(file)
+        {
+            return Some(Ok(program));
+        }
+        let stamp = if check == PackageCheck::Hash { None } else { Stamp::of(file) };
+        if let (Some(cache), Some(_)) = (&self.cache, &stamp)
+            && let Some(entry) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(file)
+            && entry.stamp == stamp
+        {
+            return Some(Ok(Arc::clone(&entry.program)));
+        }
+        // (The stamp is older than the source: a change between the two
+        // gives the file another one.)
+        let taken = std::time::SystemTime::now();
+        let source = std::fs::read(file).ok()?;
+        READ_HERE.with(|n| n.set(n.get() + 1));
+        let stamp = stamp.filter(|s| s.vouches_for(source.len(), taken));
+        Some(self.file(&source, file, stamp))
     }
 
     /// The program of the file at `file` (a resolved path) when the
@@ -508,18 +598,18 @@ impl Compiler {
         let (program, len) = package.unread(file, self.registry.symbols())?;
         let program = Arc::new(program);
         if let Some(cache) = &self.cache {
-            let kept = Kept { source: Source::Unread(len), program: Arc::clone(&program), stats: opcache::ScriptStats::default() };
+            let kept = Kept { source: Source::Unread(len), stamp: None, program: Arc::clone(&program), stats: opcache::ScriptStats::default() };
             cache.lock().unwrap_or_else(|e| e.into_inner()).insert(file.to_string(), kept);
         }
         Some(program)
     }
 
-    /// Whether a file can be loaded without its source being read: a
-    /// package that checks files by their size and time, or trusts
-    /// itself (not while OPcache, which checks files by its own rules,
-    /// runs).
-    fn loads_unread(&self) -> bool {
-        self.package.as_ref().is_some_and(|p| p.check() != PackageCheck::Hash) && !self.opcache.as_ref().is_some_and(|o| o.active())
+    /// Whether `load_file` is to be asked for a file before it is read: a
+    /// server's files are checked there, and so are those of a package
+    /// that checks files by their size and time, or trusts itself (not
+    /// while OPcache, which checks files by its own rules, runs).
+    fn loads_files(&self) -> bool {
+        (self.check.is_some() || self.package.as_ref().is_some_and(|p| p.check() != PackageCheck::Hash)) && !self.opcache.as_ref().is_some_and(|o| o.active())
     }
 
     /// A request starts: OPcache's pending restart (opcache_reset())
@@ -558,15 +648,16 @@ impl Compiler {
     }
 }
 
+fn load_error(e: Error) -> p8_interp::LoadError {
+    p8_interp::LoadError { parse: e.kind == ErrorKind::Parse, message: e.message, line: e.line }
+}
+
 /// What compiles the files a context's script includes.
 struct Load(Arc<Compiler>);
 
 impl p8_interp::Loader for Load {
     fn load(&self, source: &[u8], file: &str) -> Result<Arc<p8_bytecode::Program>, p8_interp::LoadError> {
-        match self.0.file(source, file) {
-            Ok(program) => Ok(program),
-            Err(e) => Err(p8_interp::LoadError { parse: e.kind == ErrorKind::Parse, message: e.message, line: e.line }),
-        }
+        self.0.file(source, file, None).map_err(load_error)
     }
 
     fn code_cache(&self) -> Option<Arc<dyn p8_runtime::opcache::CodeCache>> {
@@ -574,12 +665,12 @@ impl p8_interp::Loader for Load {
         Some(Arc::clone(&self.0) as Arc<dyn p8_runtime::opcache::CodeCache>)
     }
 
-    fn loads_unread(&self) -> bool {
-        self.0.loads_unread()
+    fn loads_files(&self) -> bool {
+        self.0.loads_files()
     }
 
-    fn load_unread(&self, file: &str) -> Option<Arc<p8_bytecode::Program>> {
-        self.0.file_unread(file)
+    fn load_file(&self, file: &str) -> Option<Result<Arc<p8_bytecode::Program>, p8_interp::LoadError>> {
+        Some(self.0.load_file(file)?.map_err(load_error))
     }
 
     fn load_eval(&self, code: &[u8], file: &str) -> Result<Arc<p8_bytecode::Program>, p8_interp::LoadError> {

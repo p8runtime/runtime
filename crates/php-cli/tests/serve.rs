@@ -175,6 +175,12 @@ fn compiled(line: &str) -> usize {
     count.parse().unwrap_or_else(|_| panic!("a count in {line:?}"))
 }
 
+/// The number of files a request's log line says it read.
+fn read(line: &str) -> usize {
+    let count = line.rsplit(" - ").nth(1).and_then(|s| s.split(' ').next()).expect("a count");
+    count.parse().unwrap_or_else(|_| panic!("a count in {line:?}"))
+}
+
 /// A project of its own (`name`) holding `files` (name, source).
 fn site(name: &str, files: &[(&str, &str)]) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("p8_serve").join(name);
@@ -1198,6 +1204,168 @@ fn a_native_server_runs_edited_files_and_does_not_serve_itself() {
     }
 }
 
+/// What the page prints, how many files it read, how many it compiled.
+fn page(serve: &Serve, path: &str) -> (String, usize, usize) {
+    let (body, line) = serve.get(path);
+    (body, read(&line), compiled(&line))
+}
+
+/// Past the time in which a file can change and keep its times.
+fn settle() {
+    std::thread::sleep(Duration::from_millis(2100));
+}
+
+/// `file` given the modification time `time`.
+fn set_modified(file: &Path, time: std::time::SystemTime) {
+    std::fs::File::options().write(true).open(file).expect("open").set_modified(time).expect("set the time");
+}
+
+const CHECKED: [(&str, &str); 2] = [("index.php", "<?php require __DIR__ . '/lib.php'; require_once __DIR__ . '/lib.php'; echo v();"), ("lib.php", "<?php function v() { return 'v1'; }")];
+
+/// The site `CHECKED`, served by one worker as `serve` does unless told
+/// otherwise: a request reads no file that is as it was, and runs the new
+/// code of one that changed, however it changed.
+fn changed_files_are_seen(serve: &Serve, dir: &Path) {
+    let lib = dir.join("lib.php");
+    let known = |what: &str, body: &str| {
+        settle();
+        let _ = serve.get("/");
+        assert_eq!(page(serve, "/"), (body.to_string(), 0, 0), "{what}: known, so not read");
+    };
+    assert_eq!(serve.get("/").0, "v1");
+    known("as it was at the start", "v1");
+
+    std::fs::write(&lib, "<?php function v() { return 'version 2'; }").expect("edit");
+    assert_eq!(page(serve, "/"), ("version 2".into(), 1, 1), "another size");
+    known("another size", "version 2");
+
+    let time = std::fs::metadata(&lib).expect("lib.php").modified().expect("a time");
+    std::fs::write(&lib, "<?php function v() { return 'version 3'; }").expect("edit");
+    assert_eq!(page(serve, "/"), ("version 3".into(), 1, 1), "the same size");
+    known("the same size", "version 3");
+
+    std::fs::write(&lib, "<?php function v() { return 'version 4'; }").expect("edit");
+    set_modified(&lib, time);
+    assert_eq!(page(serve, "/"), ("version 4".into(), 1, 1), "the same size and an old time");
+    known("the same size and an old time", "version 4");
+
+    // The same size and time from the start: only the inode (and its
+    // ctime) is another.
+    let new = dir.join("new");
+    std::fs::write(&new, "<?php function v() { return 'version 5'; }").expect("write");
+    set_modified(&new, time);
+    std::fs::rename(&new, &lib).expect("replace");
+    assert_eq!(page(serve, "/"), ("version 5".into(), 1, 1), "replaced by rename");
+    known("replaced by rename", "version 5");
+
+    // Written again as it was: read, but it is the same code.
+    set_modified(&lib, std::time::SystemTime::now());
+    assert_eq!(page(serve, "/"), ("version 5".into(), 1, 0), "touched");
+    known("touched", "version 5");
+
+    let source = std::fs::read(&lib).expect("lib.php");
+    std::fs::remove_file(&lib).expect("delete");
+    let body = serve.get("/").0;
+    assert!(body.contains("Failed opening required") && !body.contains("version"), "deleted: {body}");
+    std::fs::write(&lib, source).expect("put back");
+    assert_eq!(page(serve, "/"), ("version 5".into(), 1, 0), "put back");
+    known("put back", "version 5");
+
+    // The page itself.
+    std::fs::write(dir.join("index.php"), "<?php require __DIR__ . '/lib.php'; echo v(), '!';").expect("edit");
+    assert_eq!(page(serve, "/"), ("version 5!".into(), 1, 1), "the script itself");
+    known("the script itself", "version 5!");
+}
+
+#[test]
+fn a_changed_file_is_seen_and_no_other_is_read() {
+    // From the package, and from source.
+    for packaged in [true, false] {
+        let dir = site(&format!("checked_{packaged}"), &CHECKED);
+        if packaged {
+            let out = run(env!("CARGO_BIN_EXE_p8"), &["compile", dir.to_str().expect("utf-8")]);
+            assert!(out.status.success(), "{}", text(&out.stderr));
+        }
+        let serve = Serve::start_with(&dir, &["--workers", "1"]);
+        assert_eq!(page(&serve, "/"), ("v1".into(), 2, if packaged { 0 } else { 2 }), "each is read once to begin with");
+        changed_files_are_seen(&serve, &dir);
+    }
+}
+
+#[test]
+fn a_native_server_sees_a_changed_file_and_reads_no_other() {
+    let dir = site("checked_native", &CHECKED);
+    let exe = dir.with_file_name("checked_native_app");
+    native_executable(&dir, &exe);
+    changed_files_are_seen(&serve_native(&exe, &dir, &["--workers", "1"]), &dir);
+}
+
+/// A file edited as soon as it was read, again and again, its size the
+/// same: the times of two edits can be one, so a file that just changed
+/// is not taken by its times.
+#[test]
+fn an_edit_right_after_a_request_is_seen() {
+    let source = |n: usize| format!("<?php echo {n};");
+    let dir = site("edited_at_once", &[("index.php", &source(1000))]);
+    let serve = Serve::start_with(&dir, &["--workers", "2"]);
+    for n in 1001..1301 {
+        std::fs::write(dir.join("index.php"), source(n)).expect("edit");
+        assert_eq!(fetch(serve.port, "/").1, n.to_string());
+    }
+}
+
+/// A deploy: the link a site is reached through is switched to another
+/// folder, whose files have the size and the times of the old ones.
+#[cfg(unix)]
+#[test]
+fn a_link_switched_to_another_folder_is_followed_at_once() {
+    let dir = site("switched", &[]);
+    let time = std::time::SystemTime::now() - Duration::from_secs(1000);
+    for release in ["a", "b"] {
+        std::fs::create_dir(dir.join(release)).expect("release");
+        for (file, source) in [("index.php", "<?php require 'lib.php'; echo basename(__DIR__), v();".to_string()), ("lib.php", format!("<?php function v() {{ return '{release}'; }}"))] {
+            std::fs::write(dir.join(release).join(file), source).expect("write");
+            set_modified(&dir.join(release).join(file), time);
+        }
+    }
+    let switch = |release: &str| {
+        std::os::unix::fs::symlink(release, dir.join("next")).expect("link");
+        std::fs::rename(dir.join("next"), dir.join("current")).expect("switch");
+    };
+    switch("a");
+    settle();
+    let serve = Serve::start_with(&dir, &["--workers", "1"]);
+    assert_eq!([page(&serve, "/current/index.php"), page(&serve, "/current/index.php")], [("aa".into(), 2, 2), ("aa".into(), 0, 0)]);
+    switch("b");
+    assert_eq!([page(&serve, "/current/index.php"), page(&serve, "/current/index.php")], [("bb".into(), 2, 2), ("bb".into(), 0, 0)]);
+    switch("a");
+    assert_eq!(page(&serve, "/current/index.php"), ("aa".into(), 0, 0), "back to files it knows");
+}
+
+/// `--package-check hash` reads every file for every request; `trust`
+/// looks at no packaged file (an edit isn't seen), and at others as `stat`.
+#[test]
+fn a_server_checks_its_files_as_it_is_told() {
+    let mut files = CHECKED.to_vec();
+    files.push(("more.php", "<?php echo 'more';"));
+    let dir = site("told", &files);
+    let out = run(env!("CARGO_BIN_EXE_p8"), &["compile", dir.to_str().expect("utf-8")]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    std::fs::write(dir.join("late.php"), "<?php echo 'late';").expect("a file the package has not");
+    settle();
+    let [hash, trust] = ["hash", "trust"].map(|check| Serve::start_with(&dir, &["--workers", "1", "--package-check", check]));
+    for _ in 0..2 {
+        assert_eq!(page(&hash, "/"), ("v1".into(), 2, 0));
+        assert_eq!(page(&trust, "/"), ("v1".into(), 0, 0));
+    }
+    assert_eq!([page(&trust, "/late.php"), page(&trust, "/late.php")], [("late".into(), 1, 1), ("late".into(), 0, 0)]);
+    std::fs::write(dir.join("lib.php"), "<?php function v() { return 'v2'; }").expect("edit");
+    std::fs::write(dir.join("late.php"), "<?php echo 'edit';").expect("edit");
+    assert_eq!(page(&hash, "/"), ("v2".into(), 2, 1));
+    assert_eq!(page(&trust, "/"), ("v1".into(), 0, 0));
+    assert_eq!(page(&trust, "/late.php"), ("edit".into(), 1, 1));
+}
+
 /// The cookie of a new session, under `p8 serve` and `p8 -S`: PHP 8.6's
 /// defaults (a made-up id is replaced; HttpOnly; SameSite=Lax), each turned
 /// off by `-d` and by session_start()'s options. The expected headers are
@@ -1527,4 +1695,40 @@ echo json_encode(drive(50));";
     }
     let entries = native_entries(&mut native);
     assert!(entries >= 36 * 50, "{entries}");
+}
+
+/// Each class that uses a trait has its own `static` variables of the
+/// trait's methods, and a subclass its parent's, in every request on one
+/// worker, whatever code and classes it has from the request before. The
+/// expected output is PHP 8.6.1's.
+#[test]
+fn a_trait_methods_static_variables_are_each_classs_in_every_request() {
+    let page = r#"<?php
+trait T { static function up() { static $n = 0; return ++$n; } function inst() { static $n = 10; return ++$n; } static function named() { static $n = 0; return ++$n; } }
+trait N { use T; }
+class A { use T { named as other; } }
+class B { use T { named as other; } }
+class C extends A {}
+class D extends A { use T; }
+class E { use N; }
+class F { use N; }
+class P { static function f() { static $n = 0; return ++$n; } }
+class Q extends P {}
+echo 'trait ', A::up(), A::up(), B::up(), ' ', (new A)->inst(), (new A)->inst(), (new B)->inst(), "\n";
+echo 'nested ', E::up(), E::up(), F::up(), "\n";
+echo 'aliased ', A::other(), A::other(), A::named(), B::other(), "\n";
+echo 'inherited ', C::up(), A::up(), D::up(), ' ', P::f(), Q::f(), P::f(), "\n";
+if (isset($_GET['late'])) {
+    class L { use T, N; }
+    class M { use N; }
+    echo 'late ', L::up(), L::up(), M::up(), "\n";
+}
+"#;
+    let same = "trait 121 111211\nnested 121\naliased 1211\ninherited 341 123\n";
+    let late = format!("{same}late 121\n");
+    let dir = site("trait_statics", &[("page.php", page)]);
+    let serve = Serve::start_with(&dir, &["--workers", "1"]);
+    for (path, expected) in [("/page.php", same), ("/page.php", same), ("/page.php?late", &late), ("/page.php", same), ("/page.php?late", &late)] {
+        assert_eq!(fetch(serve.port, path).1, expected, "{path}");
+    }
 }
