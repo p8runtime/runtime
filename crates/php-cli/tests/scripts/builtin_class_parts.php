@@ -66,3 +66,11 @@ foreach ([['Ab', 'z'], ['Child', 'one'], ['Over', 'one'], ['Child', 'both']] as 
 }
 enum Other: string { case Get = 'get'; }
 foreach (['get', null, Other::Get, new H] as $not) foreach (['hasHook', 'getHook'] as $m) show(fn() => (new ReflectionProperty('H', 'one'))->$m($not));
+
+// An object that is a member of itself, a clone's own members, and a member of the wrong type in the serialized form.
+class Self1 extends ArrayObject { private $x = 1; protected int $t = 3; public ?Self1 $n = null; function set($v) { $this->x = $v; } function all() { return [$this->x, $this->t]; } }
+class Self2 extends Self1 { private $x = 2; }
+$o = new Self2([1]); $o->n = $o; $o->set(8); $u = unserialize($s = serialize($o)); var_dump($u->n === $u, $u->all(), serialize($u) === $s);
+$c = clone $o; $c[] = 2; $c->set(9); echo json_encode([count($o), $o->all(), count($c), $c->all()]), "\n";
+show(fn() => unserialize(str_replace('i:3;', 's:1:"z";', serialize(new Self2))));
+$st = new SplObjectStorage; $st[$k = new stdClass] = 'd'; @$st->p = 1; @$st->q = &$st->p; $u = @unserialize(serialize($st)); $u->p = 5; $u->rewind(); echo json_encode([$u->q, $u->current(), $u->getInfo(), count($u)]), "\n";
