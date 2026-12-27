@@ -27,15 +27,15 @@ use std::sync::Arc;
 
 /// A compiled partial application's closure code, by (the code making it,
 /// its site there, the function applied, whether it is applied to an
-/// object): what zend_accel_pfa_cache_get keys on. The Arcs keep the
-/// addresses in the key from being reused.
+/// object, the alias it is called by): what zend_accel_pfa_cache_get keys
+/// on. The Arcs keep the addresses in the key from being reused.
 pub(crate) struct Compiled {
     pub(crate) func: Arc<Function>,
     _site: Arc<Function>,
     _applied: Option<Arc<Function>>,
 }
 
-pub(crate) type CacheKey = (usize, u16, usize, bool);
+pub(crate) type CacheKey = (usize, u16, usize, bool, Option<Vec<u8>>);
 
 /// A parameter of the function applied, as zend_partial.c reads its
 /// arg_info.
@@ -177,7 +177,8 @@ impl Context<'_> {
         };
         let Some(data) = target.as_deref().and_then(closure_data).or(resolved.as_ref()) else { return Ok(Value::NULL) };
         let (this, scope, called) = (data.this.clone(), data.scope.clone(), data.called.clone());
-        let applied = self.applied(data, is_closure, this.is_some());
+        let alias = if is_closure { None } else { self.alias_called(&callee, data) };
+        let applied = self.applied(data, is_closure, this.is_some(), alias.as_deref());
         let (mut argv, extra, named_positions) = self.send_args(site, &applied, values)?;
         // zend_partial_create: the object (none for a static closure), the
         // called scope, and the scope: the function's (its constant
@@ -195,7 +196,7 @@ impl Context<'_> {
         // A static closure unless applied to an object, or to a closure
         // that is not static.
         let is_static = this.is_none() && (data.is_static || !matches!(applied.call, Call::Closure));
-        let key: CacheKey = (Arc::as_ptr(code) as usize, index, applied.code.as_ref().map_or(applied.builtin_key, |c| Arc::as_ptr(c) as usize), this.is_some());
+        let key: CacheKey = (Arc::as_ptr(code) as usize, index, applied.code.as_ref().map_or(applied.builtin_key, |c| Arc::as_ptr(c) as usize), this.is_some(), alias);
         let cached = if applied.never_cache { None } else { self.isolate.partials.borrow().get(&key).map(|c| Arc::clone(&c.func)) };
         let func = match cached {
             Some(f) => {
@@ -277,14 +278,34 @@ impl Context<'_> {
                 }
             }
         };
-        let data = ClosureData { func: ClosureFunc::User(closure), is_static, this: object, scope, called, captured: RefCell::new(captured), trampoline: None, fake: true };
+        let data = ClosureData { func: ClosureFunc::User(closure), is_static, this: object, scope, called, captured: RefCell::new(captured), trampoline: None, fake: true, statics: RefCell::new(None) };
         let class = Rc::clone(&self.classes[&self.isolate.known.closure]);
         Ok(Value::object(p8_runtime::object::Object::with_data(class, &self.ids, Some(Rc::new(data)))))
     }
 
+    /// The name `callee` calls a trait's method by when that is an alias
+    /// (`use T { f as g; }`), as declared: its code has the name it was
+    /// written with.
+    fn alias_called(&self, callee: &Value, data: &ClosureData) -> Option<Vec<u8>> {
+        let code = data.func.user()?;
+        // (`C::m`, `[$o, 'm']`, or an object, called by its __invoke.)
+        let callee = callee.deref();
+        let named = match callee.as_array() {
+            Some(a) => a.get_int(1)?.deref(),
+            None => callee,
+        };
+        let name = if named.is_object() { &b"__invoke"[..] } else { named.as_str()?.as_bytes() };
+        let name = name.rsplit(|&b| b == b':').next().unwrap_or(name).to_ascii_lowercase();
+        if code.code.name.as_bytes().eq_ignore_ascii_case(&name) {
+            return None;
+        }
+        [&data.called, &data.scope].into_iter().flatten().find_map(|c| c.method(&name).filter(|m| m.func == code.index.get()).map(|m| m.name.as_bytes().to_vec()))
+    }
+
     /// The function a closure of the callable runs, as zend_partial.c
-    /// reads it.
-    fn applied(&self, data: &ClosureData, is_closure: bool, has_this: bool) -> Applied {
+    /// reads it. `alias`: the name it is called by, when its code has
+    /// another (`alias_called`).
+    fn applied(&self, data: &ClosureData, is_closure: bool, has_this: bool, alias: Option<&[u8]>) -> Applied {
         let class_name = |c: &Option<Rc<Class>>| c.as_ref().map(|c| text(c.name.as_bytes()));
         match &data.func {
             ClosureFunc::User(clo) if data.trampoline.is_some() => {
@@ -341,9 +362,10 @@ impl Context<'_> {
                         params.push(param);
                     }
                 }
-                let name = code.name.as_bytes().to_vec();
+                let name = alias.unwrap_or(code.name.as_bytes()).to_vec();
                 let display = match &code.class {
-                    Some(c) if !name.starts_with(b"{closure") => format!("{}::{}", text(c.as_bytes()), text(&name)),
+                    // (A trait's method: the class using it.)
+                    Some(c) if !name.starts_with(b"{closure") => format!("{}::{}", class_name(&data.scope).unwrap_or_else(|| text(c.as_bytes())), text(&name)),
                     _ => text(&name),
                 };
                 let call = if is_closure {
@@ -388,7 +410,7 @@ impl Context<'_> {
                 // `$closure->__invoke(?)`: the closure's own parameters,
                 // their defaults not known (zend_get_closure_invoke_method:
                 // ZEND_ACC_USER_ARG_INFO), never cached.
-                let mut applied = self.applied(inner, true, true);
+                let mut applied = self.applied(inner, true, true, None);
                 for p in &mut applied.params {
                     if p.default.is_some() {
                         p.default = Some(None);
