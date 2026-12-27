@@ -256,9 +256,9 @@ impl Context<'_> {
                         let frame = MethodFrame::method(self.code_of(&m), this, declaring, called);
                         self.run_nested(&mut regs, frame, args)
                     }
-                    Code::Native(native, _) => {
+                    Code::Native(native, name) => {
                         std::mem::swap(&mut self.isolate.regs, &mut regs);
-                        let r = self.run_native(native, this.as_ref(), args);
+                        let r = self.run_native_method(native, &name, Some(&declaring), this.as_ref(), args);
                         std::mem::swap(&mut self.isolate.regs, &mut regs);
                         r
                     }
