@@ -3175,10 +3175,20 @@ impl Context<'_> {
     pub(crate) fn class_const_ops(&mut self, regs: &mut Vec<Value>, clo: &Closure, base: usize, at: usize, (dst, class, name_reg): (Reg, u16, Reg)) -> Result<Next, Throw> {
         let func = &*clo.code;
         let nregs = func.nregs as usize;
-        let name = Self::val(&regs[base..base + nregs], clo, name_reg).clone();
+        let name = Self::val(&regs[base..base + nregs], clo, name_reg).deref();
+        if !name.is_str() {
+            // `C::{expr}`: the class first, then the value that is no name.
+            self.class_of(func, class, &regs[base..base + nregs])?;
+            let name = if name.is_undef() { self.undefined(func, name_reg) } else { name };
+            let given = match name.type_name() {
+                word if !name.is_object() || word == "resource" => word,
+                _ => "object".into(),
+            };
+            return Err(self.throw("TypeError", format!("Cannot use value of type {given} as class constant name")));
+        }
         // `self::class` with no class to name (zend_compile's
         // ZEND_FETCH_CLASS_NAME): its own error.
-        let is_class = name.as_str().is_some_and(|n| n.as_bytes().eq_ignore_ascii_case(b"class"));
+        let is_class = const_index(name_reg).is_some() && name.as_str().is_some_and(|n| n.as_bytes().eq_ignore_ascii_case(b"class"));
         if is_class && matches!(func.classes[class as usize], p8_bytecode::ClassRef::ParentScope) && self.scope().0.is_some_and(|c| c.parent.is_none()) {
             return Err(self.throw("Error", "Cannot use \"parent\" when current class scope has no parent"));
         }

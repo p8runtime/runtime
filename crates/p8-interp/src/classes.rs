@@ -1641,7 +1641,8 @@ impl Context<'_> {
                 }
                 Ok(c.value.clone())
             }
-            None => Err(self.throw("Error", format!("Undefined constant {}::{}", text(&class.name), text(&name)))),
+            // (The name in full, a NUL and what follows it too.)
+            None => Err(self.throw("Error", format!("Undefined constant {}::{}", text(&class.name), String::from_utf8_lossy(name.as_bytes())))),
         }
     }
 

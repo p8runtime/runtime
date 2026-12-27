@@ -337,6 +337,12 @@ pub enum Expr<'ast> {
         name: ExprId<'ast>,
         span: Span,
     },
+    /// An expression in braces that names a member: the constant of
+    /// `C::{expr}`, and `$o->{K}`, `C::{K}()` for a constant K.
+    Braced {
+        expr: ExprId<'ast>,
+        span: Span,
+    },
     Integer {
         value: &'ast [u8],
         span: Span,
@@ -596,6 +602,7 @@ impl<'ast> Expr<'ast> {
             Expr::Error { span } => *span,
             Expr::Znode { span, .. } => *span,
             Expr::IndirectVariable { span, .. } => *span,
+            Expr::Braced { span, .. } => *span,
         }
     }
 }

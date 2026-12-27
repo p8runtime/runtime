@@ -302,6 +302,84 @@ impl<'src, 'ast> Parser<'src, 'ast> {
         })
     }
 
+    /// A property's or method's name after `->`: a word, `$v`, or an
+    /// expression in braces; `$$v` and `${expr}` the value of the variable
+    /// they name.
+    fn parse_property_name(&mut self) -> ExprId<'ast> {
+        match self.current_token.kind {
+            TokenKind::OpenBrace => {
+                let name = self.parse_braced();
+                self.name_of(name)
+            }
+            TokenKind::Dollar | TokenKind::DollarOpenCurlyBraces => self.parse_named_variable(),
+            _ => self.parse_member_word(),
+        }
+    }
+
+    /// `{expr}` where a name can stand.
+    fn parse_braced(&mut self) -> ExprId<'ast> {
+        let start = self.current_token.span.start;
+        self.bump();
+        let expr = self.parse_expr(0);
+        let end = self.current_token.span.end;
+        self.close_brace();
+        self.arena.alloc(Expr::Braced { expr, span: Span::new(start, end) })
+    }
+
+    /// `$$v`, `$$$v` and `${expr}`, from their `$` or `${`.
+    fn parse_named_variable(&mut self) -> ExprId<'ast> {
+        let start = self.current_token.span.start;
+        let mut open = self.current_token.kind == TokenKind::DollarOpenCurlyBraces;
+        self.bump();
+        if !open && self.current_token.kind == TokenKind::OpenBrace {
+            self.bump();
+            open = true;
+        }
+        let name = if open {
+            self.parse_expr(0)
+        } else if matches!(self.current_token.kind, TokenKind::Dollar | TokenKind::DollarOpenCurlyBraces) {
+            self.parse_named_variable()
+        } else if self.current_token.kind == TokenKind::Variable {
+            self.parse_member_word()
+        } else {
+            return self.arena.alloc(Expr::Error { span: Span::new(start, self.current_token.span.end) });
+        };
+        let end = if open { self.current_token.span.end } else { name.span().end };
+        if open {
+            self.close_brace();
+        }
+        self.arena.alloc(Expr::IndirectVariable { name, span: Span::new(start, end) })
+    }
+
+    fn close_brace(&mut self) {
+        if self.current_token.kind == TokenKind::CloseBrace {
+            self.bump();
+        } else {
+            self.errors.push(ParseError { span: self.current_token.span, message: "Missing '}'" });
+        }
+    }
+
+    /// A member's name written as it is, or `$v`: a Variable of its text.
+    fn parse_member_word(&mut self) -> ExprId<'ast> {
+        let token = self.current_token;
+        if token.kind == TokenKind::Identifier || token.kind == TokenKind::Variable || token.kind.is_semi_reserved() {
+            self.bump();
+            self.arena.alloc(Expr::Variable { name: token.span, span: token.span })
+        } else {
+            self.arena.alloc(Expr::Error { span: token.span })
+        }
+    }
+
+    /// A name's expression without its braces, where they say nothing:
+    /// around a word they do (`$o->{K}` is named by the constant K).
+    fn name_of(&self, name: ExprId<'ast>) -> ExprId<'ast> {
+        match name {
+            Expr::Braced { expr: Expr::Variable { name: word, .. }, .. } if self.lexer.slice(*word).first() != Some(&b'$') => name,
+            Expr::Braced { expr, .. } => expr,
+            other => other,
+        }
+    }
+
     fn is_assignable(&self, expr: ExprId<'ast>) -> bool {
         match expr {
             Expr::Variable { .. }
@@ -315,7 +393,7 @@ impl<'src, 'ast> Parser<'src, 'ast> {
                     let slice = self.lexer.slice(*span);
                     return slice.first() == Some(&b'$');
                 }
-                false
+                matches!(constant, Expr::IndirectVariable { .. })
             }
             Expr::Array { items, .. } => {
                 for item in items.iter() {
@@ -722,51 +800,7 @@ impl<'src, 'ast> Parser<'src, 'ast> {
                     }
                     self.bump();
 
-                    let prop_or_method = if matches!(
-                        self.current_token.kind,
-                        TokenKind::OpenBrace | TokenKind::DollarOpenCurlyBraces
-                    ) {
-                        self.bump();
-                        let expr = self.parse_expr(0);
-                        if self.current_token.kind == TokenKind::CloseBrace {
-                            self.bump();
-                        }
-                        expr
-                    } else if self.current_token.kind == TokenKind::Dollar {
-                        let start = self.current_token.span.start;
-                        self.bump();
-                        if self.current_token.kind == TokenKind::OpenBrace {
-                            self.bump();
-                            let expr = self.parse_expr(0);
-                            if self.current_token.kind == TokenKind::CloseBrace {
-                                self.bump();
-                            }
-                            expr
-                        } else if self.current_token.kind == TokenKind::Variable {
-                            let token = self.current_token;
-                            self.bump();
-                            let span = Span::new(start, token.span.end);
-                            self.arena.alloc(Expr::Variable { name: span, span })
-                        } else {
-                            self.arena.alloc(Expr::Error {
-                                span: Span::new(start, self.current_token.span.end),
-                            })
-                        }
-                    } else if self.current_token.kind == TokenKind::Identifier
-                        || self.current_token.kind == TokenKind::Variable
-                        || self.current_token.kind.is_semi_reserved()
-                    {
-                        let token = self.current_token;
-                        self.bump();
-                        self.arena.alloc(Expr::Variable {
-                            name: token.span,
-                            span: token.span,
-                        })
-                    } else {
-                        self.arena.alloc(Expr::Error {
-                            span: self.current_token.span,
-                        })
-                    };
+                    let prop_or_method = self.parse_property_name();
 
                     if self.current_token.kind == TokenKind::OpenParen {
                         let (args, args_span) = self.parse_call_arguments();
@@ -795,57 +829,7 @@ impl<'src, 'ast> Parser<'src, 'ast> {
                     }
                     self.bump();
 
-                    // Expect identifier or variable (for dynamic property)
-                    // For now assume identifier
-                    let prop_or_method = if matches!(
-                        self.current_token.kind,
-                        TokenKind::OpenBrace | TokenKind::DollarOpenCurlyBraces
-                    ) {
-                        self.bump();
-                        let expr = self.parse_expr(0);
-                        if self.current_token.kind == TokenKind::CloseBrace {
-                            self.bump();
-                        }
-                        expr
-                    } else if self.current_token.kind == TokenKind::Dollar {
-                        let start = self.current_token.span.start;
-                        self.bump();
-                        if self.current_token.kind == TokenKind::OpenBrace {
-                            self.bump();
-                            let expr = self.parse_expr(0);
-                            if self.current_token.kind == TokenKind::CloseBrace {
-                                self.bump();
-                            }
-                            expr
-                        } else if self.current_token.kind == TokenKind::Variable {
-                            let token = self.current_token;
-                            self.bump();
-                            let span = Span::new(start, token.span.end);
-                            self.arena.alloc(Expr::Variable { name: span, span })
-                        } else {
-                            self.arena.alloc(Expr::Error {
-                                span: Span::new(start, self.current_token.span.end),
-                            })
-                        }
-                    } else if self.current_token.kind == TokenKind::Identifier
-                        || self.current_token.kind == TokenKind::Variable
-                        || self.current_token.kind.is_semi_reserved()
-                    {
-                        // We need to wrap this token in an Expr
-                        // Reusing Variable/Identifier logic from parse_nud would be good but we need to call it explicitly or just handle it here
-                        let token = self.current_token;
-                        self.bump();
-                        self.arena.alloc(Expr::Variable {
-                            // Using Variable for now, should be Identifier if it's a name
-                            name: token.span,
-                            span: token.span,
-                        })
-                    } else {
-                        // Error
-                        self.arena.alloc(Expr::Error {
-                            span: self.current_token.span,
-                        })
-                    };
+                    let prop_or_method = self.parse_property_name();
 
                     // Check for method call
                     if self.current_token.kind == TokenKind::OpenParen {
@@ -878,60 +862,15 @@ impl<'src, 'ast> Parser<'src, 'ast> {
                     }
                     self.bump();
 
-                    // `C::{expr}` (a constant named at run time), `C::${expr}` and
-                    // `C::$$v` (a static property named at run time: an
-                    // IndirectVariable, as `$$v` is).
+                    // `C::{expr}` (a constant or method named at run time).
                     let member = if self.current_token.kind == TokenKind::OpenBrace {
-                        self.bump();
-                        let expr = self.parse_expr(0);
-                        if self.current_token.kind == TokenKind::CloseBrace {
-                            self.bump();
-                        }
-                        expr
-                    } else if self.current_token.kind == TokenKind::DollarOpenCurlyBraces {
-                        let start = self.current_token.span.start;
-                        self.bump();
-                        let name = self.parse_expr(0);
-                        let end = self.current_token.span.end;
-                        if self.current_token.kind == TokenKind::CloseBrace {
-                            self.bump();
-                        }
-                        self.arena.alloc(Expr::IndirectVariable { name, span: Span::new(start, end) })
-                    } else if self.current_token.kind == TokenKind::Dollar {
-                        let start = self.current_token.span.start;
-                        self.bump();
-                        if self.current_token.kind == TokenKind::OpenBrace {
-                            self.bump();
-                            let name = self.parse_expr(0);
-                            let end = self.current_token.span.end;
-                            if self.current_token.kind == TokenKind::CloseBrace {
-                                self.bump();
-                            }
-                            self.arena.alloc(Expr::IndirectVariable { name, span: Span::new(start, end) })
-                        } else if self.current_token.kind == TokenKind::Variable {
-                            let token = self.current_token;
-                            self.bump();
-                            let name = self.arena.alloc(Expr::Variable { name: token.span, span: token.span });
-                            self.arena.alloc(Expr::IndirectVariable { name, span: Span::new(start, token.span.end) })
-                        } else {
-                            self.arena.alloc(Expr::Error {
-                                span: Span::new(start, self.current_token.span.end),
-                            })
-                        }
-                    } else if self.current_token.kind == TokenKind::Identifier
-                        || self.current_token.kind == TokenKind::Variable
-                        || self.current_token.kind.is_semi_reserved()
-                    {
-                        let token = self.current_token;
-                        self.bump();
-                        self.arena.alloc(Expr::Variable {
-                            name: token.span,
-                            span: token.span,
-                        })
+                        self.parse_braced()
+                    } else if self.current_token.kind == TokenKind::Dollar || self.current_token.kind == TokenKind::DollarOpenCurlyBraces {
+                        // `C::${expr}` and `C::$$v`: a static property named
+                        // at run time (an IndirectVariable, as `$$v` is).
+                        self.parse_named_variable()
                     } else {
-                        self.arena.alloc(Expr::Error {
-                            span: self.current_token.span,
-                        })
+                        self.parse_member_word()
                     };
 
                     if self.current_token.kind == TokenKind::OpenParen {
@@ -940,13 +879,12 @@ impl<'src, 'ast> Parser<'src, 'ast> {
                         let span = Span::new(left.span().start, args_span.end);
                         left = self.arena.alloc(Expr::StaticCall {
                             class: left,
-                            method: member,
+                            method: self.name_of(member),
                             args,
                             span,
                         });
                     } else {
                         // Class Const Fetch (or static property if it starts with $)
-                        // For now assume const fetch if identifier
                         let span = Span::new(left.span().start, member.span().end);
                         left = self.arena.alloc(Expr::ClassConstFetch {
                             class: left,

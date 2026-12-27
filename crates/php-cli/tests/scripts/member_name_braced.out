@@ -1,0 +1,29 @@
+the q the P the q the P the q
+the n the n the m M2
+the q the x the x
+the x the q the x the q
+5the P
+6z
+{"q":{"k":1,"j":2},"P":"the P","x":"the x","list":{"k":1}}
+bool(true)
+bool(true)
+bool(false)
+7
+{"P":"the P","x":"the x","list":{"k":1}}
+{"q":"by $$","P":"the P","x":"by ${}","list":{"k":1}}
+
+Deprecated: Creation of dynamic property C::$n is deprecated in %s on line 14
+{"q":3,"P":"the P","x":"by ${}","list":{"k":1},"n":2}
+Aa
+A
+89{"k":1,"j":2}
+6refset
+x()xq() static x x() x()
+__get 13
+Undefined constant C::M
+refused
+refused
+refused
+refused
+refused
+refused
