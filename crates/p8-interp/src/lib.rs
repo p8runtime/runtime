@@ -2269,6 +2269,25 @@ impl Context<'_> {
                     Rare::ResolveClass => {
                         self.class_of(func, class, w)?;
                     }
+                    Rare::CheckMethod => {
+                        if c == 1 && class != u16::MAX {
+                            self.class_of(func, class, w)?;
+                        }
+                        let name = self.operand(w, clo, b);
+                        let Some(method) = name.as_str() else {
+                            return Err(self.throw("Error", "Method name must be a string"));
+                        };
+                        if c == 0 {
+                            let target = self.operand(w, clo, a);
+                            if !target.is_object() {
+                                return Err(self.throw(
+                                    "Error",
+                                    format!("Call to a member function {}() on {}", String::from_utf8_lossy(method.as_bytes()), target.type_name()),
+                                ));
+                            }
+                            self.method_frame(&target, self.method_key(method.as_bytes()), method.as_bytes())?;
+                        }
+                    }
                     Rare::Partial => {
                         let callee = self.operand(w, clo, b);
                         let n = func.partials[class as usize].args.len();
@@ -3212,7 +3231,10 @@ impl Context<'_> {
             self.eval_constant(regs, &thunk, scope, key)?;
         }
         let w = &mut regs[base..base + nregs];
-        let v = self.class_constant(func, class, &name, w)?;
+        // Constant expressions (`const X = C::{K}`) do not treat a dynamic
+        // "class" key as the magic `::class` pseudo-constant (zend_ast_evaluate_ex).
+        let allow_class_magic = const_index(name_reg).is_some() || func.name.as_bytes() != p8_bytecode::CONST_EXPR.as_bytes();
+        let v = self.class_constant(func, class, &name, w, allow_class_magic)?;
         if let Some(site) = const_index(name_reg).and_then(|i| clo.class_consts.get(i))
             && let Some(((key, keep), scope)) = self.class_const_key(clo, class, &name, w)
         {

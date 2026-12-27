@@ -342,6 +342,10 @@ impl<'src, 'ast> Parser<'src, 'ast> {
         } else if self.current_token.kind == TokenKind::Variable {
             self.parse_member_word()
         } else {
+            self.errors.push(ParseError {
+                span: self.current_token.span,
+                message: "syntax error, unexpected token",
+            });
             return self.arena.alloc(Expr::Error { span: Span::new(start, self.current_token.span.end) });
         };
         let end = if open { self.current_token.span.end } else { name.span().end };
@@ -366,6 +370,10 @@ impl<'src, 'ast> Parser<'src, 'ast> {
             self.bump();
             self.arena.alloc(Expr::Variable { name: token.span, span: token.span })
         } else {
+            self.errors.push(ParseError {
+                span: token.span,
+                message: "syntax error, unexpected token",
+            });
             self.arena.alloc(Expr::Error { span: token.span })
         }
     }
@@ -918,6 +926,12 @@ impl<'src, 'ast> Parser<'src, 'ast> {
                     if l_bp < min_bp {
                         break;
                     }
+                    if !self.is_assignable(left) {
+                        self.errors.push(ParseError {
+                            span: self.current_token.span,
+                            message: "syntax error, unexpected token \"++\"",
+                        });
+                    }
                     let end = self.current_token.span.end;
                     self.bump();
 
@@ -930,6 +944,12 @@ impl<'src, 'ast> Parser<'src, 'ast> {
                     let l_bp = 180;
                     if l_bp < min_bp {
                         break;
+                    }
+                    if !self.is_assignable(left) {
+                        self.errors.push(ParseError {
+                            span: self.current_token.span,
+                            message: "syntax error, unexpected token \"--\"",
+                        });
                     }
                     let end = self.current_token.span.end;
                     self.bump();
@@ -1542,6 +1562,12 @@ impl<'src, 'ast> Parser<'src, 'ast> {
                 };
                 self.bump();
                 let expr = self.parse_expr(180); // BP for unary +, -, ~, ++, --
+                if matches!(op, UnaryOp::PreInc | UnaryOp::PreDec) && !self.is_assignable(expr) {
+                    self.errors.push(ParseError {
+                        span: expr.span(),
+                        message: "syntax error, unexpected token",
+                    });
+                }
                 let span = Span::new(token.span.start, expr.span().end);
                 self.arena.alloc(Expr::Unary { op, expr, span })
             }

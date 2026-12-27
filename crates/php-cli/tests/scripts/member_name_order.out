@@ -1,0 +1,33 @@
+1a:B1,2
+1c:B1,2
+1d:1
+1b:1
+1e:5,NULL,5
+1f:11,11,20
+1g:Error:Class name must be a valid object or a string i=0
+1h:Error:Class name must be a valid object or a string i=0
+2a:A2
+2a-partial:A2!
+2b:Error:Method name must be a string
+2c:Error:Method name must be a string
+2m:Error:Class "Missing752" not found
+2f:Error:Class name must be a valid object or a string
+3a:Error:Call to undefined method A3Plain::missing()
+3b:Error:Method name must be a string
+3c:Error:Call to undefined method A3Plain::missing()
+3d:Error:Method name must be a string
+3e:Error:Call to a member function foo() on int
+3f:Error:Call to private method A3Plain::priv() from global scope
+3g:magic:foo:123
+4a:Error:Undefined constant A4::class
+4b:Error:Undefined constant A4::class
+4d:Error:Undefined constant A4::CLASS
+4e:99
+4c:A4
+5a:name auto:Late752A 1
+5c:name auto:Late752C 1
+5b:auto:Late752B name 1
+6:ParseError
+6:ParseError
+6:ParseError
+6:ParseError

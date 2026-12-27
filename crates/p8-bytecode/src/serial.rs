@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 /// The layout's version: change it when the layout changes in a way the
 /// key (see the file cache) would not notice.
-pub const FORMAT: u32 = 39;
+pub const FORMAT: u32 = 40;
 
 /// How deeply nested arrays and closures may be read (each level is a
 /// native stack frame).
@@ -740,6 +740,7 @@ impl Code for Rare {
             Rare::IsObject => 33,
             Rare::ArrayKeyExists => 34,
             Rare::ResolveClass => 35,
+            Rare::CheckMethod => 36,
         });
     }
     fn get(r: &mut Reader) -> Got<Self> {
@@ -780,6 +781,7 @@ impl Code for Rare {
             33 => Rare::IsObject,
             34 => Rare::ArrayKeyExists,
             35 => Rare::ResolveClass,
+            36 => Rare::CheckMethod,
             _ => return Err(Bad),
         })
     }

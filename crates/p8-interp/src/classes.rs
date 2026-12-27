@@ -1641,10 +1641,10 @@ impl Context<'_> {
     }
 
     /// `C::NAME`
-    pub(crate) fn class_constant(&mut self, func: &Function, class: u16, name: &Value, w: &[Value]) -> Result<Value, Throw> {
+    pub(crate) fn class_constant(&mut self, func: &Function, class: u16, name: &Value, w: &[Value], allow_class_magic: bool) -> Result<Value, Throw> {
         let class = self.class_of(func, class, w)?;
         let name = name_view(name);
-        if name.as_bytes().eq_ignore_ascii_case(b"class") {
+        if allow_class_magic && name.as_bytes().eq_ignore_ascii_case(b"class") {
             return Ok(Value::str(class.name.clone()));
         }
         match class.constants.get(name.as_bytes()) {
