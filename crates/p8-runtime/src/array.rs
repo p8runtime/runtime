@@ -664,6 +664,50 @@ impl Hashed {
         None
     }
 
+    /// The value at string key `s`: `find` for a key known to be a
+    /// string, on the entry itself (no kind of key to test for, no
+    /// position to look up again). A leaf, as `find` is: from the first
+    /// entry only its bytes can decide, `find_str_bytes` goes on.
+    #[inline(never)]
+    fn find_str(&self, s: &StrHead) -> Option<&Value> {
+        crate::counts::bump(crate::counts::Count::Find);
+        let h = s.hash();
+        if self.small() {
+            // (An unset entry has no string key.)
+            for (i, b) in self.buckets[..self.used].iter().enumerate() {
+                if b.h == h && let Some(k) = &b.key {
+                    match same_key(s, k) {
+                        Some(true) => return Some(&b.value),
+                        Some(false) => {}
+                        None => return self.find_str_bytes(h, s, i),
+                    }
+                }
+            }
+            return None;
+        }
+        let mut i = self.buckets[self.slot(h)].head;
+        while i != NONE {
+            let b = &self.buckets[i as usize];
+            if b.h == h && let Some(k) = &b.key {
+                match same_key(s, k) {
+                    Some(true) => return Some(&b.value),
+                    Some(false) => {}
+                    None => return self.find_str_bytes(h, s, i as usize),
+                }
+            }
+            i = b.next;
+        }
+        None
+    }
+
+    /// `find_str` from entry `i` on (a small table's position, a large
+    /// one's chain), the key compared by bytes.
+    #[inline(never)]
+    fn find_str_bytes(&self, h: u64, s: &StrHead, i: usize) -> Option<&Value> {
+        let i = if self.small() { self.scan_bytes(h, s, i) } else { self.find_bytes(h, s, i as u32) }?;
+        Some(&self.buckets[i].value)
+    }
+
     /// `find` from chain entry `i` on, the string key compared by bytes.
     #[inline(never)]
     fn find_bytes(&self, h: u64, s: &StrHead, mut i: u32) -> Option<usize> {
@@ -1010,7 +1054,7 @@ impl PhpArray {
         }
         match &self.storage {
             Storage::Packed(_) => None,
-            Storage::Hashed(h) => h.find(s.hash(), Probe::Str(s)).and_then(|i| h.get(i)),
+            Storage::Hashed(h) => h.find_str(s),
         }
     }
 
@@ -1568,6 +1612,137 @@ mod tests {
         assert_eq!(a.get_int(as_int).map(Value::to_int), Some(2));
         a.remove(&Key::Int(as_int));
         assert_eq!((a.len(), a.get(&Key::Str(s)).map(Value::to_int), a.get_int(as_int).is_none()), (1, Some(1), true));
+    }
+
+    /// `get_str` finds what `get` does, in a small table and a large one:
+    /// short and heap keys, an int key whose value is the string's hash,
+    /// a string that names an int, an entry unset, set again, and gone.
+    #[test]
+    fn a_string_finds_its_own_entry() {
+        let long = |i: usize| format!("a key too long to be kept in a string's head, {i}");
+        for n in [1, 3, 200] {
+            let mut a = PhpArray::hashed(0);
+            let mut keys = Vec::new();
+            for i in 0..n {
+                for k in [format!("k{i}"), long(i), format!("{i}")] {
+                    a.insert(Key::from_string(PhpStr::from(k.clone())), int(keys.len() as i64));
+                    keys.push(k);
+                }
+                // (An int key with this string's hash, in the same chain.)
+                a.insert(Key::Int(PhpStr::from(format!("k{i}")).hash() as i64), int(-1));
+                a.insert(Key::Int(PhpStr::from(long(i)).hash() as i64), int(-1));
+            }
+            // (Five entries are scanned, set again included; more are chained.)
+            assert_eq!(is_small(&a), n == 1);
+            // (A handle of its own: other than the stored key's.)
+            let at = |a: &PhpArray, k: &str| a.get_str(&PhpStr::from(k)).map(Value::to_int);
+            for (i, k) in keys.iter().enumerate() {
+                assert_eq!(at(&a, k), Some(i as i64), "{k}");
+                assert_eq!(at(&a, &format!("{k} no")), None);
+            }
+            for k in keys.iter().step_by(2) {
+                a.remove(&Key::from_string(PhpStr::from(k.clone())));
+            }
+            for (i, k) in keys.iter().enumerate() {
+                assert_eq!(at(&a, k), (i % 2 == 1).then_some(i as i64), "{k} after the unsets");
+            }
+            for k in keys.iter().step_by(2) {
+                a.insert(Key::from_string(PhpStr::from(k.clone())), int(7));
+            }
+            for (i, k) in keys.iter().enumerate() {
+                assert_eq!(at(&a, k), Some(if i % 2 == 1 { i as i64 } else { 7 }), "{k} set again");
+            }
+            assert_eq!(is_small(&a), n == 1);
+        }
+    }
+
+    /// Whether `a` is a hash with no chains, the scanned kind.
+    fn is_small(a: &PhpArray) -> bool {
+        matches!(&a.storage, Storage::Hashed(h) if h.small())
+    }
+
+    /// The very handle an entry was stored under finds it (its head's
+    /// address decides), a short string's and a heap one's.
+    #[test]
+    fn a_string_finds_the_entry_stored_under_its_own_handle() {
+        for n in [1, 50] {
+            let mut a = PhpArray::hashed(0);
+            let keys: Vec<PhpStr> = (0..n).flat_map(|i| [format!("k{i}"), format!("a key too long to be kept in a string's head, {i}")]).map(PhpStr::from).collect();
+            for (i, k) in keys.iter().enumerate() {
+                a.insert(Key::Str(k.clone()), int(i as i64));
+            }
+            assert_eq!(is_small(&a), n == 1);
+            for (i, k) in keys.iter().enumerate() {
+                assert_eq!(a.get_str(k).map(Value::to_int), Some(i as i64));
+            }
+        }
+    }
+
+    /// A list has the element a string names as an int, and no other.
+    #[test]
+    fn a_string_finds_a_lists_element_only_as_an_int() {
+        let a = PhpArray::from_list(vec![int(10), int(20), int(30)]);
+        assert!(a.is_packed());
+        let at = |k: &str| a.get_str(&PhpStr::from(k)).map(Value::to_int);
+        assert_eq!(["0", "1", "2"].map(at), [Some(10), Some(20), Some(30)]);
+        assert_eq!(["3", "-1", "01", "1.0", " 1", "", "one", "a string too long to be kept in its own head"].map(at), [None; 8]);
+    }
+
+    /// `get_str` gives the very entry `get` does, for each key there is or
+    /// was, after every insert (a small table that grows to a large one)
+    /// and after every unset (until the table is closed up, and on).
+    #[test]
+    fn a_string_finds_what_get_does_as_a_table_grows_and_compacts() {
+        let names: Vec<String> = (0..60).map(|i| if i % 3 == 0 { format!("a key too long to be kept in a string's head, {i}") } else { format!("k{i}") }).collect();
+        let key = |k: &str| Key::from_string(PhpStr::from(k));
+        let agree = |a: &PhpArray, there: &dyn Fn(usize) -> bool| {
+            for (i, k) in names.iter().enumerate() {
+                let (one, other) = (a.get_str(&PhpStr::from(k.as_str())), a.get(&key(k)));
+                assert_eq!(one.map(std::ptr::from_ref), other.map(std::ptr::from_ref), "{k}");
+                assert_eq!(one.map(Value::to_int), there(i).then_some(i as i64), "{k}");
+            }
+        };
+        let mut a = PhpArray::hashed(0);
+        for (n, k) in names.iter().enumerate() {
+            a.insert(key(k), int(n as i64));
+            assert_eq!(is_small(&a), n < SMALL);
+            agree(&a, &|i| i <= n);
+        }
+        let mut compacted = 0;
+        for (n, k) in names.iter().enumerate() {
+            let before = a.end_pos();
+            a.remove(&key(k));
+            compacted += usize::from(a.end_pos() < before);
+            agree(&a, &|i| i > n);
+        }
+        assert!(compacted > 1, "closed up {compacted} times");
+    }
+
+    /// Strings with one hash are keys of their own, short and heap ones,
+    /// in a small table and in a large one's chain.
+    #[test]
+    fn strings_with_one_hash_are_their_own_keys() {
+        let names = ["one", "two", "a first key too long for a string's head", "another key too long for a string's head"];
+        let key = |s: &str| {
+            let s = PhpStr::from(s);
+            s.set_hash(77);
+            s
+        };
+        for n in [0, 50] {
+            let mut a = PhpArray::hashed(0);
+            for i in 0..n {
+                a.insert(Key::Str(PhpStr::from(format!("k{i}"))), int(9));
+            }
+            let at = |a: &PhpArray| names.map(|s| a.get_str(&key(s)).map(Value::to_int));
+            for (i, s) in names.into_iter().enumerate() {
+                assert_eq!(a.get_str(&key(s)).map(Value::to_int), None);
+                a.insert(Key::Str(key(s)), int(i as i64));
+            }
+            assert_eq!(at(&a), [Some(0), Some(1), Some(2), Some(3)]);
+            a.remove(&Key::Str(key(names[1])));
+            a.remove(&Key::Str(key(names[2])));
+            assert_eq!(at(&a), [Some(0), None, None, Some(3)]);
+        }
     }
 
     #[test]
