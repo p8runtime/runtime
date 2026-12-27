@@ -2282,6 +2282,9 @@ impl Context<'_> {
                         let v = self.operand(w, clo, b);
                         reg!(a) = self.static_callable(&v, true)?;
                     }
+                    Rare::ResolveClass => {
+                        self.class_of(func, class, w)?;
+                    }
                     Rare::Partial => {
                         let callee = self.operand(w, clo, b);
                         let n = func.partials[class as usize].args.len();
@@ -6802,9 +6805,14 @@ impl Ctx for Context<'_> {
     /// their closures without that check.)
     fn closure_from(&mut self, callable: &Value) -> Result<Value, Throw> {
         if !callable.deref().as_object().is_some_and(|o| callable::closure_data(o).is_some())
-            && let Some(why) = self.why_not_callable(callable, true)?
+            && let (why, asked) = callable::asked_incomplete(callable, self.why_not_callable(callable, true))
+            && let Some(why) = why?
         {
-            return Err(self.throw("TypeError", format!("Failed to create closure from callable: {why}")));
+            let t = self.throw("TypeError", format!("Failed to create closure from callable: {why}"));
+            let regs = std::mem::take(&mut self.isolate.regs);
+            let t = self.after(&regs, t, asked);
+            self.isolate.regs = regs;
+            return Err(t);
         }
         self.closure_from_callable(callable)
     }

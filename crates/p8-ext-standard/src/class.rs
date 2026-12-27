@@ -515,6 +515,9 @@ fn method_exists(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> 
     if method.as_bytes().starts_with(b"$") {
         return Ok(Value::FALSE);
     }
+    if let Some(message) = target.as_object().and_then(|o| p8_runtime::object::incomplete(o, "call a method")) {
+        return Err(ctx.throw("Error", message));
+    }
     Ok(Value::bool(class_loaded(ctx, &target)?.is_some_and(|c| c.method(method.as_bytes()).is_some())))
 }
 
@@ -526,6 +529,10 @@ fn property_exists(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw
     let Some(class) = class_loaded(ctx, &target)? else { return Ok(Value::FALSE) };
     if class.slots.contains_key(property.as_bytes()) || class.statics.contains_key(property.as_bytes()) {
         return Ok(Value::TRUE);
+    }
+    if let Some(message) = target.as_object().and_then(|o| p8_runtime::object::incomplete(o, "access a property")) {
+        ctx.warn(&format!("property_exists(): {message}"));
+        return Ok(Value::FALSE);
     }
     Ok(Value::bool(target.as_object().is_some_and(|o| o.dynamic().contains_key(&Key::from_string(property)))))
 }

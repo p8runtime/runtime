@@ -10,7 +10,7 @@ use p8_runtime::args::value_name;
 use p8_runtime::array::{EntryHere, Key, PhpArray};
 use p8_runtime::ext::{Builtin, Ctx, Throw};
 use p8_runtime::number::{Precision, float_to_string};
-use p8_runtime::object::{CLASS_ENUM, CLASS_RESOURCE, Class, Object, Visibility};
+use p8_runtime::object::{CLASS_ENUM, CLASS_RESOURCE, Class, HOOK_VIRTUAL, Object, Property, Visibility};
 use p8_runtime::string::PhpStr;
 use p8_runtime::value::{Kind, Value};
 use std::cell::RefCell;
@@ -219,7 +219,10 @@ impl<'c> Writer<'c> {
             return Ok(());
         }
         self.objects.push((ptr, self.count));
-        let name = o.class.name.as_bytes().to_vec();
+        // An incomplete object: under the name it came with, which is no
+        // property of it then (PHP_SET_CLASS_ATTRIBUTES).
+        let came_as = if o.class.lower == p8_runtime::object::INCOMPLETE_CLASS { p8_runtime::object::incomplete_name(o) } else { None };
+        let name = came_as.as_ref().unwrap_or(&o.class.name).as_bytes().to_vec();
         if o.class.flags & CLASS_ENUM != 0 {
             let case = o.class.read(o, b"name", &o.class.lower).to_php_string().unwrap_or_else(PhpStr::empty);
             let body = [name.as_slice(), b":", case.as_bytes()].concat();
@@ -278,6 +281,9 @@ impl<'c> Writer<'c> {
                 Key::Int(i) => i.to_string().into_bytes(),
                 Key::Str(s) => s.as_bytes().to_vec(),
             };
+            if came_as.is_some() && k == p8_runtime::object::INCOMPLETE_NAME.as_bytes() {
+                continue;
+            }
             all.push((k, v.clone()));
         }
         let props: Vec<(Vec<u8>, Value)> = match only {
@@ -761,12 +767,20 @@ impl<'a> Reader<'a> {
                 let mut data = PhpArray::new();
                 self.enter_or_warn(ctx)?;
                 for _ in 0..n {
-                    let k = self.key(ctx)?;
-                    let v = self.value(ctx)?;
+                    let mut k = self.key(ctx)?;
                     if custom {
+                        let v = self.value(ctx)?;
                         data.insert(k, v);
-                    } else {
-                        set_property(ctx, &o, k, v)?;
+                        continue;
+                    }
+                    let slot = declared_slot(ctx, &o.class, &mut k).map_err(|()| Bad::At(self.at))?;
+                    let v = self.value(ctx)?;
+                    // (One no longer declared keeps the name it came with.)
+                    match slot {
+                        Some(i) => set_slot(ctx, &o, i, v)?,
+                        None => {
+                            o.dynamic_mut().insert(k, v);
+                        }
                     }
                 }
                 self.depth -= 1;
@@ -862,30 +876,57 @@ fn object_class(ctx: &mut dyn Ctx, name: &[u8]) -> Result<Option<Rc<Class>>, Opt
     Ok(class)
 }
 
-/// The declared property a serialized name is for: "\0*\0p" protected,
-/// "\0C\0p" private to C, else by its name; and the name alone.
-pub(crate) fn declared_slot<'a>(class: &Class, raw: &'a [u8]) -> (Option<usize>, &'a [u8]) {
-    let (declaring, name): (Option<&[u8]>, &[u8]) = if raw.first() == Some(&0) {
-        match raw[1..].iter().position(|&c| c == 0) {
-            Some(end) => (Some(&raw[1..1 + end]), &raw[2 + end..]),
-            None => (None, raw),
-        }
-    } else {
-        (None, raw)
+/// The declared property a serialized name is for (php_var_unserialize's
+/// is_property_visibility_changed): the one whose name in the property
+/// table it is (`\0*\0p` protected, `\0C\0p` private to C, else public);
+/// else, where it was public, protected, or private to this class when it
+/// was saved, the property of that name the class has now, whatever its
+/// visibility. None: it is no declared one. Err: what no property's name
+/// can be, or a virtual property's, reported. (A static property's value
+/// is no object's: it becomes a dynamic one, under the static's name.)
+fn declared_slot(ctx: &mut dyn Ctx, class: &Class, key: &mut Key) -> Result<Option<usize>, ()> {
+    let raw: &[u8] = &match &*key {
+        Key::Int(i) => i.to_string().into_bytes(),
+        Key::Str(s) => s.as_bytes().to_vec(),
     };
+    let (saved, name) = p8_runtime::object::unmangled(raw);
     let props = &class.properties;
-    let slot = match declaring {
-        Some(b"*") => props.iter().position(|p| p.name.as_bytes() == name && p.visibility == Visibility::Protected),
-        Some(c) => props.iter().position(|p| p.name.as_bytes() == name && p.visibility == Visibility::Private && p.declaring_name.as_bytes().eq_ignore_ascii_case(c)),
-        // An unmangled name is the declared property of that name, whatever
-        // its visibility (php_var_unserialize: the class's property info),
-        // the most derived one (properties run parent first).
-        None => {
-            let named = |vis: Visibility| props.iter().rposition(|p| p.name.as_bytes() == name && p.visibility == vis);
-            named(Visibility::Public).or_else(|| named(Visibility::Protected)).or_else(|| named(Visibility::Private))
-        }
+    let named = |p: &Property| !p.is_internal() && p.name.as_bytes() == name;
+    // (A virtual one is in no table.)
+    let stored = |p: &Property| named(p) && p.hooks & HOOK_VIRTUAL == 0;
+    let same = match saved {
+        None => None,
+        Some(b"*") => props.iter().position(|p| stored(p) && p.visibility == Visibility::Protected),
+        Some(c) => props.iter().position(|p| stored(p) && p.visibility == Visibility::Private && p.declaring_name.as_bytes() == c),
     };
-    (slot, name)
+    if same.is_some() {
+        return Ok(same);
+    }
+    if raw.first() == Some(&0) && (raw.get(1) == Some(&0) || saved.is_none_or(<[u8]>::is_empty) || name.is_empty()) && !(class.statics.is_empty() && props.iter().all(Property::is_internal)) {
+        ctx.notice(if raw.len() < 3 || raw[1] == 0 { "Illegal member variable name" } else { "Corrupt member variable name" });
+        return Err(());
+    }
+    if saved.is_some_and(|c| c != b"*" && !c.eq_ignore_ascii_case(class.name.as_bytes())) {
+        return Ok(None);
+    }
+    // (The most derived one: properties run parent first.)
+    let slot = props.iter().rposition(named);
+    if let Some(p) = slot.map(|i| &props[i]).filter(|p| p.hooks & HOOK_VIRTUAL != 0) {
+        ctx.warn(&format!("unserialize(): Cannot unserialize value for virtual property {}::${}", text(p.declaring_name.as_bytes()), text(raw)));
+        return Err(());
+    }
+    if slot.is_none()
+        && let Some(p) = class.statics.get(name)
+    {
+        let private = p8_runtime::object::ancestor(class, &p.declaring).map_or(p.declaring.as_slice(), |c| c.name.as_bytes());
+        let named = match p.visibility {
+            Visibility::Public => name.to_vec(),
+            Visibility::Protected => [b"\0*\0", name].concat(),
+            Visibility::Private => [b"\0", private, b"\0", name].concat(),
+        };
+        *key = Key::from_string(PhpStr::from(named.as_slice()));
+    }
+    Ok(slot)
 }
 
 /// An unserialized value for declared property `i`. A typed one takes it
@@ -905,21 +946,6 @@ pub(crate) fn set_slot(ctx: &mut dyn Ctx, o: &Object, i: usize, v: Value) -> Res
         None => ctx.typed_prop_value(o, i, v, true)?,
     };
     o.slots()[i].set(v);
-    Ok(())
-}
-
-/// A property from its serialized name: the declared one, else dynamic.
-fn set_property(ctx: &mut dyn Ctx, o: &Object, key: Key, v: Value) -> Result<(), Throw> {
-    let raw = match &key {
-        Key::Int(i) => i.to_string().into_bytes(),
-        Key::Str(s) => s.as_bytes().to_vec(),
-    };
-    match declared_slot(&o.class, &raw) {
-        (Some(i), _) => set_slot(ctx, o, i, v)?,
-        (None, name) => {
-            o.dynamic_mut().insert(Key::from_string(PhpStr::from(name)), v);
-        }
-    }
     Ok(())
 }
 

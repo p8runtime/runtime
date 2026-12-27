@@ -459,7 +459,10 @@ fn http_build_query(_: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw>
                     e.push((Key::from_string(p.name.clone()), val.deref()));
                 }
             }
-            e.extend(o.dynamic().iter().map(|(k, v)| (k, v.deref())));
+            e.extend(o.dynamic().iter().map(|(k, v)| match &k {
+                Key::Str(s) => (Key::from_string(PhpStr::from(p8_runtime::object::unmangled(s.as_bytes()).1)), v.deref()),
+                Key::Int(_) => (k, v.deref()),
+            }));
             e
         } else {
             return;
