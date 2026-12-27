@@ -64,6 +64,8 @@ pub enum Target {
     File(std::fs::File),
     /// php://memory, php://temp, tmpfile()'s contents.
     Memory(Vec<u8>),
+    /// php://input.
+    Input(crate::body::Input),
     Stdin,
     /// What the host shows (bypassing output buffers, as PHP's STDOUT).
     Stdout,
@@ -204,7 +206,8 @@ pub struct Stream {
     /// stream_set_blocking(false): a read does not wait (sockets, pipes).
     pub nonblocking: bool,
     /// stream_set_chunk_size(): what it was set to (8192 to begin with);
-    /// reads take what they ask for, so it is only reported back.
+    /// reads take what they ask for, so it is only reported back (but for
+    /// php://input, whose reads others notice).
     pub chunk_size: i64,
 }
 
@@ -277,6 +280,12 @@ impl Stream {
                 self.pos = end;
                 out
             }
+            Target::Input(input) => {
+                let (out, ended) = input.read(self.pos, n, usize::try_from(self.chunk_size).unwrap_or(usize::MAX));
+                self.pos += out.len();
+                self.eof |= ended;
+                out
+            }
             Target::Stdin => {
                 let mut buf = vec![0; n];
                 let got = std::io::stdin().read(&mut buf).unwrap_or(0);
@@ -314,9 +323,10 @@ impl Stream {
     }
 
     /// Whether a short read means the end (files, memory) or only that
-    /// nothing more has arrived yet (sockets and pipes).
+    /// nothing more has arrived yet (sockets and pipes), or that a read
+    /// takes a chunk at a time (php://input).
     fn short_read_is_end(&self) -> bool {
-        !matches!(self.target, Target::Tcp(_) | Target::PipeOut(_))
+        !matches!(self.target, Target::Tcp(_) | Target::PipeOut(_) | Target::Input(_))
     }
 
     /// fread: up to `n` bytes.
@@ -393,8 +403,10 @@ impl Stream {
             if self.buffer.len() >= max {
                 return Some(self.buffer.drain(..max).collect());
             }
-            let more = self.fill(8192);
-            if more.len() < 8192 && self.short_read_is_end() {
+            // (php://input: what was read ahead goes first.)
+            let want = if let Target::Input(input) = &self.target { input.ahead(self.pos).max(1) } else { 8192 };
+            let more = self.fill(want);
+            if more.len() < want && self.short_read_is_end() {
                 self.eof = true;
             }
             if more.is_empty() {
@@ -479,7 +491,7 @@ impl Stream {
             }
             Target::Tcp(sock) => sock.write_all(bytes).ok().map(|()| bytes.len()),
             Target::PipeIn(pipe) => pipe.write_all(bytes).ok().map(|()| bytes.len()),
-            Target::Stdin | Target::PipeOut(_) | Target::Process(_) | Target::User(_) => None,
+            Target::Stdin | Target::Input(_) | Target::PipeOut(_) | Target::Process(_) | Target::User(_) => None,
         })
     }
 
@@ -487,7 +499,7 @@ impl Stream {
         let ahead = self.buffer.len() as i64;
         match &mut self.target {
             Target::File(f) => f.stream_position().map(|p| p as i64 - ahead).unwrap_or(0),
-            Target::Memory(_) => self.pos as i64 - ahead,
+            Target::Memory(_) | Target::Input(_) => self.pos as i64 - ahead,
             // PHP's own position: the script has what was read ahead.
             Target::User(_) => self.pos as i64,
             _ => 0,
@@ -519,6 +531,12 @@ impl Stream {
                 }
                 self.pos = to as usize;
                 true
+            }
+            Target::Input(input) => {
+                let here = here as usize;
+                let to = input.seek(here, offset, whence);
+                self.pos = to.unwrap_or(here);
+                to.is_some()
             }
             _ => false,
         }

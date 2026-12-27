@@ -185,14 +185,21 @@ impl Context<'_> {
     }
 
 
-    /// A call of a builtin method PHP deprecates (zend_deprecated_function).
-    #[inline]
-    pub(crate) fn method_deprecated(&mut self, m: &Method) {
-        if let Some(message) = &m.deprecation {
-            let message = message.to_string();
-            self.diags.push(p8_runtime::ops::Diag::Deprecated(message));
-            self.report_diags();
+    /// A call of builtin method `name` of `scope`, which has one PHP
+    /// deprecates (zend_deprecated_function): this one's message, if any.
+    /// The error handler has it before the method runs; Err when it throws.
+    #[cold]
+    pub(crate) fn method_deprecated(&mut self, scope: &Class, name: &PhpStr) -> Result<(), Throw> {
+        let Some(message) = scope.deprecated_methods.iter().find(|m| m.name == *name).and_then(|m| m.deprecation.clone()) else { return Ok(()) };
+        self.diags.push(p8_runtime::ops::Diag::Deprecated(message.to_string()));
+        self.report_diags();
+        if self.pending_errors.is_empty() || self.isolate.regs.is_empty() {
+            return Ok(());
         }
+        let mut regs = std::mem::take(&mut self.isolate.regs);
+        let r = self.dispatch_errors(&mut regs);
+        self.isolate.regs = regs;
+        r
     }
 
     /// A static method called on the trait declaring it, not on a class
@@ -784,6 +791,7 @@ impl Context<'_> {
             properties,
             slots,
             methods,
+            deprecated_methods: Vec::new(),
             constants,
             statics,
             property_order,
@@ -998,21 +1006,14 @@ impl Context<'_> {
         root
     }
 
-    /// `$obj->method(args)`: the frame to push.
+    /// `$obj->method(args)`: the frame to push. (What PHP reports as the
+    /// call is made, a builtin method's deprecation, is `run_native_method`'s.)
     pub(crate) fn method_frame(&mut self, target: &Value, key: Option<Sym>, display: &[u8]) -> Result<MethodFrame, Throw> {
-        self.method_lookup(target, key, display, true)
-    }
-
-    /// `method_frame`, for the call itself (`call`) or for the start of
-    /// one (InitMethod: the method found and its errors raised before the
-    /// arguments run; what PHP reports as the call is made, a builtin
-    /// method's deprecation, is left to the call).
-    pub(crate) fn method_lookup(&mut self, target: &Value, key: Option<Sym>, display: &[u8], call: bool) -> Result<MethodFrame, Throw> {
         p8_runtime::counts::bump(p8_runtime::counts::Count::MethodLookup);
         let object = if let Some(o) = target.as_object() {
             Rc::clone(o)
         } else if let Some(cell) = target.as_reference() {
-            return self.method_lookup(&cell.borrow().clone(), key, display, call);
+            return self.method_frame(&cell.borrow().clone(), key, display);
         } else {
             return Err(self.throw(
                 "Error",
@@ -1031,7 +1032,7 @@ impl Context<'_> {
                 && let Some(inner) = forward(&object)
                 && answers(&inner, key)
             {
-                return self.method_lookup(&Value::object(inner), key, display, call);
+                return self.method_frame(&Value::object(inner), key, display);
             }
             let message = p8_runtime::object::incomplete(&object, "call a method")
                 .unwrap_or_else(|| format!("Call to undefined method {}::{}()", text(&class.name), String::from_utf8_lossy(display)));
@@ -1049,9 +1050,6 @@ impl Context<'_> {
         }
         if method.is_abstract {
             return Err(self.throw("Error", format!("Cannot call abstract method {}::{}()", text(&method.declaring_name), text(&method.name))));
-        }
-        if call {
-            self.method_deprecated(method);
         }
         let func = self.code_of(method);
         let this = (!method.is_static).then_some(object);
@@ -1091,7 +1089,6 @@ impl Context<'_> {
         self.trait_static_deprecated(&target, method);
         let this = self.frames.last().and_then(|f| f.this.clone());
         let forward = matches!(func.classes[class as usize], ClassRef::Forward(..) | ClassRef::Static | ClassRef::Scope | ClassRef::ParentScope);
-        self.method_deprecated(method);
         let fframe = self.code_of(method);
         if method.is_static {
             let called = match self.frames.last().and_then(|f| f.called_class()) {

@@ -551,20 +551,17 @@ impl Context<'_> {
     /// it (`cached_method`), from `iter_sites`: the lookup by name
     /// (`method_frame`) runs only when the class or the scope is not the
     /// one the entry was made for, and is remembered then as a call site
-    /// remembers it (`remember_method`), unless the method is deprecated
-    /// (its message is due at every call).
+    /// remembers it (`remember_method`).
     fn iter_method(&mut self, object: &Rc<Object>, sym: Sym, name: &[u8]) -> Result<MethodFrame, Throw> {
         let at = (Rc::as_ptr(&object.class) as usize, sym);
         if let Some(m) = self.iter_sites.get(&at).and_then(|site| self.cached_method(site, object)) {
             return Ok(m);
         }
         let m = self.method_frame(&Value::object(Rc::clone(object)), Some(sym), name)?;
-        if crate::classes::method_of(&object.class, Some(sym)).is_some_and(|f| f.deprecation.is_none()) {
-            let site = RefCell::new(None);
-            self.remember_method(&site, object, &m);
-            if site.borrow().is_some() {
-                self.iter_sites.insert(at, site);
-            }
+        let site = RefCell::new(None);
+        self.remember_method(&site, object, &m);
+        if site.borrow().is_some() {
+            self.iter_sites.insert(at, site);
         }
         Ok(m)
     }

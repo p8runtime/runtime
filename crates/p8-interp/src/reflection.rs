@@ -928,7 +928,12 @@ fn_method!(fa_is_internal, |ctx, info, this, args| Ok(Value::bool(!info.user)));
 fn_method!(fa_is_closure, |ctx, info, this, args| Ok(Value::bool(info.is_closure)));
 fn_method!(fa_is_generator, |ctx, info, this, args| Ok(Value::bool(info.is_generator)));
 fn_method!(fa_is_static, |ctx, info, this, args| Ok(Value::bool(info.is_static)));
-fn_method!(fa_is_deprecated, |ctx, info, this, args| Ok(Value::FALSE));
+// (A builtin one, by its stub. What user code marks isn't reported yet: #693.)
+fn_method!(fa_is_deprecated, |ctx, info, this, args| {
+    let name = text(&get(this, "name"));
+    let name = if get(this, "class").as_str().is_some() { format!("{}::{name}", text(&get(this, "class"))) } else { name };
+    Ok(Value::bool(!info.user && p8_stubs::lookup(name.as_bytes()).and_then(p8_stubs::deprecation).is_some()))
+});
 fn_method!(fa_get_file_name, |ctx, info, this, args| Ok(info.file.clone().map_or(Value::FALSE, Value::str)));
 fn_method!(fa_get_start_line, |ctx, info, this, args| Ok(if info.user { Value::int(i64::from(info.line)) } else { Value::FALSE }));
 fn_method!(fa_get_end_line, |ctx, info, this, args| {

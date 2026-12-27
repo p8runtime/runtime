@@ -493,6 +493,9 @@ pub struct Class {
     pub slots: Slots,
     /// Lowercase name → method, inherited ones included.
     pub methods: Methods,
+    /// Those of a builtin class's methods that PHP deprecates
+    /// (`Method::deprecation`): what each call of one looks through.
+    pub deprecated_methods: Vec<Rc<Method>>,
     /// In declaration order (reflection lists them so).
     pub constants: Constants,
     /// Static properties: a subclass shares its parent's cell unless it
@@ -558,6 +561,7 @@ impl Class {
             properties: Vec::new(),
             slots: Slots::default(),
             methods: Methods::new(&symbols),
+            deprecated_methods: Vec::new(),
             constants: Constants::default(),
             statics: crate::fast::IndexMap::default(),
             property_order: Vec::new(),

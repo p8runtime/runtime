@@ -341,10 +341,7 @@ fn open_builtin(ctx: &mut dyn Ctx, func: &str, p: String, mode: &str) -> Result<
             "stdout" | "output" => Target::Stdout,
             "stderr" => Target::Stderr,
             // The request body (what the host gave a web request).
-            "input" => Target::Memory(match ctx.state("php_input").as_str() {
-                Some(s) => s.as_bytes().to_vec(),
-                None => Vec::new(),
-            }),
+            "input" => return Ok(Some(Stream::new(Target::Input(p8_runtime::body::Input::new(ctx.request_body())), &p, "rb"))),
             _ => {
                 ctx.warn(&format!("{func}(): Invalid php:// URL specified"));
                 ctx.warn(&format!("{func}({p}): Failed to open stream: operation failed"));
@@ -1034,7 +1031,7 @@ fn rename(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
 }
 
 /// The files a web request's uploads were saved in (the host gives them).
-const UPLOADED: &str = "rfc1867_uploaded_files";
+use crate::request::UPLOADED;
 
 fn is_upload(ctx: &mut dyn Ctx, path: &PhpStr) -> bool {
     match ctx.state(UPLOADED).as_array() {
@@ -1895,10 +1892,12 @@ fn stream_get_meta_data(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, 
             Target::Memory(_) if s.path.starts_with("php://memory") => ("PHP", "MEMORY", true),
             Target::Memory(_) if s.path.starts_with("data:") => ("RFC2397", "RFC2397", true),
             Target::Memory(_) => ("plainfile", "STDIO", true),
+            Target::Input(_) => ("PHP", "Input", true),
             Target::Stdin | Target::Stdout | Target::Stderr => ("PHP", "STDIO", false),
             Target::Tcp(_) => ("", "tcp_socket", false),
             Target::PipeOut(_) | Target::PipeIn(_) | Target::Process(_) => ("", "STDIO", false),
         };
+        let ahead = if let Target::Input(i) = &s.target { i.ahead(s.pos) } else { 0 };
         let text = |t: &str| Value::str(PhpStr::from(t));
         let mut entries = vec![
             ("timed_out", Value::FALSE),
@@ -1915,7 +1914,7 @@ fn stream_get_meta_data(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, 
             ("stream_type", text(kind)),
             // Memory and temp streams are always read-write.
             ("mode", text(if matches!(kind, "MEMORY" | "TEMP") { "w+b" } else { &s.mode })),
-            ("unread_bytes", Value::int(s.buffer.len() as i64)),
+            ("unread_bytes", Value::int((s.buffer.len() + ahead) as i64)),
             ("seekable", Value::bool(seekable)),
             ("uri", text(&s.path)),
         ]);
