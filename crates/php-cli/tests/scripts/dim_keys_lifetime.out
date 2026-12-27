@@ -1,0 +1,12 @@
+read: Dg DwDwDw
+isset: De DwDwDw
+isset, a branch: De DwDwDw
+write: Ds DwDwDw
+write, read: Ds DwDwDw
+compound: Dgs DwDwDw
+increment:  DwDwDw
+unset: Du DwDwDw
+reference: Dw
+bound: Dw
+append: Dw
+two: Dww

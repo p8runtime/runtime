@@ -54,7 +54,8 @@ op ISSET_DIM isset_dim out=isset_dim_out::<S> dst=REG var=REG key=REG|KINT|KSTR
 /// `isset(var[key])` with the JUMP_COND of it after it, which reads the
 /// answer for the last time (`JumpIf`'s `last`): jump to `target` when it
 /// is true (T) / false (F), else past the JUMP_COND; the answer is written
-/// nowhere. The rest is ISSET_DIM's, which writes it
+/// nowhere (its register holds nothing that a write would release). The
+/// rest is ISSET_DIM's, which writes it
 /// (`isset_jump_out`): the loop goes on with the JUMP_COND.
 op ISSET_JUMP isset_jump out=isset_jump_out when=T|F var=REG target=IMM key=REG|KINT|KSTR
 /// `var[key] = val`, one dimension (`AssignDim`); `dst` = the value when USED.

@@ -227,8 +227,10 @@ impl Frame<'_> {
                 u!(arr, key);
                 def!(dst);
             }
-            // (The keys' block, with one more for an append: a use too many
-            // is only a later free.)
+            // (Its `n` keys and no more, here and below: with one variable
+            // as the key, the register after it is the first temporary, and
+            // an object an earlier expression left there would be freed
+            // after this instead of before.)
             // The result of a write (here and below: a property's, a static
             // property's, a step's) is a definition: every handler writes
             // it or throws. What the register held before is an earlier
@@ -237,13 +239,13 @@ impl Frame<'_> {
             // write in between reaches it, and copied.
             AssignDim { var, keys, n, val, dst, .. } | AssignDimOp { var, keys, n, val, dst, .. } => {
                 u!(var, val);
-                o.uses |= self.range(keys, n as usize + 1);
+                o.uses |= self.range(keys, n as usize);
                 w!(var);
                 def!(dst);
             }
             IssetDim { dst, var, keys, n } => {
                 u!(var);
-                o.uses |= self.range(keys, n as usize + 1);
+                o.uses |= self.range(keys, n as usize);
                 defp!(dst);
             }
             IssetVar { dst, var } => {
@@ -253,7 +255,7 @@ impl Frame<'_> {
             UnsetVar { var } => u!(var),
             UnsetDim { var, keys, n } => {
                 u!(var);
-                o.uses |= self.range(keys, n as usize + 1);
+                o.uses |= self.range(keys, n as usize);
                 w!(var);
             }
             // The iterator's two registers (the value, its position): what
@@ -392,12 +394,12 @@ impl Frame<'_> {
             }
             RefDim { var, root, keys, n, .. } => {
                 u!(var, root);
-                o.uses |= self.range(keys, n as usize + 1);
+                o.uses |= self.range(keys, n as usize);
                 w!(var, root);
             }
             DimSetRef { root, keys, n, src, .. } => {
                 u!(root, src);
-                o.uses |= self.range(keys, n as usize + 1);
+                o.uses |= self.range(keys, n as usize);
                 w!(root, src);
             }
             Yield { dst, value, key, .. } => {
@@ -410,7 +412,7 @@ impl Frame<'_> {
             }
             DimIncDec { var, keys, n, dst, .. } => {
                 u!(var);
-                o.uses |= self.range(keys, n as usize + 1);
+                o.uses |= self.range(keys, n as usize);
                 w!(var);
                 def!(dst);
             }
@@ -639,9 +641,6 @@ pub(crate) fn free_temps(
             Instr::AssignProp { obj, name, val, dst, take: false } if obj != val && name != val && dst != val && dies(val) => {
                 Instr::AssignProp { obj, name, val, dst, take: true }
             }
-            // (A condition nothing reads after its branch.)
-            Instr::JumpIf { cond, target, last: false } if dies(cond) => Instr::JumpIf { cond, target, last: true },
-            Instr::JumpIfNot { cond, target, last: false } if dies(cond) => Instr::JumpIfNot { cond, target, last: true },
             _ => continue,
         };
         *instr = taken;
@@ -689,6 +688,24 @@ pub(crate) fn free_temps(
         }
         if !changed {
             break;
+        }
+    }
+
+    // `isset($a[k])` and the branch on it: the answer need not be written
+    // (ISSET_JUMP) when nothing reads it after the branch, and the write
+    // would release nothing: its register holds no counted value going
+    // into the IssetDim, whose frees are before it.
+    for pc in 1..n {
+        let Instr::IssetDim { dst, n: 1, .. } = code[pc - 1] else { continue };
+        let bit = frame.bit(dst);
+        let held = s.inflow[pc - 1] & s.live[pc - 1];
+        if bit == 0 || (s.out[pc] | held) & bit != 0 {
+            continue;
+        }
+        if let Instr::JumpIf { cond, last, .. } | Instr::JumpIfNot { cond, last, .. } = &mut code[pc]
+            && *cond == dst
+        {
+            *last = true;
         }
     }
 

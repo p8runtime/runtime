@@ -166,3 +166,54 @@ try {
 } catch (RuntimeException $e) {
     echo $e->getMessage(), ' at line ', $e->getLine(), "\n";
 }
+
+// An object an earlier condition left in the register the answer would be
+// written to: it goes before the next line prints, not with the next write.
+class Gone { public function __destruct() { echo 'D'; } }
+class Maker { public function make() { return new Gone; } }
+function left($a, $k) { if (new Gone()) {} if (isset($a[$k])) { echo 'B'; } echo "\n"; }
+left([1], 0);
+left([1], 5);
+function in_loop($a, $k)
+{
+    for ($i = 0; $i < 3; $i++) {
+        if (new Gone) {}
+        if (!isset($a[$k])) { echo 'N'; } else { echo 'Y'; }
+    }
+    echo "\n";
+}
+in_loop([1], 0);
+in_loop([1], 1);
+function literal_keys($a)
+{
+    if (new Gone()) {}
+    if (isset($a['x'])) { echo 'B'; }
+    if (new Gone) {}
+    if (isset($a[0])) { echo 'C'; }
+    echo "\n";
+}
+literal_keys(['x' => 1, 5]);
+function left_by_a_call($a, $k, $o)
+{
+    if ($o->make()) {}
+    if (isset($a[$k])) { echo 'B'; }
+    while (new Gone) { break; }
+    if (isset($a[$k])) { echo 'E'; }
+    echo "\n";
+}
+left_by_a_call([1], 0, new Maker);
+function in_a_try($a, $k)
+{
+    try {
+        if (new Gone) {}
+        if (isset($a[$k])) { echo 'B'; }
+        if (new Gone) {}
+        if (!isset($a[$k])) { echo 'C'; }
+    } finally {
+        if (new Gone) {}
+        if (isset($a[$k])) { echo 'F'; }
+    }
+    echo "\n";
+}
+in_a_try([1], 0);
+in_a_try([1], 1);
