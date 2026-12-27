@@ -3934,11 +3934,11 @@ impl Context<'_> {
         let func = &*clo.code;
         let w = &regs[base..base + func.nregs as usize];
         if c == 2 {
-            let target = self.class_of(func, class, w)?;
             let name = self.operand(w, clo, b);
             if let Some(s) = name.as_str()
                 && s.as_bytes().eq_ignore_ascii_case(b"class")
             {
+                let target = self.class_of(func, class, w)?;
                 return Err(self.throw(
                     "Error",
                     format!(

@@ -4564,16 +4564,40 @@ impl<'src> Compiler<'src> {
                     other => self.check_const_expr(other, dynamic),
                 }
             }
-            // `C::K`; `C::$p` (a static property) and dynamic class names are not allowed.
+            // `C::K`; `C::$p` (a static property) is invalid; dynamic class
+            // names are forbidden unless folded to a valid string class.
             Expr::ClassConstFetch { class, constant, .. } => {
+                if self.is_static_prop(constant) {
+                    return invalid();
+                }
                 if !self.is_word(class) {
-                    return Err(CompileError {
-                        message: "Dynamic class names are not allowed in compile-time class constant references".into(),
-                        line: self.line(class.span()),
-                    });
+                    match self.fold_const(class) {
+                        Some(Frozen::Str(s)) => {
+                            let bare = s.as_bytes().strip_prefix(b"\\").unwrap_or(s.as_bytes());
+                            let is_class_const = matches!(constant, Expr::Variable { name, .. } if self.text(*name).eq_ignore_ascii_case(b"class"));
+                            if !is_class_const && bare.eq_ignore_ascii_case(b"static") {
+                                return Err(CompileError {
+                                    message: "\"static::\" is not allowed in compile-time constants".into(),
+                                    line: self.line(class.span()),
+                                });
+                            }
+                        }
+                        Some(_) => {
+                            self.check_const_expr(class, dynamic)?;
+                            return Err(CompileError {
+                                message: "Class name must be a valid object or a string".into(),
+                                line: self.line(class.span()),
+                            });
+                        }
+                        None => {
+                            return Err(CompileError {
+                                message: "Dynamic class names are not allowed in compile-time class constant references".into(),
+                                line: self.line(class.span()),
+                            });
+                        }
+                    }
                 }
                 match constant {
-                    Expr::Variable { name, .. } if is_var(name) => invalid(),
                     Expr::Variable { .. } => Ok(()),
                     other => self.check_const_expr(other, dynamic),
                 }
@@ -5784,43 +5808,29 @@ impl<'src> Compiler<'src> {
                 f.emit(Instr::FromCallable { dst, src: pair });
                 dst
             }
-            Expr::StaticCall { class: class_expr @ Expr::Variable { name: class, .. }, method: Expr::Variable { name: method, .. }, args, span }
-                if (is_placeholder(args) || is_partial(args)) && !self.text(*method).starts_with(b"$") =>
+            Expr::StaticCall { class: class_expr @ Expr::Variable { name: class, .. }, method: Expr::Variable { name: method, .. }, args, .. }
+                if is_placeholder(args) && !self.text(*class).starts_with(b"$") && !self.text(*method).starts_with(b"$") =>
             {
                 // `C::m(...)`: a Closure of "C::m", the class name resolved
-                // as written here (self, parent and static stay keywords);
-                // `$c::m(...)`: of [$c, 'm'].
+                // as written here (self, parent and static stay keywords).
                 let written = self.text(*class);
-                let src = if written.starts_with(b"$") {
-                    let class = self.expr(f, class_expr)?;
-                    let name = f.constant(Frozen::Str(Text::from(self.text(*method))));
-                    let pair = f.temp();
-                    f.emit(Instr::NewArray { dst: pair, n: 0 });
-                    f.emit(Instr::ArrayPush { arr: pair, val: class, take: false });
-                    f.emit(Instr::ArrayPush { arr: pair, val: name, take: false });
-                    pair
+                let class = if matches!(written.to_ascii_lowercase().as_slice(), b"self" | b"parent" | b"static") {
+                    written.to_ascii_lowercase()
                 } else {
-                    let class = if matches!(written.to_ascii_lowercase().as_slice(), b"self" | b"parent" | b"static") {
-                        written.to_ascii_lowercase()
-                    } else {
-                        self.class_name(written)
-                    };
-                    let text = [class.as_slice(), b"::", self.text(*method)].concat();
-                    f.constant(Frozen::Str(Text::from(text.as_slice())))
+                    self.class_name(written)
                 };
-                if is_partial(args) {
-                    return self.partial(f, src, args, *span);
-                }
+                let text = [class.as_slice(), b"::", self.text(*method)].concat();
+                let src = f.constant(Frozen::Str(Text::from(text.as_slice())));
                 let dst = f.temp();
-                if self.in_const && !written.starts_with(b"$") {
+                if self.in_const {
                     f.emit(Instr::rare(Rare::ConstCallable, dst, src, 0, 0));
                 } else {
                     f.emit(Instr::FromCallable { dst, src });
                 }
                 dst
             }
-            // `C::$m(...)`, `C::{expr}(...)`, `(new C)::m(...)`: the same,
-            // named when it runs.
+            // `C::$m(...)`, `C::{expr}(...)`, `$c::m(...)`, `(new C)::m(...)`,
+            // and static partial applications: validated before args run.
             Expr::StaticCall { class: class_expr, method, args, span } if is_placeholder(args) || is_partial(args) => {
                 let word = match class_expr {
                     Expr::Variable { name, .. } if !self.text(*name).starts_with(b"$") => Some(self.text(*name)),
@@ -5842,13 +5852,15 @@ impl<'src> Compiler<'src> {
                     f.emit(Instr::Binary { op: BinOp::Concat, dst, a: class, b: name });
                     dst
                 } else {
-                    let class = match f.classes[cr as usize] {
-                        ClassRef::Dynamic(r) => r,
-                        _ => unreachable!("non-word non-named class_expr produces Dynamic"),
-                    };
+                    // Resolve class name via `ClassConst("class")` so an object
+                    // class operand (`(new C)::$m(...)`) stays a static callable
+                    // rather than becoming an instance `[object, method]` pair.
+                    let cname = f.temp();
+                    let class_const = f.constant(Frozen::Str(Text::from("class")));
+                    f.emit(Instr::ClassConst { dst: cname, class: cr, name: class_const });
                     let pair = f.temp();
                     f.emit(Instr::NewArray { dst: pair, n: 0 });
-                    f.emit(Instr::ArrayPush { arr: pair, val: class, take: false });
+                    f.emit(Instr::ArrayPush { arr: pair, val: cname, take: false });
                     f.emit(Instr::ArrayPush { arr: pair, val: name, take: false });
                     pair
                 };

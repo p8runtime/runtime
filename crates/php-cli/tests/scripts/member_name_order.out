@@ -37,11 +37,18 @@
 6:ParseError
 6:ParseError
 6:ParseError
+6:ParseError
+6:ParseError
+6:ParseError
+6:ParseError
+6:ParseError
 6-paren-prop:3
 7a:Method name must be a string
 7b:Call to undefined method B1C::missing()
 7c:Call to private method B1C::priv() from global scope
 7d:Call to private method B1C::priv() from global scope
+7d2:Call to private method B1C::priv() from global scope
+7d3:called:missing
 7e:["B1E","B1E","B1E","B1E"]
 8a:M2:9
 8b:M2:1
@@ -51,6 +58,7 @@
 8e:Method name must be a string
 8f:Method name must be a string
 8g:Call to undefined method B2SPlain::missing()
+8h:Call to undefined method B2SPlain::missing()
 9a:x auto:LateC1 1
 9b:rhs auto:LateC2 done
 9c:x rhs auto:LateC3 done
@@ -60,3 +68,4 @@
 10a:Error:Undefined constant A4::class
 10b:Error:Undefined constant A4::class
 10c:A4
+10d:99,99

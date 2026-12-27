@@ -591,6 +591,10 @@ impl<'src, 'ast> Parser<'src, 'ast> {
     }
 
     pub(super) fn parse_expr(&mut self, min_bp: u8) -> ExprId<'ast> {
+        self.parse_expr_with_paren(min_bp).0
+    }
+
+    fn parse_expr_with_paren(&mut self, min_bp: u8) -> (ExprId<'ast>, bool) {
         let mut parenthesized = self.current_token.kind == TokenKind::OpenParen;
         let mut left = self.parse_nud();
         let mut just_parsed_ternary = false;
@@ -1009,10 +1013,11 @@ impl<'src, 'ast> Parser<'src, 'ast> {
                 right,
                 span,
             });
+            parenthesized = false;
             just_parsed_ternary = false;
         }
 
-        left
+        (left, parenthesized)
     }
 
     fn parse_nud(&mut self) -> ExprId<'ast> {
@@ -1593,23 +1598,8 @@ impl<'src, 'ast> Parser<'src, 'ast> {
                     _ => unreachable!(),
                 };
                 self.bump();
-                let started_paren = self.current_token.kind == TokenKind::OpenParen;
-                let paren_start = self.current_token.span.start;
-                let expr = self.parse_expr(180); // BP for unary +, -, ~, ++, --
-                let bare_paren = started_paren
-                    && expr.span().start > paren_start
-                    && !matches!(
-                        expr,
-                        Expr::PropertyFetch { .. }
-                            | Expr::NullsafePropertyFetch { .. }
-                            | Expr::ArrayDimFetch { .. }
-                            | Expr::ClassConstFetch { .. }
-                            | Expr::Call { .. }
-                            | Expr::MethodCall { .. }
-                            | Expr::StaticCall { .. }
-                            | Expr::NullsafeMethodCall { .. }
-                    );
-                if matches!(op, UnaryOp::PreInc | UnaryOp::PreDec) && (bare_paren || !self.is_inc_dec_target(expr)) {
+                let (expr, parenthesized) = self.parse_expr_with_paren(180); // BP for unary +, -, ~, ++, --
+                if matches!(op, UnaryOp::PreInc | UnaryOp::PreDec) && (parenthesized || !self.is_inc_dec_target(expr)) {
                     self.errors.push(ParseError {
                         span: expr.span(),
                         message: "syntax error, unexpected token",

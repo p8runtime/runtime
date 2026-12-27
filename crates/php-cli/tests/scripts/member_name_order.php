@@ -110,7 +110,7 @@ $lc = "Late752B";
 echo "5b:"; echo $lc::{n752()}, "\n";
 
 // 6. Parser recovery produces catchable ParseError
-foreach (['C::{"A"}++;', '++C::{"A"};', 'C::$;', 'C::;', 'FOO++;', '++FOO;', '[$x]++;', 'list($x)++;', '($x)++;', '++($x);'] as $code) {
+foreach (['C::{"A"}++;', '++C::{"A"};', 'C::$;', 'C::;', 'FOO++;', '++FOO;', '[$x]++;', 'list($x)++;', '($x)++;', '++($x);', '($o->p)++;', '++($o->p);', '++($a[0]);', '++(C::$p);', '++(foo());'] as $code) {
     try { eval($code); echo "ran\n"; } catch (ParseError $e) { echo "6:ParseError\n"; }
 }
 $po = (object)['p' => 1]; ($po)->p++; ++($po)->p; echo "6-paren-prop:", $po->p, "\n";
@@ -135,6 +135,8 @@ $m = 'priv';
 try { B1C::$m(); } catch (Throwable $e) { echo "7c:", $e->getMessage(), "\n"; }
 $c = B1C::class;
 try { ($c::$m(...))(); } catch (Throwable $e) { echo "7d:", $e->getMessage(), "\n"; }
+try { ($c::priv(...))(); } catch (Throwable $e) { echo "7d2:", $e->getMessage(), "\n"; }
+echo "7d3:"; ((new A2)::{'missing'}(...))();
 echo "7e:", json_encode(B1E::test()), "\n";
 
 // 8. Dynamic MethodCall with named/spread args, FCC, partials, and static partials
@@ -156,6 +158,7 @@ try { $o->$m(...); } catch (Throwable $e) { echo "8f:", $e->getMessage(), "\n"; 
 class B2SPlain {}
 $sm = 'missing';
 try { B2SPlain::$sm(print "ARG3 ", ?); } catch (Throwable $e) { echo "8g:", $e->getMessage(), "\n"; }
+try { B2SPlain::missing(print "ARG4 ", ?); } catch (Throwable $e) { echo "8h:", $e->getMessage(), "\n"; }
 
 // 9. Literal & folded string class operands: no early autoload
 spl_autoload_register(function ($c) {
@@ -178,3 +181,5 @@ function f752_param($x = A4::{K4}) { return $x; }
 try { var_dump(f752_param()); } catch (Throwable $e) { echo "10b:", get_class($e), ":", $e->getMessage(), "\n"; }
 function f752_static() { static $s = A4::{K4}; return $s; }
 echo "10c:", f752_static(), "\n";
+class D10 { const X = 'A4'::A; const Y = ('A' . '4')::{'A'}; }
+echo "10d:", D10::X, ",", D10::Y, "\n";
