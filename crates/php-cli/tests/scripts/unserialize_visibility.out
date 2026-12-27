@@ -1,0 +1,746 @@
+Pub [["x","i:7;"]]
+  [["x",7]] json {"x":7}
+  O:3:"Pub":1:{s:1:"x";i:7;}
+Pub [["~*~x","i:7;"]]
+  [["x",7]] json {"x":7}
+  O:3:"Pub":1:{s:1:"x";i:7;}
+Pub [["~Pub~x","i:7;"]]
+  [["x",7]] json {"x":7}
+  O:3:"Pub":1:{s:1:"x";i:7;}
+Pub [["~pub~x","i:7;"]]
+  [["x",7]] json {"x":7}
+  O:3:"Pub":1:{s:1:"x";i:7;}
+Pub [["~Pri~x","i:7;"]]
+  [["x",0],["~Pri~x",7]] json {"x":0}
+  O:3:"Pub":2:{s:1:"x";i:0;s:6:"~Pri~x";i:7;}
+Pub [["~Gone~x","i:7;"]]
+  [["x",0],["~Gone~x",7]] json {"x":0}
+  O:3:"Pub":2:{s:1:"x";i:0;s:7:"~Gone~x";i:7;}
+Pro [["x","i:7;"]]
+  [["~*~x",7]] json {}
+  O:3:"Pro":1:{s:4:"~*~x";i:7;}
+Pro [["~*~x","i:7;"]]
+  [["~*~x",7]] json {}
+  O:3:"Pro":1:{s:4:"~*~x";i:7;}
+Pro [["~Pro~x","i:7;"]]
+  [["~*~x",7]] json {}
+  O:3:"Pro":1:{s:4:"~*~x";i:7;}
+Pro [["~pro~x","i:7;"]]
+  [["~*~x",7]] json {}
+  O:3:"Pro":1:{s:4:"~*~x";i:7;}
+Pro [["~Pri~x","i:7;"]]
+  [["~*~x",0],["~Pri~x",7]] json {}
+  O:3:"Pro":2:{s:4:"~*~x";i:0;s:6:"~Pri~x";i:7;}
+Pro [["~Gone~x","i:7;"]]
+  [["~*~x",0],["~Gone~x",7]] json {}
+  O:3:"Pro":2:{s:4:"~*~x";i:0;s:7:"~Gone~x";i:7;}
+Pri [["x","i:7;"]]
+  [["~Pri~x",7]] json {}
+  O:3:"Pri":1:{s:6:"~Pri~x";i:7;}
+Pri [["~*~x","i:7;"]]
+  [["~Pri~x",7]] json {}
+  O:3:"Pri":1:{s:6:"~Pri~x";i:7;}
+Pri [["~Pri~x","i:7;"]]
+  [["~Pri~x",7]] json {}
+  O:3:"Pri":1:{s:6:"~Pri~x";i:7;}
+Pri [["~pri~x","i:7;"]]
+  [["~Pri~x",7]] json {}
+  O:3:"Pri":1:{s:6:"~Pri~x";i:7;}
+Pri [["~Pri~x","i:7;"]]
+  [["~Pri~x",7]] json {}
+  O:3:"Pri":1:{s:6:"~Pri~x";i:7;}
+Pri [["~Gone~x","i:7;"]]
+  [["~Pri~x",0],["~Gone~x",7]] json {}
+  O:3:"Pri":2:{s:6:"~Pri~x";i:0;s:7:"~Gone~x";i:7;}
+FromPub [["x","i:7;"]]
+  [["x",7]] json {"x":7}
+  O:7:"FromPub":1:{s:1:"x";i:7;}
+FromPub [["~*~x","i:7;"]]
+  [["x",7]] json {"x":7}
+  O:7:"FromPub":1:{s:1:"x";i:7;}
+FromPub [["~FromPub~x","i:7;"]]
+  [["x",7]] json {"x":7}
+  O:7:"FromPub":1:{s:1:"x";i:7;}
+FromPub [["~frompub~x","i:7;"]]
+  [["x",7]] json {"x":7}
+  O:7:"FromPub":1:{s:1:"x";i:7;}
+FromPub [["~Pub~x","i:7;"]]
+  [["x",0],["~Pub~x",7]] json {"x":0}
+  O:7:"FromPub":2:{s:1:"x";i:0;s:6:"~Pub~x";i:7;}
+FromPub [["~pub~x","i:7;"]]
+  [["x",0],["~pub~x",7]] json {"x":0}
+  O:7:"FromPub":2:{s:1:"x";i:0;s:6:"~pub~x";i:7;}
+FromPub [["~Pri~x","i:7;"]]
+  [["x",0],["~Pri~x",7]] json {"x":0}
+  O:7:"FromPub":2:{s:1:"x";i:0;s:6:"~Pri~x";i:7;}
+FromPub [["~Gone~x","i:7;"]]
+  [["x",0],["~Gone~x",7]] json {"x":0}
+  O:7:"FromPub":2:{s:1:"x";i:0;s:7:"~Gone~x";i:7;}
+FromPro [["x","i:7;"]]
+  [["~*~x",7]] json {}
+  O:7:"FromPro":1:{s:4:"~*~x";i:7;}
+FromPro [["~*~x","i:7;"]]
+  [["~*~x",7]] json {}
+  O:7:"FromPro":1:{s:4:"~*~x";i:7;}
+FromPro [["~FromPro~x","i:7;"]]
+  [["~*~x",7]] json {}
+  O:7:"FromPro":1:{s:4:"~*~x";i:7;}
+FromPro [["~frompro~x","i:7;"]]
+  [["~*~x",7]] json {}
+  O:7:"FromPro":1:{s:4:"~*~x";i:7;}
+FromPro [["~Pro~x","i:7;"]]
+  [["~*~x",0],["~Pro~x",7]] json {}
+  O:7:"FromPro":2:{s:4:"~*~x";i:0;s:6:"~Pro~x";i:7;}
+FromPro [["~pro~x","i:7;"]]
+  [["~*~x",0],["~pro~x",7]] json {}
+  O:7:"FromPro":2:{s:4:"~*~x";i:0;s:6:"~pro~x";i:7;}
+FromPro [["~Pri~x","i:7;"]]
+  [["~*~x",0],["~Pri~x",7]] json {}
+  O:7:"FromPro":2:{s:4:"~*~x";i:0;s:6:"~Pri~x";i:7;}
+FromPro [["~Gone~x","i:7;"]]
+  [["~*~x",0],["~Gone~x",7]] json {}
+  O:7:"FromPro":2:{s:4:"~*~x";i:0;s:7:"~Gone~x";i:7;}
+FromPri [["x","i:7;"]]
+  [["~Pri~x",7]] json {}
+  O:7:"FromPri":1:{s:6:"~Pri~x";i:7;}
+FromPri [["~*~x","i:7;"]]
+  [["~Pri~x",7]] json {}
+  O:7:"FromPri":1:{s:6:"~Pri~x";i:7;}
+FromPri [["~FromPri~x","i:7;"]]
+  [["~Pri~x",7]] json {}
+  O:7:"FromPri":1:{s:6:"~Pri~x";i:7;}
+FromPri [["~frompri~x","i:7;"]]
+  [["~Pri~x",7]] json {}
+  O:7:"FromPri":1:{s:6:"~Pri~x";i:7;}
+FromPri [["~Pri~x","i:7;"]]
+  [["~Pri~x",7]] json {}
+  O:7:"FromPri":1:{s:6:"~Pri~x";i:7;}
+FromPri [["~pri~x","i:7;"]]
+  [["~Pri~x",0],["~pri~x",7]] json {}
+  O:7:"FromPri":2:{s:6:"~Pri~x";i:0;s:6:"~pri~x";i:7;}
+FromPri [["~Pri~x","i:7;"]]
+  [["~Pri~x",7]] json {}
+  O:7:"FromPri":1:{s:6:"~Pri~x";i:7;}
+FromPri [["~Gone~x","i:7;"]]
+  [["~Pri~x",0],["~Gone~x",7]] json {}
+  O:7:"FromPri":2:{s:6:"~Pri~x";i:0;s:7:"~Gone~x";i:7;}
+OverPri [["x","i:7;"]]
+  [["~Pri~x",0],["x",7]] json {"x":7}
+  O:7:"OverPri":2:{s:6:"~Pri~x";i:0;s:1:"x";i:7;}
+OverPri [["~*~x","i:7;"]]
+  [["~Pri~x",0],["x",7]] json {"x":7}
+  O:7:"OverPri":2:{s:6:"~Pri~x";i:0;s:1:"x";i:7;}
+OverPri [["~OverPri~x","i:7;"]]
+  [["~Pri~x",0],["x",7]] json {"x":7}
+  O:7:"OverPri":2:{s:6:"~Pri~x";i:0;s:1:"x";i:7;}
+OverPri [["~overpri~x","i:7;"]]
+  [["~Pri~x",0],["x",7]] json {"x":7}
+  O:7:"OverPri":2:{s:6:"~Pri~x";i:0;s:1:"x";i:7;}
+OverPri [["~Pri~x","i:7;"]]
+  [["~Pri~x",7],["x","own"]] json {"x":"own"}
+  O:7:"OverPri":2:{s:6:"~Pri~x";i:7;s:1:"x";s:3:"own";}
+OverPri [["~pri~x","i:7;"]]
+  [["~Pri~x",0],["x","own"],["~pri~x",7]] json {"x":"own"}
+  O:7:"OverPri":3:{s:6:"~Pri~x";i:0;s:1:"x";s:3:"own";s:6:"~pri~x";i:7;}
+OverPri [["~Pri~x","i:7;"]]
+  [["~Pri~x",7],["x","own"]] json {"x":"own"}
+  O:7:"OverPri":2:{s:6:"~Pri~x";i:7;s:1:"x";s:3:"own";}
+OverPri [["~Gone~x","i:7;"]]
+  [["~Pri~x",0],["x","own"],["~Gone~x",7]] json {"x":"own"}
+  O:7:"OverPri":3:{s:6:"~Pri~x";i:0;s:1:"x";s:3:"own";s:7:"~Gone~x";i:7;}
+OverPriPro [["x","i:7;"]]
+  [["~Pri~x",0],["~*~x",7]] json {}
+  O:10:"OverPriPro":2:{s:6:"~Pri~x";i:0;s:4:"~*~x";i:7;}
+OverPriPro [["~*~x","i:7;"]]
+  [["~Pri~x",0],["~*~x",7]] json {}
+  O:10:"OverPriPro":2:{s:6:"~Pri~x";i:0;s:4:"~*~x";i:7;}
+OverPriPro [["~OverPriPro~x","i:7;"]]
+  [["~Pri~x",0],["~*~x",7]] json {}
+  O:10:"OverPriPro":2:{s:6:"~Pri~x";i:0;s:4:"~*~x";i:7;}
+OverPriPro [["~overpripro~x","i:7;"]]
+  [["~Pri~x",0],["~*~x",7]] json {}
+  O:10:"OverPriPro":2:{s:6:"~Pri~x";i:0;s:4:"~*~x";i:7;}
+OverPriPro [["~Pri~x","i:7;"]]
+  [["~Pri~x",7],["~*~x","own"]] json {}
+  O:10:"OverPriPro":2:{s:6:"~Pri~x";i:7;s:4:"~*~x";s:3:"own";}
+OverPriPro [["~pri~x","i:7;"]]
+  [["~Pri~x",0],["~*~x","own"],["~pri~x",7]] json {}
+  O:10:"OverPriPro":3:{s:6:"~Pri~x";i:0;s:4:"~*~x";s:3:"own";s:6:"~pri~x";i:7;}
+OverPriPro [["~Pri~x","i:7;"]]
+  [["~Pri~x",7],["~*~x","own"]] json {}
+  O:10:"OverPriPro":2:{s:6:"~Pri~x";i:7;s:4:"~*~x";s:3:"own";}
+OverPriPro [["~Gone~x","i:7;"]]
+  [["~Pri~x",0],["~*~x","own"],["~Gone~x",7]] json {}
+  O:10:"OverPriPro":3:{s:6:"~Pri~x";i:0;s:4:"~*~x";s:3:"own";s:7:"~Gone~x";i:7;}
+OverPriPri [["x","i:7;"]]
+  [["~Pri~x",0],["~OverPriPri~x",7]] json {}
+  O:10:"OverPriPri":2:{s:6:"~Pri~x";i:0;s:13:"~OverPriPri~x";i:7;}
+OverPriPri [["~*~x","i:7;"]]
+  [["~Pri~x",0],["~OverPriPri~x",7]] json {}
+  O:10:"OverPriPri":2:{s:6:"~Pri~x";i:0;s:13:"~OverPriPri~x";i:7;}
+OverPriPri [["~OverPriPri~x","i:7;"]]
+  [["~Pri~x",0],["~OverPriPri~x",7]] json {}
+  O:10:"OverPriPri":2:{s:6:"~Pri~x";i:0;s:13:"~OverPriPri~x";i:7;}
+OverPriPri [["~overpripri~x","i:7;"]]
+  [["~Pri~x",0],["~OverPriPri~x",7]] json {}
+  O:10:"OverPriPri":2:{s:6:"~Pri~x";i:0;s:13:"~OverPriPri~x";i:7;}
+OverPriPri [["~Pri~x","i:7;"]]
+  [["~Pri~x",7],["~OverPriPri~x","own"]] json {}
+  O:10:"OverPriPri":2:{s:6:"~Pri~x";i:7;s:13:"~OverPriPri~x";s:3:"own";}
+OverPriPri [["~pri~x","i:7;"]]
+  [["~Pri~x",0],["~OverPriPri~x","own"],["~pri~x",7]] json {}
+  O:10:"OverPriPri":3:{s:6:"~Pri~x";i:0;s:13:"~OverPriPri~x";s:3:"own";s:6:"~pri~x";i:7;}
+OverPriPri [["~Pri~x","i:7;"]]
+  [["~Pri~x",7],["~OverPriPri~x","own"]] json {}
+  O:10:"OverPriPri":2:{s:6:"~Pri~x";i:7;s:13:"~OverPriPri~x";s:3:"own";}
+OverPriPri [["~Gone~x","i:7;"]]
+  [["~Pri~x",0],["~OverPriPri~x","own"],["~Gone~x",7]] json {}
+  O:10:"OverPriPri":3:{s:6:"~Pri~x";i:0;s:13:"~OverPriPri~x";s:3:"own";s:7:"~Gone~x";i:7;}
+Wider [["x","i:7;"]]
+  [["x",7]] json {"x":7}
+  O:5:"Wider":1:{s:1:"x";i:7;}
+Wider [["~*~x","i:7;"]]
+  [["x",7]] json {"x":7}
+  O:5:"Wider":1:{s:1:"x";i:7;}
+Wider [["~Wider~x","i:7;"]]
+  [["x",7]] json {"x":7}
+  O:5:"Wider":1:{s:1:"x";i:7;}
+Wider [["~wider~x","i:7;"]]
+  [["x",7]] json {"x":7}
+  O:5:"Wider":1:{s:1:"x";i:7;}
+Wider [["~Pro~x","i:7;"]]
+  [["x","own"],["~Pro~x",7]] json {"x":"own"}
+  O:5:"Wider":2:{s:1:"x";s:3:"own";s:6:"~Pro~x";i:7;}
+Wider [["~pro~x","i:7;"]]
+  [["x","own"],["~pro~x",7]] json {"x":"own"}
+  O:5:"Wider":2:{s:1:"x";s:3:"own";s:6:"~pro~x";i:7;}
+Wider [["~Pri~x","i:7;"]]
+  [["x","own"],["~Pri~x",7]] json {"x":"own"}
+  O:5:"Wider":2:{s:1:"x";s:3:"own";s:6:"~Pri~x";i:7;}
+Wider [["~Gone~x","i:7;"]]
+  [["x","own"],["~Gone~x",7]] json {"x":"own"}
+  O:5:"Wider":2:{s:1:"x";s:3:"own";s:7:"~Gone~x";i:7;}
+Third [["x","i:7;"]]
+  [["~Pri~x",0],["x",7]] json {"x":7}
+  O:5:"Third":2:{s:6:"~Pri~x";i:0;s:1:"x";i:7;}
+Third [["~*~x","i:7;"]]
+  [["~Pri~x",0],["x",7]] json {"x":7}
+  O:5:"Third":2:{s:6:"~Pri~x";i:0;s:1:"x";i:7;}
+Third [["~Third~x","i:7;"]]
+  [["~Pri~x",0],["x",7]] json {"x":7}
+  O:5:"Third":2:{s:6:"~Pri~x";i:0;s:1:"x";i:7;}
+Third [["~third~x","i:7;"]]
+  [["~Pri~x",0],["x",7]] json {"x":7}
+  O:5:"Third":2:{s:6:"~Pri~x";i:0;s:1:"x";i:7;}
+Third [["~OverPri~x","i:7;"]]
+  [["~Pri~x",0],["x","own"],["~OverPri~x",7]] json {"x":"own"}
+  O:5:"Third":3:{s:6:"~Pri~x";i:0;s:1:"x";s:3:"own";s:10:"~OverPri~x";i:7;}
+Third [["~overpri~x","i:7;"]]
+  [["~Pri~x",0],["x","own"],["~overpri~x",7]] json {"x":"own"}
+  O:5:"Third":3:{s:6:"~Pri~x";i:0;s:1:"x";s:3:"own";s:10:"~overpri~x";i:7;}
+Third [["~Pri~x","i:7;"]]
+  [["~Pri~x",7],["x","own"]] json {"x":"own"}
+  O:5:"Third":2:{s:6:"~Pri~x";i:7;s:1:"x";s:3:"own";}
+Third [["~Gone~x","i:7;"]]
+  [["~Pri~x",0],["x","own"],["~Gone~x",7]] json {"x":"own"}
+  O:5:"Third":3:{s:6:"~Pri~x";i:0;s:1:"x";s:3:"own";s:7:"~Gone~x";i:7;}
+None [["x","i:7;"]]
+  [["x",7]] json {"x":7}
+  O:4:"None":1:{s:1:"x";i:7;}
+None [["~*~x","i:7;"]]
+  [["~*~x",7]] json {}
+  O:4:"None":1:{s:4:"~*~x";i:7;}
+None [["~None~x","i:7;"]]
+  [["~None~x",7]] json {}
+  O:4:"None":1:{s:7:"~None~x";i:7;}
+None [["~none~x","i:7;"]]
+  [["~none~x",7]] json {}
+  O:4:"None":1:{s:7:"~none~x";i:7;}
+None [["~Pri~x","i:7;"]]
+  [["~Pri~x",7]] json {}
+  O:4:"None":1:{s:6:"~Pri~x";i:7;}
+None [["~Gone~x","i:7;"]]
+  [["~Gone~x",7]] json {}
+  O:4:"None":1:{s:7:"~Gone~x";i:7;}
+Any [["x","i:7;"]]
+  [["x",7]] json {"x":7}
+  O:3:"Any":1:{s:1:"x";i:7;}
+Any [["~*~x","i:7;"]]
+  [["~*~x",7]] json {}
+  O:3:"Any":1:{s:4:"~*~x";i:7;}
+Any [["~Any~x","i:7;"]]
+  [["~Any~x",7]] json {}
+  O:3:"Any":1:{s:6:"~Any~x";i:7;}
+Any [["~any~x","i:7;"]]
+  [["~any~x",7]] json {}
+  O:3:"Any":1:{s:6:"~any~x";i:7;}
+Any [["~Pri~x","i:7;"]]
+  [["~Pri~x",7]] json {}
+  O:3:"Any":1:{s:6:"~Pri~x";i:7;}
+Any [["~Gone~x","i:7;"]]
+  [["~Gone~x",7]] json {}
+  O:3:"Any":1:{s:7:"~Gone~x";i:7;}
+Shared [["x","i:7;"]]
+  [["x",7]] json {"x":7}
+  O:6:"Shared":1:{s:1:"x";i:7;}
+Shared [["~*~x","i:7;"]]
+  [["x",7]] json {"x":7}
+  O:6:"Shared":1:{s:1:"x";i:7;}
+Shared [["~Shared~x","i:7;"]]
+  [["x",7]] json {"x":7}
+  O:6:"Shared":1:{s:1:"x";i:7;}
+Shared [["~shared~x","i:7;"]]
+  [["x",7]] json {"x":7}
+  O:6:"Shared":1:{s:1:"x";i:7;}
+Shared [["~Pri~x","i:7;"]]
+  [["~Pri~x",7]] json {}
+  O:6:"Shared":1:{s:6:"~Pri~x";i:7;}
+Shared [["~Gone~x","i:7;"]]
+  [["~Gone~x",7]] json {}
+  O:6:"Shared":1:{s:7:"~Gone~x";i:7;}
+SharedPro [["x","i:7;"]]
+  [["~*~x",7]] json {}
+  O:9:"SharedPro":1:{s:4:"~*~x";i:7;}
+SharedPro [["~*~x","i:7;"]]
+  [["~*~x",7]] json {}
+  O:9:"SharedPro":1:{s:4:"~*~x";i:7;}
+SharedPro [["~SharedPro~x","i:7;"]]
+  [["~*~x",7]] json {}
+  O:9:"SharedPro":1:{s:4:"~*~x";i:7;}
+SharedPro [["~sharedpro~x","i:7;"]]
+  [["~*~x",7]] json {}
+  O:9:"SharedPro":1:{s:4:"~*~x";i:7;}
+SharedPro [["~Pri~x","i:7;"]]
+  [["~Pri~x",7]] json {}
+  O:9:"SharedPro":1:{s:6:"~Pri~x";i:7;}
+SharedPro [["~Gone~x","i:7;"]]
+  [["~Gone~x",7]] json {}
+  O:9:"SharedPro":1:{s:7:"~Gone~x";i:7;}
+SharedPri [["x","i:7;"]]
+  [["~SharedPri~x",7]] json {}
+  O:9:"SharedPri":1:{s:12:"~SharedPri~x";i:7;}
+SharedPri [["~*~x","i:7;"]]
+  [["~SharedPri~x",7]] json {}
+  O:9:"SharedPri":1:{s:12:"~SharedPri~x";i:7;}
+SharedPri [["~SharedPri~x","i:7;"]]
+  [["~SharedPri~x",7]] json {}
+  O:9:"SharedPri":1:{s:12:"~SharedPri~x";i:7;}
+SharedPri [["~sharedpri~x","i:7;"]]
+  [["~SharedPri~x",7]] json {}
+  O:9:"SharedPri":1:{s:12:"~SharedPri~x";i:7;}
+SharedPri [["~Pri~x","i:7;"]]
+  [["~Pri~x",7]] json {}
+  O:9:"SharedPri":1:{s:6:"~Pri~x";i:7;}
+SharedPri [["~Gone~x","i:7;"]]
+  [["~Gone~x",7]] json {}
+  O:9:"SharedPri":1:{s:7:"~Gone~x";i:7;}
+FromShared [["x","i:7;"]]
+  [["~SharedPri~x",7]] json {}
+  O:10:"FromShared":1:{s:12:"~SharedPri~x";i:7;}
+FromShared [["~*~x","i:7;"]]
+  [["~SharedPri~x",7]] json {}
+  O:10:"FromShared":1:{s:12:"~SharedPri~x";i:7;}
+FromShared [["~FromShared~x","i:7;"]]
+  [["~SharedPri~x",7]] json {}
+  O:10:"FromShared":1:{s:12:"~SharedPri~x";i:7;}
+FromShared [["~fromshared~x","i:7;"]]
+  [["~SharedPri~x",7]] json {}
+  O:10:"FromShared":1:{s:12:"~SharedPri~x";i:7;}
+FromShared [["~SharedPri~x","i:7;"]]
+  [["~SharedPri~x",7]] json {}
+  O:10:"FromShared":1:{s:12:"~SharedPri~x";i:7;}
+FromShared [["~sharedpri~x","i:7;"]]
+  [["~sharedpri~x",7]] json {}
+  O:10:"FromShared":1:{s:12:"~sharedpri~x";i:7;}
+FromShared [["~Pri~x","i:7;"]]
+  [["~Pri~x",7]] json {}
+  O:10:"FromShared":1:{s:6:"~Pri~x";i:7;}
+FromShared [["~Gone~x","i:7;"]]
+  [["~Gone~x",7]] json {}
+  O:10:"FromShared":1:{s:7:"~Gone~x";i:7;}
+Woken [["x","i:7;"]]
+  woken with 7
+  [["x",7]] json {"x":7}
+  O:5:"Woken":1:{s:1:"x";i:7;}
+Woken [["~*~x","i:7;"]]
+  woken with 7
+  [["x",7]] json {"x":7}
+  O:5:"Woken":1:{s:1:"x";i:7;}
+Woken [["~Woken~x","i:7;"]]
+  woken with 7
+  [["x",7]] json {"x":7}
+  O:5:"Woken":1:{s:1:"x";i:7;}
+Woken [["~woken~x","i:7;"]]
+  woken with 7
+  [["x",7]] json {"x":7}
+  O:5:"Woken":1:{s:1:"x";i:7;}
+Woken [["~Pri~x","i:7;"]]
+  woken with 0
+  [["x",0],["~Pri~x",7]] json {"x":0}
+  O:5:"Woken":2:{s:1:"x";i:0;s:6:"~Pri~x";i:7;}
+Woken [["~Gone~x","i:7;"]]
+  woken with 0
+  [["x",0],["~Gone~x",7]] json {"x":0}
+  O:5:"Woken":2:{s:1:"x";i:0;s:7:"~Gone~x";i:7;}
+Taken [["x","i:7;"]]
+  given [["x",7]]
+  [["x",0]] json {"x":0}
+  O:5:"Taken":1:{s:1:"x";i:0;}
+Taken [["~*~x","i:7;"]]
+  given [["~*~x",7]]
+  [["x",0]] json {"x":0}
+  O:5:"Taken":1:{s:1:"x";i:0;}
+Taken [["~Taken~x","i:7;"]]
+  given [["~Taken~x",7]]
+  [["x",0]] json {"x":0}
+  O:5:"Taken":1:{s:1:"x";i:0;}
+Taken [["~taken~x","i:7;"]]
+  given [["~taken~x",7]]
+  [["x",0]] json {"x":0}
+  O:5:"Taken":1:{s:1:"x";i:0;}
+Taken [["~Pri~x","i:7;"]]
+  given [["~Pri~x",7]]
+  [["x",0]] json {"x":0}
+  O:5:"Taken":1:{s:1:"x";i:0;}
+Taken [["~Gone~x","i:7;"]]
+  given [["~Gone~x",7]]
+  [["x",0]] json {"x":0}
+  O:5:"Taken":1:{s:1:"x";i:0;}
+-- typed
+IntPub [["x","i:7;"]]
+  [["x",7]] json {"x":7}
+  O:6:"IntPub":1:{s:1:"x";i:7;}
+IntPub [["x","s:1:\"7\";"]]
+  TypeError: Cannot assign string to property IntPub::$x of type int
+IntPub [["~*~x","i:7;"]]
+  [["x",7]] json {"x":7}
+  O:6:"IntPub":1:{s:1:"x";i:7;}
+IntPub [["~*~x","s:1:\"7\";"]]
+  TypeError: Cannot assign string to property IntPub::$x of type int
+IntPub [["~IntPub~x","i:7;"]]
+  [["x",7]] json {"x":7}
+  O:6:"IntPub":1:{s:1:"x";i:7;}
+IntPub [["~IntPub~x","s:1:\"7\";"]]
+  TypeError: Cannot assign string to property IntPub::$x of type int
+IntPub [["~IntPri~x","i:7;"]]
+  [["x",0],["~IntPri~x",7]] json {"x":0}
+  O:6:"IntPub":2:{s:1:"x";i:0;s:9:"~IntPri~x";i:7;}
+IntPub [["~IntPri~x","s:1:\"7\";"]]
+  [["x",0],["~IntPri~x","7"]] json {"x":0}
+  O:6:"IntPub":2:{s:1:"x";i:0;s:9:"~IntPri~x";s:1:"7";}
+IntPri [["x","i:7;"]]
+  [["~IntPri~x",7]] json {}
+  O:6:"IntPri":1:{s:9:"~IntPri~x";i:7;}
+IntPri [["x","s:1:\"7\";"]]
+  TypeError: Cannot assign string to property IntPri::$x of type int
+IntPri [["~*~x","i:7;"]]
+  [["~IntPri~x",7]] json {}
+  O:6:"IntPri":1:{s:9:"~IntPri~x";i:7;}
+IntPri [["~*~x","s:1:\"7\";"]]
+  TypeError: Cannot assign string to property IntPri::$x of type int
+IntPri [["~IntPri~x","i:7;"]]
+  [["~IntPri~x",7]] json {}
+  O:6:"IntPri":1:{s:9:"~IntPri~x";i:7;}
+IntPri [["~IntPri~x","s:1:\"7\";"]]
+  TypeError: Cannot assign string to property IntPri::$x of type int
+IntPri [["~IntPri~x","i:7;"]]
+  [["~IntPri~x",7]] json {}
+  O:6:"IntPri":1:{s:9:"~IntPri~x";i:7;}
+IntPri [["~IntPri~x","s:1:\"7\";"]]
+  TypeError: Cannot assign string to property IntPri::$x of type int
+IntFromPri [["x","i:7;"]]
+  [["~IntPri~x",7]] json {}
+  O:10:"IntFromPri":1:{s:9:"~IntPri~x";i:7;}
+IntFromPri [["x","s:1:\"7\";"]]
+  TypeError: Cannot assign string to property IntPri::$x of type int
+IntFromPri [["~*~x","i:7;"]]
+  [["~IntPri~x",7]] json {}
+  O:10:"IntFromPri":1:{s:9:"~IntPri~x";i:7;}
+IntFromPri [["~*~x","s:1:\"7\";"]]
+  TypeError: Cannot assign string to property IntPri::$x of type int
+IntFromPri [["~IntFromPri~x","i:7;"]]
+  [["~IntPri~x",7]] json {}
+  O:10:"IntFromPri":1:{s:9:"~IntPri~x";i:7;}
+IntFromPri [["~IntFromPri~x","s:1:\"7\";"]]
+  TypeError: Cannot assign string to property IntPri::$x of type int
+IntFromPri [["~IntPri~x","i:7;"]]
+  [["~IntPri~x",7]] json {}
+  O:10:"IntFromPri":1:{s:9:"~IntPri~x";i:7;}
+IntFromPri [["~IntPri~x","s:1:\"7\";"]]
+  TypeError: Cannot assign string to property IntPri::$x of type int
+FloatPro [["x","i:7;"]]
+  [["~*~x",7]] json {}
+  O:8:"FloatPro":1:{s:4:"~*~x";d:7;}
+FloatPro [["x","s:1:\"7\";"]]
+  TypeError: Cannot assign string to property FloatPro::$x of type float
+FloatPro [["~*~x","i:7;"]]
+  [["~*~x",7]] json {}
+  O:8:"FloatPro":1:{s:4:"~*~x";d:7;}
+FloatPro [["~*~x","s:1:\"7\";"]]
+  TypeError: Cannot assign string to property FloatPro::$x of type float
+FloatPro [["~FloatPro~x","i:7;"]]
+  [["~*~x",7]] json {}
+  O:8:"FloatPro":1:{s:4:"~*~x";d:7;}
+FloatPro [["~FloatPro~x","s:1:\"7\";"]]
+  TypeError: Cannot assign string to property FloatPro::$x of type float
+FloatPro [["~IntPri~x","i:7;"]]
+  [["~*~x",0.5],["~IntPri~x",7]] json {}
+  O:8:"FloatPro":2:{s:4:"~*~x";d:0.5;s:9:"~IntPri~x";i:7;}
+FloatPro [["~IntPri~x","s:1:\"7\";"]]
+  [["~*~x",0.5],["~IntPri~x","7"]] json {}
+  O:8:"FloatPro":2:{s:4:"~*~x";d:0.5;s:9:"~IntPri~x";s:1:"7";}
+Once [["x","i:7;"]]
+  [["x",7]] json {"x":7}
+  O:4:"Once":1:{s:1:"x";i:7;}
+Once [["x","s:1:\"7\";"]]
+  TypeError: Cannot assign string to property Once::$x of type int
+Once [["~*~x","i:7;"]]
+  [["x",7]] json {"x":7}
+  O:4:"Once":1:{s:1:"x";i:7;}
+Once [["~*~x","s:1:\"7\";"]]
+  TypeError: Cannot assign string to property Once::$x of type int
+Once [["~Once~x","i:7;"]]
+  [["x",7]] json {"x":7}
+  O:4:"Once":1:{s:1:"x";i:7;}
+Once [["~Once~x","s:1:\"7\";"]]
+  TypeError: Cannot assign string to property Once::$x of type int
+Once [["~IntPri~x","i:7;"]]
+  [["~IntPri~x",7]] json {}
+  O:4:"Once":1:{s:9:"~IntPri~x";i:7;}
+Once [["~IntPri~x","s:1:\"7\";"]]
+  [["~IntPri~x","7"]] json {}
+  O:4:"Once":1:{s:9:"~IntPri~x";s:1:"7";}
+-- the same one twice, and several
+Pub [["x","i:1;"],["~*~x","i:2;"],["~Pub~x","i:3;"]]
+  [["x",3]] json {"x":3}
+  O:3:"Pub":1:{s:1:"x";i:3;}
+Pub [["~Pub~x","i:3;"],["x","i:1;"]]
+  [["x",1]] json {"x":1}
+  O:3:"Pub":1:{s:1:"x";i:1;}
+OverPri [["~Pri~x","i:1;"],["~*~x","i:2;"]]
+  [["~Pri~x",1],["x",2]] json {"x":2}
+  O:7:"OverPri":2:{s:6:"~Pri~x";i:1;s:1:"x";i:2;}
+Two [["~Two~x","i:1;"],["y","i:2;"],["~*~z","i:3;"]]
+  [["x",1],["~*~y",2],["~Two~z",3]] json {"x":1}
+  O:3:"Two":3:{s:1:"x";i:1;s:4:"~*~y";i:2;s:6:"~Two~z";i:3;}
+Two [["~*~x","a:0:{}"],["~Two~y","R:2;"]]
+  [["x",[]],["~*~y",[]],["~Two~z",0]] json {"x":[]}
+  O:3:"Two":3:{s:1:"x";a:0:{}s:4:"~*~y";R:2;s:6:"~Two~z";i:0;}
+Two [["~*~X","i:1;"],["~*~w","i:2;"],["~Two~w","i:3;"]]
+  [["x",0],["~*~y",0],["~Two~z",0],["~*~X",1],["~*~w",2],["~Two~w",3]] json {"x":0}
+  O:3:"Two":6:{s:1:"x";i:0;s:4:"~*~y";i:0;s:6:"~Two~z";i:0;s:4:"~*~X";i:1;s:4:"~*~w";i:2;s:6:"~Two~w";i:3;}
+-- it is the property
+int(8)
+[["x",8]]
+-- names no property can have, and virtual properties
+Pub [["~","i:7;"]]
+  [8] Illegal member variable name
+  [2] unserialize(): Error at offset 21 of 26 bytes
+  [["0",false]] json false
+Pub [["~x","i:7;"]]
+  [8] Illegal member variable name
+  [2] unserialize(): Error at offset 22 of 27 bytes
+  [["0",false]] json false
+Pub [["~~x","i:7;"]]
+  [8] Illegal member variable name
+  [2] unserialize(): Error at offset 23 of 28 bytes
+  [["0",false]] json false
+Pub [["~xy","i:7;"]]
+  [8] Corrupt member variable name
+  [2] unserialize(): Error at offset 23 of 28 bytes
+  [["0",false]] json false
+Pub [["~*~","i:7;"]]
+  [8] Corrupt member variable name
+  [2] unserialize(): Error at offset 23 of 28 bytes
+  [["0",false]] json false
+Pub [["~flags","i:7;"]]
+  [8] Corrupt member variable name
+  [2] unserialize(): Error at offset 26 of 31 bytes
+  [["0",false]] json false
+Pub [["~A~b~x","i:7;"]]
+  [["x",0],["~A~b~x",7]] json {"x":0}
+  O:3:"Pub":2:{s:1:"x";i:0;s:6:"~A~b~x";i:7;}
+Pub [["","i:7;"]]
+  [["x",0],["",7]] json {"x":0,"":7}
+  O:3:"Pub":2:{s:1:"x";i:0;s:0:"";i:7;}
+OnlyStatic [["~","i:7;"]]
+  [8] Illegal member variable name
+  [2] unserialize(): Error at offset 29 of 34 bytes
+  [["0",false]] json false
+OnlyStatic [["~x","i:7;"]]
+  [8] Illegal member variable name
+  [2] unserialize(): Error at offset 30 of 35 bytes
+  [["0",false]] json false
+OnlyStatic [["~~x","i:7;"]]
+  [8] Illegal member variable name
+  [2] unserialize(): Error at offset 31 of 36 bytes
+  [["0",false]] json false
+OnlyStatic [["~xy","i:7;"]]
+  [8] Corrupt member variable name
+  [2] unserialize(): Error at offset 31 of 36 bytes
+  [["0",false]] json false
+OnlyStatic [["~*~","i:7;"]]
+  [8] Corrupt member variable name
+  [2] unserialize(): Error at offset 31 of 36 bytes
+  [["0",false]] json false
+OnlyStatic [["~flags","i:7;"]]
+  [8] Corrupt member variable name
+  [2] unserialize(): Error at offset 34 of 39 bytes
+  [["0",false]] json false
+OnlyStatic [["~A~b~x","i:7;"]]
+  [["~A~b~x",7]] json {}
+  O:10:"OnlyStatic":1:{s:6:"~A~b~x";i:7;}
+OnlyStatic [["","i:7;"]]
+  [["",7]] json {"":7}
+  O:10:"OnlyStatic":1:{s:0:"";i:7;}
+Virt [["~","i:7;"]]
+  [8] Illegal member variable name
+  [2] unserialize(): Error at offset 22 of 27 bytes
+  [["0",false]] json false
+Virt [["~x","i:7;"]]
+  [8] Illegal member variable name
+  [2] unserialize(): Error at offset 23 of 28 bytes
+  [["0",false]] json false
+Virt [["~~x","i:7;"]]
+  [8] Illegal member variable name
+  [2] unserialize(): Error at offset 24 of 29 bytes
+  [["0",false]] json false
+Virt [["~xy","i:7;"]]
+  [8] Corrupt member variable name
+  [2] unserialize(): Error at offset 24 of 29 bytes
+  [["0",false]] json false
+Virt [["~*~","i:7;"]]
+  [8] Corrupt member variable name
+  [2] unserialize(): Error at offset 24 of 29 bytes
+  [["0",false]] json false
+Virt [["~flags","i:7;"]]
+  [8] Corrupt member variable name
+  [2] unserialize(): Error at offset 27 of 32 bytes
+  [["0",false]] json false
+Virt [["~A~b~x","i:7;"]]
+  [["x",0],["b",null],["~A~b~x",7]] json {"x":0,"v":5,"b":null}
+  O:4:"Virt":3:{s:1:"x";i:0;s:1:"b";N;s:6:"~A~b~x";i:7;}
+Virt [["","i:7;"]]
+  [["x",0],["b",null],["",7]] json {"x":0,"v":5,"b":null,"":7}
+  O:4:"Virt":3:{s:1:"x";i:0;s:1:"b";N;s:0:"";i:7;}
+Virt v
+    [2] unserialize(): Cannot unserialize value for virtual property Virt::$v
+  [2] unserialize(): Error at offset 22 of 27 bytes
+[["0",false]]
+Virt ~*~v
+    [2] unserialize(): Cannot unserialize value for virtual property Virt::$ * v
+  [2] unserialize(): Error at offset 25 of 30 bytes
+[["0",false]]
+Virt ~Virt~v
+    [2] unserialize(): Cannot unserialize value for virtual property Virt::$ Virt v
+  [2] unserialize(): Error at offset 28 of 33 bytes
+[["0",false]]
+Virt ~No~v
+  [["x",0],["b",null],["~No~v",7]]
+Virt b
+  [["x",0],["b",7]]
+Virt ~*~b
+  [["x",0],["b",7]]
+VirtSub v
+    [2] unserialize(): Cannot unserialize value for virtual property Virt::$v
+  [2] unserialize(): Error at offset 25 of 30 bytes
+[["0",false]]
+VirtSub ~*~v
+    [2] unserialize(): Cannot unserialize value for virtual property Virt::$ * v
+  [2] unserialize(): Error at offset 28 of 33 bytes
+[["0",false]]
+VirtSub ~VirtSub~v
+    [2] unserialize(): Cannot unserialize value for virtual property Virt::$ VirtSub v
+  [2] unserialize(): Error at offset 35 of 40 bytes
+[["0",false]]
+VirtSub ~No~v
+  [["x",0],["b",null],["~No~v",7]]
+VirtSub b
+  [["x",0],["b",7]]
+VirtSub ~*~b
+  [["x",0],["b",7]]
+VirtPro v
+    [2] unserialize(): Cannot unserialize value for virtual property VirtPro::$v
+  [2] unserialize(): Error at offset 25 of 30 bytes
+[["0",false]]
+VirtPro ~*~v
+    [2] unserialize(): Cannot unserialize value for virtual property VirtPro::$ * v
+  [2] unserialize(): Error at offset 28 of 33 bytes
+[["0",false]]
+VirtPro ~VirtPro~v
+    [2] unserialize(): Cannot unserialize value for virtual property VirtPro::$ VirtPro v
+  [2] unserialize(): Error at offset 35 of 40 bytes
+[["0",false]]
+VirtPro ~No~v
+  [["~No~v",7]]
+VirtPro b
+  [["b",7]]
+VirtPro ~*~b
+  [["~*~b",7]]
+AoPub x i:7; {"x":7}
+AoPub ~*~x i:7; {"x":7}
+AoPub ~AoPub~x i:7; {"x":7}
+AoPub ~aopub~x i:7; {"x":7}
+AoPub ~ArrayObject~x i:7; {"x":7}
+AoPub ~AoPri~x i:7; {"x":7}
+AoPub ~Gone~x i:7; {"x":7}
+AoPro x i:7; {"~*~x":7}
+AoPro ~*~x i:7; {"~*~x":7}
+AoPro ~AoPro~x i:7; {"~*~x":7}
+AoPro ~aopro~x i:7; {"~*~x":7}
+AoPro ~ArrayObject~x i:7; {"~*~x":7}
+AoPro ~AoPri~x i:7; {"~*~x":0,"~AoPri~x":7}
+AoPro ~Gone~x i:7; {"~*~x":7}
+AoPri x i:7; {"~AoPri~x":0,"x":7}
+AoPri ~*~x i:7; {"~AoPri~x":0,"~*~x":7}
+AoPri ~AoPri~x i:7; {"~AoPri~x":7}
+AoPri ~aopri~x i:7; {"~AoPri~x":7}
+AoPri ~ArrayObject~x i:7; {"~AoPri~x":0,"~ArrayObject~x":7}
+AoPri ~Gone~x i:7; {"~AoPri~x":0,"~Gone~x":7}
+AoFromPri x i:7; {"~AoPri~x":0,"x":7}
+AoFromPri ~*~x i:7; {"~AoPri~x":0,"~*~x":7}
+AoFromPri ~AoFromPri~x i:7; {"~AoPri~x":0,"~AoFromPri~x":7}
+AoFromPri ~aofrompri~x i:7; {"~AoPri~x":0,"~aofrompri~x":7}
+AoFromPri ~AoPri~x i:7; {"~AoPri~x":7}
+AoFromPri ~Gone~x i:7; {"~AoPri~x":0,"~Gone~x":7}
+AoOverPri x i:7; {"~AoPri~x":0,"x":7}
+AoOverPri ~*~x i:7; {"~AoPri~x":0,"x":7}
+AoOverPri ~AoOverPri~x i:7; {"~AoPri~x":0,"x":7}
+AoOverPri ~aooverpri~x i:7; {"~AoPri~x":0,"x":7}
+AoOverPri ~AoPri~x i:7; {"~AoPri~x":7,"x":"own"}
+AoOverPri ~Gone~x i:7; {"~AoPri~x":0,"x":7}
+AoWider x i:7; {"x":7}
+AoWider ~*~x i:7; {"x":7}
+AoWider ~AoWider~x i:7; {"x":7}
+AoWider ~aowider~x i:7; {"x":7}
+AoWider ~AoPro~x i:7; {"x":7}
+AoWider ~AoPri~x i:7; {"x":7}
+AoWider ~Gone~x i:7; {"x":7}
+AoIntPub x i:7; {"x":7}
+AoIntPub x s:1:"7"; TypeError: Cannot assign string to property AoIntPub::$x of type int
+AoIntPub ~*~x i:7; {"x":7}
+AoIntPub ~*~x s:1:"7"; TypeError: Cannot assign string to property AoIntPub::$x of type int
+AoIntPub ~AoIntPub~x i:7; {"x":7}
+AoIntPub ~AoIntPub~x s:1:"7"; TypeError: Cannot assign string to property AoIntPub::$x of type int
+AoIntPub ~aointpub~x i:7; {"x":7}
+AoIntPub ~aointpub~x s:1:"7"; TypeError: Cannot assign string to property AoIntPub::$x of type int
+AoIntPub ~ArrayObject~x i:7; {"x":7}
+AoIntPub ~ArrayObject~x s:1:"7"; TypeError: Cannot assign string to property AoIntPub::$x of type int
+AoIntPub ~AoPri~x i:7; {"x":7}
+AoIntPub ~AoPri~x s:1:"7"; TypeError: Cannot assign string to property AoIntPub::$x of type int
+AoIntPub ~Gone~x i:7; {"x":7}
+AoIntPub ~Gone~x s:1:"7"; TypeError: Cannot assign string to property AoIntPub::$x of type int
+AoIntPro x i:7; {"~*~x":7}
+AoIntPro x s:1:"7"; TypeError: Cannot assign string to property AoIntPro::$x of type int
+AoIntPro ~*~x i:7; {"~*~x":7}
+AoIntPro ~*~x s:1:"7"; TypeError: Cannot assign string to property AoIntPro::$x of type int
+AoIntPro ~AoIntPro~x i:7; {"~*~x":7}
+AoIntPro ~AoIntPro~x s:1:"7"; TypeError: Cannot assign string to property AoIntPro::$x of type int
+AoIntPro ~aointpro~x i:7; {"~*~x":7}
+AoIntPro ~aointpro~x s:1:"7"; TypeError: Cannot assign string to property AoIntPro::$x of type int
+AoIntPro ~ArrayObject~x i:7; {"~*~x":7}
+AoIntPro ~ArrayObject~x s:1:"7"; TypeError: Cannot assign string to property AoIntPro::$x of type int
+AoIntPro ~AoPri~x i:7; {"~*~x":0,"~AoPri~x":7}
+AoIntPro ~AoPri~x s:1:"7"; {"~*~x":0,"~AoPri~x":"7"}
+AoIntPro ~Gone~x i:7; {"~*~x":7}
+AoIntPro ~Gone~x s:1:"7"; TypeError: Cannot assign string to property AoIntPro::$x of type int
