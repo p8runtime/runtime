@@ -513,6 +513,11 @@ pub enum Rare {
     /// Resolve `class` (validating a dynamic class operand and running
     /// autoloaders) before later subexpressions run (ZEND_FETCH_CLASS).
     ResolveClass,
+    /// Validate a dynamic method call or callable before arguments run:
+    /// c == 0 checks `b` is a string, `a` is an object, and resolves method `b`
+    /// on `a` (ZEND_INIT_METHOD_CALL); c == 1 resolves `class` (when not
+    /// `u16::MAX`) and checks `b` is a string (ZEND_INIT_STATIC_METHOD_CALL).
+    CheckMethod,
     /// A call of a builtin PHP compiles to an opcode
     /// (zend_try_compile_special_func), when the name resolves to it at
     /// compile time: the arguments evaluated into c registers from b (as a

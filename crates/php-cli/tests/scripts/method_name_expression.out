@@ -1,0 +1,25 @@
+"f1"
+"f1"
+"f1"
+"f1"
+"f1"
+"f1"
+"f1"
+"f1,2"
+"f1,2"
+"f1,2"
+"g1"
+"g1"
+"g1,2"
+"g1,2"
+null
+null
+"g3"
+null
+Error: Call to undefined method C::none()
+"g1"
+"g1"
+"g1,2"
+["f1","f2","f3","f4","f5,6"]
+["f1","f2"]
+Error: Call to undefined method C::none()

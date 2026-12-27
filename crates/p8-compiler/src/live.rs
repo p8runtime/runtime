@@ -500,6 +500,13 @@ impl Frame<'_> {
                 } else {
                     match op {
                         RareOp::VerifyArgs | RareOp::ResolveClass => {}
+                        RareOp::CheckMethod => {
+                            if c == 0 {
+                                u!(a, y);
+                            } else {
+                                u!(y);
+                            }
+                        }
                         RareOp::IssetStatic | RareOp::CallableArgByRef => {
                             u!(y, c);
                             defp!(a);

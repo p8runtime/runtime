@@ -369,6 +369,9 @@ hand CatchIf
 /// a = isset(class reference imm's static property named by register b),
 /// out of line (`isset_static_ops`)
 hand IssetStatic
+/// validate a dynamic method call, static callable, or constant-expression
+/// dynamic constant name (`Rare::CheckMethod`), out of line (`check_method_ops`)
+hand CheckMethod
 
 # The constant forms: the same operations with one operand a literal,
 # read in place from the closure's constants (`Function::consts`), as
