@@ -388,6 +388,30 @@ impl<'src, 'ast> Parser<'src, 'ast> {
         }
     }
 
+    /// Whether `expr` matches PHP's `variable` nonterminal for `++` / `--`
+    /// (excludes bare constants, destructuring arrays, and non-static class
+    /// constants; includes calls per PHP's `callable_variable`, which the
+    /// compiler rejects with a compile-time write-context error).
+    fn is_inc_dec_target(&self, expr: ExprId<'ast>) -> bool {
+        match expr {
+            Expr::Variable { name, .. } => self.lexer.slice(*name).first() == Some(&b'$'),
+            Expr::IndirectVariable { .. }
+            | Expr::ArrayDimFetch { .. }
+            | Expr::PropertyFetch { .. }
+            | Expr::NullsafePropertyFetch { .. }
+            | Expr::Call { .. }
+            | Expr::MethodCall { .. }
+            | Expr::StaticCall { .. }
+            | Expr::NullsafeMethodCall { .. } => true,
+            Expr::ClassConstFetch { constant, .. } => match constant {
+                Expr::Variable { span, .. } => self.lexer.slice(*span).first() == Some(&b'$'),
+                Expr::IndirectVariable { .. } => true,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     fn is_assignable(&self, expr: ExprId<'ast>) -> bool {
         match expr {
             Expr::Variable { .. }
@@ -567,6 +591,7 @@ impl<'src, 'ast> Parser<'src, 'ast> {
     }
 
     pub(super) fn parse_expr(&mut self, min_bp: u8) -> ExprId<'ast> {
+        let mut parenthesized = self.current_token.kind == TokenKind::OpenParen;
         let mut left = self.parse_nud();
         let mut just_parsed_ternary = false;
         let mut just_parsed_elvis = false;
@@ -797,6 +822,7 @@ impl<'src, 'ast> Parser<'src, 'ast> {
                         dim,
                         span,
                     });
+                    parenthesized = false;
                     just_parsed_ternary = false;
                     continue;
                 }
@@ -827,6 +853,7 @@ impl<'src, 'ast> Parser<'src, 'ast> {
                             span,
                         });
                     }
+                    parenthesized = false;
                     continue;
                 }
                 TokenKind::Arrow => {
@@ -860,6 +887,7 @@ impl<'src, 'ast> Parser<'src, 'ast> {
                         });
                     }
                     just_parsed_ternary = false;
+                    parenthesized = false;
                     continue;
                 }
                 TokenKind::DoubleColon => {
@@ -900,6 +928,7 @@ impl<'src, 'ast> Parser<'src, 'ast> {
                             span,
                         });
                     }
+                    parenthesized = false;
                     just_parsed_ternary = false;
                     continue;
                 }
@@ -918,6 +947,7 @@ impl<'src, 'ast> Parser<'src, 'ast> {
                         args,
                         span,
                     });
+                    parenthesized = false;
                     just_parsed_ternary = false;
                     continue;
                 }
@@ -926,7 +956,7 @@ impl<'src, 'ast> Parser<'src, 'ast> {
                     if l_bp < min_bp {
                         break;
                     }
-                    if !self.is_assignable(left) {
+                    if parenthesized || !self.is_inc_dec_target(left) {
                         self.errors.push(ParseError {
                             span: self.current_token.span,
                             message: "syntax error, unexpected token \"++\"",
@@ -937,6 +967,7 @@ impl<'src, 'ast> Parser<'src, 'ast> {
 
                     let span = Span::new(left.span().start, end);
                     left = self.arena.alloc(Expr::PostInc { var: left, span });
+                    parenthesized = false;
                     just_parsed_ternary = false;
                     continue;
                 }
@@ -945,7 +976,7 @@ impl<'src, 'ast> Parser<'src, 'ast> {
                     if l_bp < min_bp {
                         break;
                     }
-                    if !self.is_assignable(left) {
+                    if parenthesized || !self.is_inc_dec_target(left) {
                         self.errors.push(ParseError {
                             span: self.current_token.span,
                             message: "syntax error, unexpected token \"--\"",
@@ -956,6 +987,7 @@ impl<'src, 'ast> Parser<'src, 'ast> {
 
                     let span = Span::new(left.span().start, end);
                     left = self.arena.alloc(Expr::PostDec { var: left, span });
+                    parenthesized = false;
                     just_parsed_ternary = false;
                     continue;
                 }
@@ -1561,8 +1593,23 @@ impl<'src, 'ast> Parser<'src, 'ast> {
                     _ => unreachable!(),
                 };
                 self.bump();
+                let started_paren = self.current_token.kind == TokenKind::OpenParen;
+                let paren_start = self.current_token.span.start;
                 let expr = self.parse_expr(180); // BP for unary +, -, ~, ++, --
-                if matches!(op, UnaryOp::PreInc | UnaryOp::PreDec) && !self.is_assignable(expr) {
+                let bare_paren = started_paren
+                    && expr.span().start > paren_start
+                    && !matches!(
+                        expr,
+                        Expr::PropertyFetch { .. }
+                            | Expr::NullsafePropertyFetch { .. }
+                            | Expr::ArrayDimFetch { .. }
+                            | Expr::ClassConstFetch { .. }
+                            | Expr::Call { .. }
+                            | Expr::MethodCall { .. }
+                            | Expr::StaticCall { .. }
+                            | Expr::NullsafeMethodCall { .. }
+                    );
+                if matches!(op, UnaryOp::PreInc | UnaryOp::PreDec) && (bare_paren || !self.is_inc_dec_target(expr)) {
                     self.errors.push(ParseError {
                         span: expr.span(),
                         message: "syntax error, unexpected token",

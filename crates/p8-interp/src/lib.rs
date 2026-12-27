@@ -2270,14 +2270,37 @@ impl Context<'_> {
                         self.class_of(func, class, w)?;
                     }
                     Rare::CheckMethod => {
-                        if c == 1 && class != u16::MAX {
-                            self.class_of(func, class, w)?;
-                        }
-                        let name = self.operand(w, clo, b);
-                        let Some(method) = name.as_str() else {
-                            return Err(self.throw("Error", "Method name must be a string"));
-                        };
-                        if c == 0 {
+                        if c == 2 {
+                            let target = self.class_of(func, class, w)?;
+                            let name = self.operand(w, clo, b);
+                            if let Some(s) = name.as_str()
+                                && s.as_bytes().eq_ignore_ascii_case(b"class")
+                            {
+                                return Err(self.throw(
+                                    "Error",
+                                    format!(
+                                        "Undefined constant {}::{}",
+                                        String::from_utf8_lossy(target.name.as_bytes()),
+                                        String::from_utf8_lossy(s.as_bytes())
+                                    ),
+                                ));
+                            }
+                        } else if c == 1 {
+                            if class != u16::MAX {
+                                self.class_of(func, class, w)?;
+                            }
+                            let name = self.operand(w, clo, b);
+                            let Some(method) = name.as_str() else {
+                                return Err(self.throw("Error", "Method name must be a string"));
+                            };
+                            if class != u16::MAX {
+                                self.check_static_method(func, class, method.as_bytes(), w)?;
+                            }
+                        } else {
+                            let name = self.operand(w, clo, b);
+                            let Some(method) = name.as_str() else {
+                                return Err(self.throw("Error", "Method name must be a string"));
+                            };
                             let target = self.operand(w, clo, a);
                             if !target.is_object() {
                                 return Err(self.throw(
@@ -3231,10 +3254,7 @@ impl Context<'_> {
             self.eval_constant(regs, &thunk, scope, key)?;
         }
         let w = &mut regs[base..base + nregs];
-        // Constant expressions (`const X = C::{K}`) do not treat a dynamic
-        // "class" key as the magic `::class` pseudo-constant (zend_ast_evaluate_ex).
-        let allow_class_magic = const_index(name_reg).is_some() || func.name.as_bytes() != p8_bytecode::CONST_EXPR.as_bytes();
-        let v = self.class_constant(func, class, &name, w, allow_class_magic)?;
+        let v = self.class_constant(func, class, &name, w)?;
         if let Some(site) = const_index(name_reg).and_then(|i| clo.class_consts.get(i))
             && let Some(((key, keep), scope)) = self.class_const_key(clo, class, &name, w)
         {

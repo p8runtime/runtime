@@ -3598,6 +3598,16 @@ impl<'src> Compiler<'src> {
         let name = match e {
             Expr::Variable { name, .. } if !self.text(*name).starts_with(b"$") => name,
             _ => {
+                // Literal or compile-time folded string class operands
+                // (e.g. `"Late"::...`, `("A"."B")::...`) become constant class
+                // names (zend_compile_class_ref) rather than runtime dynamic
+                // lookups, so they do not autoload before later operands.
+                if let Some(Frozen::Str(s)) = self.fold_const(e) {
+                    let clean = s.as_bytes().strip_prefix(b"\\").unwrap_or(s.as_bytes());
+                    if !clean.is_empty() && !matches!(clean.to_ascii_lowercase().as_slice(), b"self" | b"parent" | b"static") {
+                        return Ok(f.class_ref(ClassRef::Named(self.named(Text::from(clean)))));
+                    }
+                }
                 let mut r = self.expr(f, e)?;
                 // A literal (`('A')::f()`): the class reference names a
                 // register, so the literal is loaded into one.
@@ -4554,12 +4564,13 @@ impl<'src> Compiler<'src> {
                     other => self.check_const_expr(other, dynamic),
                 }
             }
-            // `C::K`; `C::$p` (a static property) is not one.
+            // `C::K`; `C::$p` (a static property) and dynamic class names are not allowed.
             Expr::ClassConstFetch { class, constant, .. } => {
-                if let Expr::Variable { name, .. } = class
-                    && is_var(name)
-                {
-                    return invalid();
+                if !self.is_word(class) {
+                    return Err(CompileError {
+                        message: "Dynamic class names are not allowed in compile-time class constant references".into(),
+                        line: self.line(class.span()),
+                    });
                 }
                 match constant {
                     Expr::Variable { name, .. } if is_var(name) => invalid(),
@@ -4864,7 +4875,11 @@ impl<'src> Compiler<'src> {
                     let found = class_name(f, class);
                     class = f.class_ref(ClassRef::Dynamic(found));
                 }
-                self.expr(f, name)?
+                let r = self.expr(f, name)?;
+                if self.in_const {
+                    f.emit(Instr::rare(Rare::CheckMethod, 0, r, 2, class));
+                }
+                r
             }
         };
         let dst = out(f, hint, mark);
@@ -5722,6 +5737,7 @@ impl<'src> Compiler<'src> {
                 self.chain_link(target);
                 let obj = self.expr(f, target)?;
                 let name = self.prop_name(f, method)?;
+                f.emit(Instr::rare(Rare::CheckMethod, obj, name, 0, u16::MAX));
                 let pair = f.temp();
                 f.emit(Instr::NewArray { dst: pair, n: 0 });
                 f.emit(Instr::ArrayPush { arr: pair, val: obj, take: false });
@@ -5756,6 +5772,7 @@ impl<'src> Compiler<'src> {
                 self.chain_link(target);
                 let obj = self.expr(f, target)?;
                 let name = self.prop_name(f, method)?;
+                f.emit(Instr::rare(Rare::CheckMethod, obj, name, 0, u16::MAX));
                 let pair = f.temp();
                 f.emit(Instr::NewArray { dst: pair, n: 0 });
                 f.emit(Instr::ArrayPush { arr: pair, val: obj, take: false });
@@ -5809,28 +5826,26 @@ impl<'src> Compiler<'src> {
                     Expr::Variable { name, .. } if !self.text(*name).starts_with(b"$") => Some(self.text(*name)),
                     _ => None,
                 };
+                let cr = self.resolved_class_ref(f, class_expr)?;
+                let name = self.prop_name(f, method)?;
+                f.emit(Instr::rare(Rare::CheckMethod, 0, name, 1, cr));
                 let src = if let Some(word) = word {
-                    let cr = self.class_ref(f, class_expr)?;
                     let keyword = word.to_ascii_lowercase();
                     let class = if matches!(keyword.as_slice(), b"self" | b"parent" | b"static") { keyword } else { self.class_name(word) };
                     let class = f.constant(Frozen::Str(Text::from([class.as_slice(), b"::"].concat().as_slice())));
-                    let name = self.prop_name(f, method)?;
-                    if !self.is_word(method) {
-                        f.emit(Instr::rare(Rare::CheckMethod, 0, name, 1, cr));
-                    }
+                    let dst = f.temp();
+                    f.emit(Instr::Binary { op: BinOp::Concat, dst, a: class, b: name });
+                    dst
+                } else if let ClassRef::Named(cn) = &f.classes[cr as usize] {
+                    let class = f.constant(Frozen::Str(Text::from([cn.display.as_bytes(), b"::"].concat().as_slice())));
                     let dst = f.temp();
                     f.emit(Instr::Binary { op: BinOp::Concat, dst, a: class, b: name });
                     dst
                 } else {
-                    let cr = self.resolved_class_ref(f, class_expr)?;
                     let class = match f.classes[cr as usize] {
                         ClassRef::Dynamic(r) => r,
-                        _ => unreachable!("non-word class_expr produces Dynamic"),
+                        _ => unreachable!("non-word non-named class_expr produces Dynamic"),
                     };
-                    let name = self.prop_name(f, method)?;
-                    if !self.is_word(method) {
-                        f.emit(Instr::rare(Rare::CheckMethod, 0, name, 1, u16::MAX));
-                    }
                     let pair = f.temp();
                     f.emit(Instr::NewArray { dst: pair, n: 0 });
                     f.emit(Instr::ArrayPush { arr: pair, val: class, take: false });
@@ -5851,13 +5866,8 @@ impl<'src> Compiler<'src> {
                 };
                 self.chain_link(target);
                 if text.starts_with(b"$") {
-                    // `$o->$m()`: capture `$o`, validate method before args.
-                    let mut obj = self.expr(f, target)?;
-                    if obj >> KIND_SHIFT == CV {
-                        let t = f.temp();
-                        f.emit(Instr::Move { dst: t, src: obj });
-                        obj = t;
-                    }
+                    // `$o->$m()`: validate method before arguments run.
+                    let obj = self.expr(f, target)?;
                     let m = self.expr(f, method)?;
                     f.emit(Instr::rare(Rare::CheckMethod, obj, m, 0, u16::MAX));
                     return self.call_pair(f, obj, m, args, hint, mark);
@@ -5912,28 +5922,43 @@ impl<'src> Compiler<'src> {
             }
             Expr::StaticCall { class: class_expr, method, args, .. } => {
                 self.chain_link(class_expr);
-                let class = self.class_ref(f, class_expr)?;
                 let text = match method {
                     Expr::Variable { name, .. } => self.text(*name),
                     _ => b"$",
                 };
                 if text.starts_with(b"$") {
-                    // `C::$m()`: the callable [C::class, $m].
-                    let name = match &f.classes[class as usize] {
-                        ClassRef::Named(name) | ClassRef::Forward(name) => {
-                            let display = name.display.clone();
-                            f.constant(Frozen::Str(display))
+                    // `C::$m()`: resolve dynamic class before method expr,
+                    // validate static method before args, and preserve
+                    // self/parent/static keywords for LSB forwarding.
+                    let class = self.resolved_class_ref(f, class_expr)?;
+                    let m = self.expr(f, method)?;
+                    f.emit(Instr::rare(Rare::CheckMethod, 0, m, 1, class));
+                    let keyword = match class_expr {
+                        Expr::Variable { name, .. } if !self.text(*name).starts_with(b"$") => {
+                            let low = self.text(*name).to_ascii_lowercase();
+                            matches!(low.as_slice(), b"self" | b"parent" | b"static").then_some(low)
                         }
-                        _ => {
-                            let dst = f.temp();
-                            let class_const = f.constant(Frozen::Str(Text::from("class")));
-                            f.emit(Instr::ClassConst { dst, class, name: class_const });
-                            dst
+                        _ => None,
+                    };
+                    let name = if let Some(kw) = keyword {
+                        f.constant(Frozen::Str(Text::from(kw.as_slice())))
+                    } else {
+                        match &f.classes[class as usize] {
+                            ClassRef::Named(name) | ClassRef::Forward(name) => {
+                                let display = name.display.clone();
+                                f.constant(Frozen::Str(display))
+                            }
+                            _ => {
+                                let dst = f.temp();
+                                let class_const = f.constant(Frozen::Str(Text::from("class")));
+                                f.emit(Instr::ClassConst { dst, class, name: class_const });
+                                dst
+                            }
                         }
                     };
-                    let m = self.expr(f, method)?;
                     return self.call_pair(f, name, m, args, hint, mark);
                 }
+                let class = self.class_ref(f, class_expr)?;
                 let site = self.method_site(f, text);
                 let (base, argc, vars) = match self.deferred_args(f, args)? {
                     Some(sent) => sent,
@@ -6203,13 +6228,7 @@ impl<'src> Compiler<'src> {
                     _ => b"$",
                 };
                 if text.starts_with(b"$") {
-                    // `$o?->$m()`: capture `$o`, validate method before args.
-                    let mut obj = obj;
-                    if obj >> KIND_SHIFT == CV {
-                        let t = f.temp();
-                        f.emit(Instr::Move { dst: t, src: obj });
-                        obj = t;
-                    }
+                    // `$o?->$m()`: validate method before arguments run.
                     let m = self.expr(f, method)?;
                     f.emit(Instr::rare(Rare::CheckMethod, obj, m, 0, u16::MAX));
                     return self.call_pair(f, obj, m, args, Some(dst), mark);
@@ -6273,6 +6292,11 @@ impl<'src> Compiler<'src> {
         match e {
             Expr::Variable { name, .. } if self.text(*name).starts_with(b"$") => Ok(f.cv(&self.text(*name)[1..])),
             Expr::IndirectVariable { name, .. } => self.var_ref(f, name),
+            Expr::Call { .. } => Err(CompileError { message: "Can't use function return value in write context".into(), line: self.line(e.span()) }),
+            Expr::MethodCall { .. } | Expr::StaticCall { .. } | Expr::NullsafeMethodCall { .. } => {
+                Err(CompileError { message: "Can't use method return value in write context".into(), line: self.line(e.span()) })
+            }
+            Expr::NullsafePropertyFetch { .. } => Err(CompileError { message: "Can't use nullsafe operator in write context".into(), line: self.line(e.span()) }),
             other => Err(self.unsupported(other.span(), "++/-- on this")),
         }
     }

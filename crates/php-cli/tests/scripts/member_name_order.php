@@ -110,6 +110,71 @@ $lc = "Late752B";
 echo "5b:"; echo $lc::{n752()}, "\n";
 
 // 6. Parser recovery produces catchable ParseError
-foreach (['C::{"A"}++;', '++C::{"A"};', 'C::$;', 'C::;'] as $code) {
+foreach (['C::{"A"}++;', '++C::{"A"};', 'C::$;', 'C::;', 'FOO++;', '++FOO;', '[$x]++;', 'list($x)++;', '($x)++;', '++($x);'] as $code) {
     try { eval($code); echo "ran\n"; } catch (ParseError $e) { echo "6:ParseError\n"; }
 }
+$po = (object)['p' => 1]; ($po)->p++; ++($po)->p; echo "6-paren-prop:", $po->p, "\n";
+
+// 7. Dynamic StaticCall: validation before args, visibility, and self/parent LSB forwarding
+class B1C {
+    private static function priv() { echo "RAN_PRIV\n"; }
+    public static function who() { return static::class; }
+}
+class B1D extends B1C {
+    public static function test() {
+        $m = 'who';
+        return [parent::$m(), parent::{'who'}(), self::$m(), self::{'who'}()];
+    }
+}
+class B1E extends B1D {}
+$null = null;
+try { B1C::{$null?->foo}(); } catch (Throwable $e) { echo "7a:", $e->getMessage(), "\n"; }
+$m = 'missing';
+try { B1C::$m(print "ARG "); } catch (Throwable $e) { echo "7b:", $e->getMessage(), "\n"; }
+$m = 'priv';
+try { B1C::$m(); } catch (Throwable $e) { echo "7c:", $e->getMessage(), "\n"; }
+$c = B1C::class;
+try { ($c::$m(...))(); } catch (Throwable $e) { echo "7d:", $e->getMessage(), "\n"; }
+echo "7e:", json_encode(B1E::test()), "\n";
+
+// 8. Dynamic MethodCall with named/spread args, FCC, partials, and static partials
+class B2M1 { public function f($a = 1) { return "M1:$a"; } }
+class B2M2 { public function f($a = 1) { return "M2:$a"; } }
+$o = new B2M1;
+echo "8a:", $o->{($o = new B2M2) ? 'f' : 'f'}(a: 9), "\n";
+$o = new B2M1;
+$cb = $o->{($o = new B2M2) ? 'f' : 'f'}(...);
+echo "8b:", $cb(), "\n";
+$o = new B2M1;
+echo "8b2:", $o->{($o = new B2M2) ? 'f' : 'f'}(), "\n";
+$o = new B2M1; $m = 'missing';
+try { $o->$m(a: print "ARG1 "); } catch (Throwable $e) { echo "8c:", $e->getMessage(), "\n"; }
+try { $o->$m(print "ARG2 ", ?); } catch (Throwable $e) { echo "8d:", $e->getMessage(), "\n"; }
+$m = 42;
+try { $o->$m(a: 1); } catch (Throwable $e) { echo "8e:", $e->getMessage(), "\n"; }
+try { $o->$m(...); } catch (Throwable $e) { echo "8f:", $e->getMessage(), "\n"; }
+class B2SPlain {}
+$sm = 'missing';
+try { B2SPlain::$sm(print "ARG3 ", ?); } catch (Throwable $e) { echo "8g:", $e->getMessage(), "\n"; }
+
+// 9. Literal & folded string class operands: no early autoload
+spl_autoload_register(function ($c) {
+    if (str_starts_with($c, "LateC")) {
+        echo "auto:$c ";
+        eval("class $c { public static \$x = 1; public static function f() { return 'ok'; } }");
+    }
+});
+function step752($s) { echo "$s "; return $s; }
+echo "9a:"; $r = "LateC1"::${step752("x")}; echo "$r\n";
+echo "9b:"; "LateC2"::$x = step752("rhs"); echo "done\n";
+echo "9c:"; "LateC3"::${step752("x")} = step752("rhs"); echo "done\n";
+echo "9d:"; $cb = "LateC4"::{step752("f")}(...); echo $cb(), "\n";
+echo "9e:"; $cb = ("Late" . "C5")::{step752("f")}(...); echo $cb(), "\n";
+echo "9f:"; echo "LateC6"::{step752("f")}(), "\n";
+
+// 10. Top-level const, parameter default, and static-var `class` key behavior
+try { eval('const TOP752 = A4::{K4}; var_dump(TOP752);'); } catch (Throwable $e) { echo "10a:", get_class($e), ":", $e->getMessage(), "\n"; }
+function f752_param($x = A4::{K4}) { return $x; }
+try { var_dump(f752_param()); } catch (Throwable $e) { echo "10b:", get_class($e), ":", $e->getMessage(), "\n"; }
+function f752_static() { static $s = A4::{K4}; return $s; }
+echo "10c:", f752_static(), "\n";
