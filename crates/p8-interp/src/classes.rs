@@ -1056,6 +1056,49 @@ impl Context<'_> {
         Ok(MethodFrame::method(func, this, declaring, class))
     }
 
+    /// Validate a dynamic static method call / callable before arguments run
+    /// (ZEND_INIT_STATIC_METHOD_CALL): class lookup, method lookup /
+    /// __callStatic, visibility, abstract, and non-static checks (without
+    /// emitting trait deprecation twice).
+    pub(crate) fn check_static_method(&mut self, func: &Function, class: u16, display: &[u8], w: &[Value]) -> Result<(), Throw> {
+        let target = self.class_of(func, class, w)?;
+        let key = self.method_key(display);
+        let Some(method) = method_of(&target, key) else {
+            if self.static_magic_call(&target, display).is_some() {
+                return Ok(());
+            }
+            return Err(self.throw(
+                "Error",
+                format!("Call to undefined method {}::{}()", text(&target.name), String::from_utf8_lossy(display)),
+            ));
+        };
+        let declaring = self.declaring(&target, &method.declaring);
+        let access = self.access_class(&declaring, method, key);
+        let scope = self.frames.last().and_then(|f| f.scope.as_deref());
+        if !visible(method.visibility, &access, scope) {
+            if self.static_magic_call(&target, display).is_some() {
+                return Ok(());
+            }
+            return Err(self.throw(
+                "Error",
+                format!("Call to {} method {}::{}() from {}", method.visibility.word(), text(&target.name), String::from_utf8_lossy(display), self.scope_name()),
+            ));
+        }
+        if method.is_abstract {
+            return Err(self.throw("Error", format!("Cannot call abstract method {}::{}()", text(&method.declaring_name), text(&method.name))));
+        }
+        if !method.is_static {
+            let this = self.frames.last().and_then(|f| f.this.clone());
+            if !this.as_ref().is_some_and(|t| t.class.is_a(&target.lower)) {
+                return Err(self.throw(
+                    "Error",
+                    format!("Non-static method {}::{}() cannot be called statically", text(&method.declaring_name), text(&method.name)),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// `C::method(args)`: the frame to push. A non-static method gets the
     /// caller's `$this` when it is an instance of C; `self::` and
     /// `parent::` keep the caller's called class.
@@ -1678,7 +1721,8 @@ impl Context<'_> {
                 }
                 Ok(c.value.clone())
             }
-            None => Err(self.throw("Error", format!("Undefined constant {}::{}", text(&class.name), text(&name)))),
+            // (The name in full, a NUL and what follows it too.)
+            None => Err(self.throw("Error", format!("Undefined constant {}::{}", text(&class.name), String::from_utf8_lossy(name.as_bytes())))),
         }
     }
 

@@ -657,6 +657,11 @@ impl<'a, 'ast> Visitor<'ast> for SExprFormatter<'a> {
                 self.visit_expr(name);
                 self.write(")");
             }
+            Expr::Braced { expr, .. } => {
+                self.write("(braced ");
+                self.visit_expr(expr);
+                self.write(")");
+            }
             Expr::Unary { op, expr, .. } => {
                 self.write("(");
                 self.write(match op {

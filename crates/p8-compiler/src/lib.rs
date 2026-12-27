@@ -1773,7 +1773,7 @@ impl<'src> Compiler<'src> {
                             Expr::Variable { name, .. } => self.text(*name).starts_with(b"$") && self.text(*name) != b"$this",
                             Expr::PropertyFetch { .. } | Expr::StaticCall { .. } | Expr::Call { .. } | Expr::MethodCall { .. } => true,
                             Expr::ArrayDimFetch { .. } => true,
-                            Expr::ClassConstFetch { constant: Expr::Variable { name, .. }, .. } => self.text(*name).starts_with(b"$"),
+                            Expr::ClassConstFetch { constant, .. } => self.is_static_prop(constant),
                             _ => false,
                         } =>
                 {
@@ -1890,10 +1890,10 @@ impl<'src> Compiler<'src> {
                         }
                         r
                     }
-                    Expr::ClassConstFetch { class, constant: Expr::Variable { name, .. }, .. } if self.text(*name).starts_with(b"$") => {
+                    Expr::ClassConstFetch { class, constant, .. } if self.is_static_prop(constant) => {
                         let r = f.temp();
-                        let class = self.class_ref(f, class)?;
-                        let name = f.constant(Frozen::Str(Text::from(&self.text(*name)[1..])));
+                        let class = self.resolved_class_ref(f, class)?;
+                        let name = self.static_name(f, constant)?;
                         f.emit(Instr::rare(Rare::StaticRef, r, name, 0, class));
                         r
                     }
@@ -2904,9 +2904,9 @@ impl<'src> Compiler<'src> {
                 let dst = f.temp();
                 f.emit(Instr::AssignProp { obj, name, val, dst, take: false });
             }
-            Expr::ClassConstFetch { class, constant: Expr::Variable { name, .. }, .. } if self.text(*name).starts_with(b"$") => {
-                let class = self.class_ref(f, class)?;
-                let name = f.constant(Frozen::Str(Text::from(&self.text(*name)[1..])));
+            Expr::ClassConstFetch { class, constant, .. } if self.is_static_prop(constant) => {
+                let class = self.resolved_class_ref(f, class)?;
+                let name = self.static_name(f, constant)?;
                 let dst = f.temp();
                 f.emit(Instr::AssignStaticProp { class, name, val, dst });
             }
@@ -3598,6 +3598,16 @@ impl<'src> Compiler<'src> {
         let name = match e {
             Expr::Variable { name, .. } if !self.text(*name).starts_with(b"$") => name,
             _ => {
+                // Literal or compile-time folded string class operands
+                // (e.g. `"Late"::...`, `("A"."B")::...`) become constant class
+                // names (zend_compile_class_ref) rather than runtime dynamic
+                // lookups, so they do not autoload before later operands.
+                if let Some(Frozen::Str(s)) = self.fold_const(e) {
+                    let clean = s.as_bytes().strip_prefix(b"\\").unwrap_or(s.as_bytes());
+                    if !clean.is_empty() && !matches!(clean.to_ascii_lowercase().as_slice(), b"self" | b"parent" | b"static") {
+                        return Ok(f.class_ref(ClassRef::Named(self.named(Text::from(clean)))));
+                    }
+                }
                 let mut r = self.expr(f, e)?;
                 // A literal (`('A')::f()`): the class reference names a
                 // register, so the literal is loaded into one.
@@ -3647,6 +3657,63 @@ impl<'src> Compiler<'src> {
             }
         };
         Ok(f.class_ref(class))
+    }
+
+    /// Like `class_ref`, but when the class operand is dynamic, snapshot a
+    /// variable into a temporary and resolve/validate the class immediately
+    /// before any following member name or RHS expression runs
+    /// (`ZEND_FETCH_CLASS`).
+    fn resolved_class_ref(&mut self, f: &mut FnBuilder, e: &Expr) -> Result<u16> {
+        let idx = self.class_ref(f, e)?;
+        if let ClassRef::Dynamic(r) = f.classes[idx as usize] {
+            let idx = if r >> KIND_SHIFT == CV {
+                let t = f.temp();
+                f.emit(Instr::Move { dst: t, src: r });
+                f.class_ref(ClassRef::Dynamic(t))
+            } else {
+                idx
+            };
+            f.emit(Instr::rare(Rare::ResolveClass, 0, 0, 0, idx));
+            Ok(idx)
+        } else {
+            Ok(idx)
+        }
+    }
+
+    /// Compile-time constant expression evaluation (`zend_eval_const_expr`),
+    /// extending `const_value` with braced expressions, ternaries, and
+    /// folded concatenations.
+    fn fold_const(&self, e: &Expr) -> Option<Frozen> {
+        if let Ok(v) = self.const_value(e) {
+            return Some(v);
+        }
+        match e {
+            Expr::Braced { expr, .. } => self.fold_const(expr),
+            Expr::Ternary { condition, if_true, if_false, .. } => {
+                let cond = self.fold_const(condition)?;
+                if cond.to_value().to_bool() {
+                    match if_true {
+                        Some(t) => self.fold_const(t),
+                        None => Some(cond),
+                    }
+                } else {
+                    self.fold_const(if_false)
+                }
+            }
+            Expr::Binary { left, op: BinaryOp::Coalesce, right, .. } => {
+                let l = self.fold_const(left)?;
+                if matches!(l, Frozen::Null) { self.fold_const(right) } else { Some(l) }
+            }
+            Expr::Binary { left, op: BinaryOp::Concat, right, .. } => {
+                let (a, b) = (self.fold_const(left)?.to_value(), self.fold_const(right)?.to_value());
+                let mut diags = Vec::new();
+                match p8_runtime::ops::binary(BinOp::Concat, &a, &b, &mut diags) {
+                    Ok(v) if diags.is_empty() && v.is_str() => Some(Frozen::Str(Text::from(v.as_str()?.as_bytes()))),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     /// A class a `catch` names.
@@ -3817,16 +3884,9 @@ impl<'src> Compiler<'src> {
                 f.emit(Instr::This { dst: t });
                 Ok((t, false))
             }
-            Expr::ClassConstFetch { class, constant: Expr::Variable { name, .. }, .. } if self.text(*name).starts_with(b"$") => {
-                let class = self.class_ref(f, class)?;
-                let name = f.constant(Frozen::Str(Text::from(&self.text(*name)[1..])));
-                let dst = f.temp();
-                f.emit(Instr::rare(Rare::StaticRef, dst, name, 0, class));
-                Ok((dst, false))
-            }
-            Expr::ClassConstFetch { class, constant: Expr::IndirectVariable { name, .. }, .. } => {
-                let class = self.class_ref(f, class)?;
-                let name = self.expr(f, name)?;
+            Expr::ClassConstFetch { class, constant, .. } if self.is_static_prop(constant) => {
+                let class = self.resolved_class_ref(f, class)?;
+                let name = self.static_name(f, constant)?;
                 let dst = f.temp();
                 f.emit(Instr::rare(Rare::StaticRef, dst, name, 0, class));
                 Ok((dst, false))
@@ -3882,9 +3942,9 @@ impl<'src> Compiler<'src> {
                 f.emit(Instr::rare(Rare::AssignPropRef, obj, name, src, 0));
                 src
             }
-            Expr::ClassConstFetch { class, constant: Expr::Variable { name, .. }, .. } if self.text(*name).starts_with(b"$") => {
-                let class = self.class_ref(f, class)?;
-                let name = f.constant(Frozen::Str(Text::from(&self.text(*name)[1..])));
+            Expr::ClassConstFetch { class, constant, .. } if self.is_static_prop(constant) => {
+                let class = self.resolved_class_ref(f, class)?;
+                let name = self.static_name(f, constant)?;
                 f.emit(Instr::rare(Rare::AssignStaticRef, name, src, 0, class));
                 src
             }
@@ -4167,7 +4227,7 @@ impl<'src> Compiler<'src> {
             Expr::Variable { name, .. } if std::ptr::eq(cur, e) && self.text(*name) == b"$GLOBALS" => false,
             Expr::Variable { name, .. } => self.text(*name).starts_with(b"$") && self.text(*name) != b"$this",
             Expr::PropertyFetch { .. } => true,
-            Expr::ClassConstFetch { constant: Expr::Variable { name, .. }, .. } => !std::ptr::eq(cur, e) && self.text(*name).starts_with(b"$"),
+            Expr::ClassConstFetch { constant, .. } => !std::ptr::eq(cur, e) && self.is_static_prop(constant),
             _ => false,
         }
     }
@@ -4504,19 +4564,45 @@ impl<'src> Compiler<'src> {
                     other => self.check_const_expr(other, dynamic),
                 }
             }
-            // `C::K`; `C::$p` (a static property) is not one.
+            // `C::K`; `C::$p` (a static property) is invalid; dynamic class
+            // names are forbidden unless folded to a valid string class.
             Expr::ClassConstFetch { class, constant, .. } => {
-                if let Expr::Variable { name, .. } = class
-                    && is_var(name)
-                {
+                if self.is_static_prop(constant) {
                     return invalid();
                 }
+                if !self.is_word(class) {
+                    match self.fold_const(class) {
+                        Some(Frozen::Str(s)) => {
+                            let bare = s.as_bytes().strip_prefix(b"\\").unwrap_or(s.as_bytes());
+                            let is_class_const = matches!(constant, Expr::Variable { name, .. } if self.text(*name).eq_ignore_ascii_case(b"class"));
+                            if !is_class_const && bare.eq_ignore_ascii_case(b"static") {
+                                return Err(CompileError {
+                                    message: "\"static::\" is not allowed in compile-time constants".into(),
+                                    line: self.line(class.span()),
+                                });
+                            }
+                        }
+                        Some(_) => {
+                            self.check_const_expr(class, dynamic)?;
+                            return Err(CompileError {
+                                message: "Class name must be a valid object or a string".into(),
+                                line: self.line(class.span()),
+                            });
+                        }
+                        None => {
+                            return Err(CompileError {
+                                message: "Dynamic class names are not allowed in compile-time class constant references".into(),
+                                line: self.line(class.span()),
+                            });
+                        }
+                    }
+                }
                 match constant {
-                    Expr::Variable { name, .. } if is_var(name) => invalid(),
                     Expr::Variable { .. } => Ok(()),
                     other => self.check_const_expr(other, dynamic),
                 }
             }
+            Expr::Braced { expr, .. } => self.check_const_expr(expr, dynamic),
             Expr::InterpolatedString { parts, .. } => parts.iter().try_for_each(|p| self.check_const_expr(p, dynamic)),
             Expr::Assign { .. }
             | Expr::AssignRef { .. }
@@ -4673,37 +4759,8 @@ impl<'src> Compiler<'src> {
                 _ => None,
             }
         }
-        // Full compile-time constant expression evaluation for sprintf/printf
-        // (matching zend_eval_const_expr, including ternary/coalesce/concats).
-        fn fold_const(this: &Compiler, e: &Expr) -> Option<Frozen> {
-            if let Ok(v) = this.const_value(e) {
-                return Some(v);
-            }
-            match e {
-                Expr::Ternary { condition, if_true, if_false, .. } => {
-                    let cond = fold_const(this, condition)?;
-                    if cond.to_value().to_bool() {
-                        match if_true {
-                            Some(t) => fold_const(this, t),
-                            None => Some(cond),
-                        }
-                    } else {
-                        fold_const(this, if_false)
-                    }
-                }
-                Expr::Binary { left, op: BinaryOp::Concat, right, .. } => {
-                    let (a, b) = (fold_const(this, left)?.to_value(), fold_const(this, right)?.to_value());
-                    let mut diags = Vec::new();
-                    match p8_runtime::ops::binary(BinOp::Concat, &a, &b, &mut diags) {
-                        Ok(v) if diags.is_empty() && v.is_str() => Some(Frozen::Str(Text::from(v.as_str()?.as_bytes()))),
-                        _ => None,
-                    }
-                }
-                _ => None,
-            }
-        }
         let special_sprintf = || -> bool {
-            let Some(Frozen::Str(fmt)) = args.first().and_then(|a| fold_const(self, a.value)) else { return false };
+            let Some(Frozen::Str(fmt)) = args.first().and_then(|a| self.fold_const(a.value)) else { return false };
             let b = fmt.as_bytes();
             if b.len() >= 256 {
                 return false;
@@ -4739,7 +4796,7 @@ impl<'src> Compiler<'src> {
                 }
                 b"sprintf" => n >= 1 && special_sprintf(),
                 b"printf" => {
-                    (n == 1 && matches!(fold_const(self, args[0].value), Some(Frozen::Str(fmt)) if !fmt.as_bytes().contains(&b'%')))
+                    (n == 1 && matches!(self.fold_const(args[0].value), Some(Frozen::Str(fmt)) if !fmt.as_bytes().contains(&b'%')))
                         || (n >= 1 && special_sprintf())
                 }
                 b"func_num_args" | b"func_get_args" | b"get_called_class" => n == 0,
@@ -4766,17 +4823,9 @@ impl<'src> Compiler<'src> {
                 Ok(dst)
             }
             Expr::Variable { name, .. } if self.text(*name).starts_with(b"$") => Ok(f.cv(&self.text(*name)[1..])),
-            Expr::ClassConstFetch { class, constant: Expr::Variable { name, .. }, .. } if self.text(*name).starts_with(b"$") => {
-                let class = self.class_ref(f, class)?;
-                let name = f.constant(Frozen::Str(Text::from(&self.text(*name)[1..])));
-                let dst = f.temp();
-                f.emit(Instr::rare(Rare::StaticRef, dst, name, 0, class));
-                Ok(dst)
-            }
-            // `C::${expr}[k] = v`: the static property named when it runs.
-            Expr::ClassConstFetch { class, constant: Expr::IndirectVariable { name, .. }, .. } => {
-                let class = self.class_ref(f, class)?;
-                let name = self.expr(f, name)?;
+            Expr::ClassConstFetch { class, constant, .. } if self.is_static_prop(constant) => {
+                let class = self.resolved_class_ref(f, class)?;
+                let name = self.static_name(f, constant)?;
                 let dst = f.temp();
                 f.emit(Instr::rare(Rare::StaticRef, dst, name, 0, class));
                 Ok(dst)
@@ -4795,6 +4844,71 @@ impl<'src> Compiler<'src> {
             Expr::Variable { .. } => Err(self.unsupported(root.span(), "this array write")),
             _ => Err(CompileError { message: "Cannot use temporary expression in write context".into(), line: self.line(root.span()) }),
         }
+    }
+
+    /// Whether `C::constant` is a static property: `C::$x`, `C::$$v`.
+    fn is_static_prop(&self, constant: &Expr) -> bool {
+        matches!(constant, Expr::Variable { name, .. } if self.text(*name).starts_with(b"$")) || matches!(constant, Expr::IndirectVariable { .. })
+    }
+
+    /// The name of static property `C::constant`: as written, or the value
+    /// of `v` in `C::$$v` and of `expr` in `C::${expr}`.
+    fn static_name(&mut self, f: &mut FnBuilder, constant: &Expr) -> Result<Reg> {
+        match constant {
+            Expr::IndirectVariable { name, .. } => self.expr(f, name),
+            other => Ok(f.constant(Frozen::Str(Text::from(&self.text(other.span())[1..])))),
+        }
+    }
+
+    /// `class::{name}`: the constant of that name when it is known now, as
+    /// `class::NAME` (its site keeps the value); else the one the value of
+    /// `name` names each time it runs. A class in a value is looked up
+    /// before `name` is worked out, any other after (zend_compile_class_const).
+    fn named_constant(&mut self, f: &mut FnBuilder, class_expr: &Expr, name: &Expr, hint: Option<Reg>, mark: usize) -> Result<Reg> {
+        let mut class = self.class_ref(f, class_expr)?;
+        let known = self.fold_const(name);
+        // The class's name, by "class" in a register: that is no constant,
+        // so it asks the class as it runs.
+        let class_name = |f: &mut FnBuilder, class: u16| {
+            let word = f.temp();
+            let src = f.constant(Frozen::Str(Text::from("class")));
+            f.emit(Instr::Move { dst: word, src });
+            let dst = f.temp();
+            f.emit(Instr::ClassConst { dst, class, name: word });
+            dst
+        };
+        if let Some(Frozen::Str(s)) = &known
+            && s.as_bytes().eq_ignore_ascii_case(b"class")
+        {
+            // Only `C::class` is its name: no class has this constant.
+            let dst = class_name(f, class);
+            let undefined = f.constant(Frozen::Str(Text::from("Undefined constant ")));
+            let constant = f.constant(Frozen::Str(Text::from([b"::", s.as_bytes()].concat().as_slice())));
+            f.emit(Instr::Binary { op: BinOp::Concat, dst, a: undefined, b: dst });
+            f.emit(Instr::Binary { op: BinOp::Concat, dst, a: dst, b: constant });
+            f.emit(Instr::rare(Rare::ThrowError, dst, 0, 0, 0));
+            return Ok(dst);
+        }
+        let name = match known {
+            Some(v) => f.constant(v),
+            None => {
+                if matches!(f.classes[class as usize], ClassRef::Dynamic(_))
+                    && self.fold_const(class_expr).is_none()
+                    && !matches!(name, Expr::Variable { name, .. } if self.text(*name).starts_with(b"$"))
+                {
+                    let found = class_name(f, class);
+                    class = f.class_ref(ClassRef::Dynamic(found));
+                }
+                let r = self.expr(f, name)?;
+                if self.in_const {
+                    f.emit(Instr::rare(Rare::CheckMethod, 0, r, 2, class));
+                }
+                r
+            }
+        };
+        let dst = out(f, hint, mark);
+        f.emit(Instr::ClassConst { dst, class, name });
+        Ok(dst)
     }
 
     /// `var ??= value`: read quietly, and written only when it is not set.
@@ -4828,9 +4942,11 @@ impl<'src> Compiler<'src> {
                 &kept_start
             }
             Expr::ClassConstFetch { class: c, constant, span } => {
-                // For `$c::$a[key] ??= v`, PHP reads `$c` before evaluating `key`
-                // for the initial read, while the write resolves `$c` again.
-                let read_class = if !steps.is_empty() && !self.is_word(c) && matches!(c, Expr::Variable { .. }) {
+                // For `$c::$a[key] ??= v` and `$c::${expr} ??= v`, PHP reads
+                // and resolves `$c` before evaluating the name/key for the
+                // initial read, while the write resolves `$c` again.
+                let has_after = !steps.is_empty() || matches!(constant, Expr::IndirectVariable { .. });
+                let read_class = if has_after && !self.is_word(c) && matches!(c, Expr::Variable { .. }) {
                     let dst = f.temp();
                     let r = self.expr_to(f, c, Some(dst))?;
                     if r != dst {
@@ -4841,7 +4957,7 @@ impl<'src> Compiler<'src> {
                     None
                 };
                 class = if self.is_word(c) { None } else { self.keep(f, c)? };
-                if !steps.is_empty() && !self.is_word(c) {
+                if has_after && !self.is_word(c) {
                     let cr = self.class_ref(f, read_class.as_ref().or(class.as_ref()).unwrap_or(c))?;
                     f.emit(Instr::rare(Rare::ResolveClass, 0, 0, 0, cr));
                 }
@@ -4917,7 +5033,6 @@ impl<'src> Compiler<'src> {
         f.reset_temps(if constant { mark - 1 } else { mark });
         Ok(Some(Expr::Znode { reg: if constant { r } else { dst } as u32, once: false, span: e.span() }))
     }
-
     /// Compile `e` into exactly `dst`, a temporary (never a variable: a
     /// result written there directly would bypass a reference it holds).
     fn expr_into(&mut self, f: &mut FnBuilder, e: &Expr, dst: Reg) -> Result<()> {
@@ -5020,9 +5135,8 @@ impl<'src> Compiler<'src> {
             | Expr::MethodCall { .. }
             | Expr::NullsafeMethodCall { .. }
             | Expr::StaticCall { .. }
-            | Expr::ArrayDimFetch { .. }
-            | Expr::ClassConstFetch { constant: Expr::IndirectVariable { .. }, .. } => true,
-            Expr::ClassConstFetch { constant: Expr::Variable { name, .. }, .. } => self.text(*name).starts_with(b"$"),
+            | Expr::ArrayDimFetch { .. } => true,
+            Expr::ClassConstFetch { constant, .. } => self.is_static_prop(constant),
             _ => false,
         }
     }
@@ -5158,9 +5272,9 @@ impl<'src> Compiler<'src> {
                     f.emit(Instr::AssignProp { obj, name, val, dst, take: is_temp(val) });
                     dst
                 }
-                Expr::ClassConstFetch { class, constant: Expr::Variable { name, .. }, .. } if self.text(*name).starts_with(b"$") => {
-                    let class = self.class_ref(f, class)?;
-                    let name = f.constant(Frozen::Str(Text::from(&self.text(*name)[1..])));
+                Expr::ClassConstFetch { class, constant, .. } if self.is_static_prop(constant) => {
+                    let class = self.resolved_class_ref(f, class)?;
+                    let name = self.static_name(f, constant)?;
                     let val = self.expr(f, expr)?;
                     let dst = f.temp();
                     f.emit(Instr::AssignStaticProp { class, name, val, dst });
@@ -5275,9 +5389,9 @@ impl<'src> Compiler<'src> {
                         f.emit(Instr::AssignPropOp { op: bin, obj, name, val, dst });
                         dst
                     }
-                    Expr::ClassConstFetch { class, constant: Expr::Variable { name, .. }, .. } if self.text(*name).starts_with(b"$") => {
-                        let class = self.class_ref(f, class)?;
-                        let name = f.constant(Frozen::Str(Text::from(&self.text(*name)[1..])));
+                    Expr::ClassConstFetch { class, constant, .. } if self.is_static_prop(constant) => {
+                        let class = self.resolved_class_ref(f, class)?;
+                        let name = self.static_name(f, constant)?;
                         let val = self.expr(f, expr)?;
                         let dst = f.temp();
                         f.emit(Instr::AssignStaticPropOp { op: bin, class, name, val, dst });
@@ -5305,23 +5419,22 @@ impl<'src> Compiler<'src> {
                 dst
             }
             // `++C::$x`, `C::$x--`: a fetch and a compound assignment of 1.
-            Expr::Unary { op: op @ (UnaryOp::PreInc | UnaryOp::PreDec), expr: Expr::ClassConstFetch { class, constant: Expr::Variable { name, .. }, .. }, .. }
-                if self.text(*name).starts_with(b"$") =>
+            Expr::Unary { op: op @ (UnaryOp::PreInc | UnaryOp::PreDec), expr: Expr::ClassConstFetch { class, constant, .. }, .. }
+                if self.is_static_prop(constant) =>
             {
-                let class = self.class_ref(f, class)?;
-                let name = f.constant(Frozen::Str(Text::from(&self.text(*name)[1..])));
+                let class = self.resolved_class_ref(f, class)?;
+                let name = self.static_name(f, constant)?;
                 let one = f.constant(Frozen::Int(1));
                 let dst = f.temp();
                 let op = if matches!(op, UnaryOp::PreInc) { BinOp::Add } else { BinOp::Sub };
                 f.emit(Instr::AssignStaticPropOp { op, class, name, val: one, dst });
                 dst
             }
-            Expr::PostInc { var: Expr::ClassConstFetch { class, constant: Expr::Variable { name, .. }, .. }, .. }
-            | Expr::PostDec { var: Expr::ClassConstFetch { class, constant: Expr::Variable { name, .. }, .. }, .. }
-                if self.text(*name).starts_with(b"$") =>
+            Expr::PostInc { var: Expr::ClassConstFetch { class, constant, .. }, .. } | Expr::PostDec { var: Expr::ClassConstFetch { class, constant, .. }, .. }
+                if self.is_static_prop(constant) =>
             {
-                let class = self.class_ref(f, class)?;
-                let name = f.constant(Frozen::Str(Text::from(&self.text(*name)[1..])));
+                let class = self.resolved_class_ref(f, class)?;
+                let name = self.static_name(f, constant)?;
                 let one = f.constant(Frozen::Int(1));
                 let dst = f.temp();
                 let scratch = f.temp();
@@ -5648,6 +5761,7 @@ impl<'src> Compiler<'src> {
                 self.chain_link(target);
                 let obj = self.expr(f, target)?;
                 let name = self.prop_name(f, method)?;
+                f.emit(Instr::rare(Rare::CheckMethod, obj, name, 0, u16::MAX));
                 let pair = f.temp();
                 f.emit(Instr::NewArray { dst: pair, n: 0 });
                 f.emit(Instr::ArrayPush { arr: pair, val: obj, take: false });
@@ -5682,6 +5796,7 @@ impl<'src> Compiler<'src> {
                 self.chain_link(target);
                 let obj = self.expr(f, target)?;
                 let name = self.prop_name(f, method)?;
+                f.emit(Instr::rare(Rare::CheckMethod, obj, name, 0, u16::MAX));
                 let pair = f.temp();
                 f.emit(Instr::NewArray { dst: pair, n: 0 });
                 f.emit(Instr::ArrayPush { arr: pair, val: obj, take: false });
@@ -5693,39 +5808,67 @@ impl<'src> Compiler<'src> {
                 f.emit(Instr::FromCallable { dst, src: pair });
                 dst
             }
-            Expr::StaticCall { class: class_expr @ Expr::Variable { name: class, .. }, method: Expr::Variable { name: method, .. }, args, span }
-                if is_placeholder(args) || is_partial(args) =>
+            Expr::StaticCall { class: class_expr @ Expr::Variable { name: class, .. }, method: Expr::Variable { name: method, .. }, args, .. }
+                if is_placeholder(args) && !self.text(*class).starts_with(b"$") && !self.text(*method).starts_with(b"$") =>
             {
                 // `C::m(...)`: a Closure of "C::m", the class name resolved
-                // as written here (self, parent and static stay keywords);
-                // `$c::m(...)`: of [$c, 'm'].
+                // as written here (self, parent and static stay keywords).
                 let written = self.text(*class);
-                let src = if written.starts_with(b"$") {
-                    let class = self.expr(f, class_expr)?;
-                    let name = f.constant(Frozen::Str(Text::from(self.text(*method))));
+                let class = if matches!(written.to_ascii_lowercase().as_slice(), b"self" | b"parent" | b"static") {
+                    written.to_ascii_lowercase()
+                } else {
+                    self.class_name(written)
+                };
+                let text = [class.as_slice(), b"::", self.text(*method)].concat();
+                let src = f.constant(Frozen::Str(Text::from(text.as_slice())));
+                let dst = f.temp();
+                if self.in_const {
+                    f.emit(Instr::rare(Rare::ConstCallable, dst, src, 0, 0));
+                } else {
+                    f.emit(Instr::FromCallable { dst, src });
+                }
+                dst
+            }
+            // `C::$m(...)`, `C::{expr}(...)`, `$c::m(...)`, `(new C)::m(...)`,
+            // and static partial applications: validated before args run.
+            Expr::StaticCall { class: class_expr, method, args, span } if is_placeholder(args) || is_partial(args) => {
+                let word = match class_expr {
+                    Expr::Variable { name, .. } if !self.text(*name).starts_with(b"$") => Some(self.text(*name)),
+                    _ => None,
+                };
+                let cr = self.resolved_class_ref(f, class_expr)?;
+                let name = self.prop_name(f, method)?;
+                f.emit(Instr::rare(Rare::CheckMethod, 0, name, 1, cr));
+                let src = if let Some(word) = word {
+                    let keyword = word.to_ascii_lowercase();
+                    let class = if matches!(keyword.as_slice(), b"self" | b"parent" | b"static") { keyword } else { self.class_name(word) };
+                    let class = f.constant(Frozen::Str(Text::from([class.as_slice(), b"::"].concat().as_slice())));
+                    let dst = f.temp();
+                    f.emit(Instr::Binary { op: BinOp::Concat, dst, a: class, b: name });
+                    dst
+                } else if let ClassRef::Named(cn) = &f.classes[cr as usize] {
+                    let class = f.constant(Frozen::Str(Text::from([cn.display.as_bytes(), b"::"].concat().as_slice())));
+                    let dst = f.temp();
+                    f.emit(Instr::Binary { op: BinOp::Concat, dst, a: class, b: name });
+                    dst
+                } else {
+                    // Resolve class name via `ClassConst("class")` so an object
+                    // class operand (`(new C)::$m(...)`) stays a static callable
+                    // rather than becoming an instance `[object, method]` pair.
+                    let cname = f.temp();
+                    let class_const = f.constant(Frozen::Str(Text::from("class")));
+                    f.emit(Instr::ClassConst { dst: cname, class: cr, name: class_const });
                     let pair = f.temp();
                     f.emit(Instr::NewArray { dst: pair, n: 0 });
-                    f.emit(Instr::ArrayPush { arr: pair, val: class, take: false });
+                    f.emit(Instr::ArrayPush { arr: pair, val: cname, take: false });
                     f.emit(Instr::ArrayPush { arr: pair, val: name, take: false });
                     pair
-                } else {
-                    let class = if matches!(written.to_ascii_lowercase().as_slice(), b"self" | b"parent" | b"static") {
-                        written.to_ascii_lowercase()
-                    } else {
-                        self.class_name(written)
-                    };
-                    let text = [class.as_slice(), b"::", self.text(*method)].concat();
-                    f.constant(Frozen::Str(Text::from(text.as_slice())))
                 };
                 if is_partial(args) {
                     return self.partial(f, src, args, *span);
                 }
                 let dst = f.temp();
-                if self.in_const && !written.starts_with(b"$") {
-                    f.emit(Instr::rare(Rare::ConstCallable, dst, src, 0, 0));
-                } else {
-                    f.emit(Instr::FromCallable { dst, src });
-                }
+                f.emit(Instr::FromCallable { dst, src });
                 dst
             }
             Expr::MethodCall { target, method, args, .. } => {
@@ -5735,9 +5878,10 @@ impl<'src> Compiler<'src> {
                 };
                 self.chain_link(target);
                 if text.starts_with(b"$") {
-                    // `$o->$m()`: the callable [$o, $m].
+                    // `$o->$m()`: validate method before arguments run.
                     let obj = self.expr(f, target)?;
                     let m = self.expr(f, method)?;
+                    f.emit(Instr::rare(Rare::CheckMethod, obj, m, 0, u16::MAX));
                     return self.call_pair(f, obj, m, args, hint, mark);
                 }
                 // The receiver captured and the method found before any
@@ -5790,28 +5934,51 @@ impl<'src> Compiler<'src> {
             }
             Expr::StaticCall { class: class_expr, method, args, .. } => {
                 self.chain_link(class_expr);
-                let class = self.class_ref(f, class_expr)?;
                 let text = match method {
                     Expr::Variable { name, .. } => self.text(*name),
                     _ => b"$",
                 };
                 if text.starts_with(b"$") {
-                    // `C::$m()`: the callable [C::class, $m].
-                    let name = match &f.classes[class as usize] {
-                        ClassRef::Named(name) | ClassRef::Forward(name) => {
-                            let display = name.display.clone();
-                            f.constant(Frozen::Str(display))
+                    // `C::$m()`: resolve dynamic class before method expr (via
+                    // `ClassConst("class")` so it stays on the fast loop),
+                    // validate static method before args, and preserve
+                    // self/parent/static keywords for LSB forwarding.
+                    let mut class = self.class_ref(f, class_expr)?;
+                    let keyword = match class_expr {
+                        Expr::Variable { name, .. } if !self.text(*name).starts_with(b"$") => {
+                            let low = self.text(*name).to_ascii_lowercase();
+                            matches!(low.as_slice(), b"self" | b"parent" | b"static").then_some(low)
                         }
-                        _ => {
-                            let dst = f.temp();
-                            let class_const = f.constant(Frozen::Str(Text::from("class")));
-                            f.emit(Instr::ClassConst { dst, class, name: class_const });
-                            dst
+                        _ => None,
+                    };
+                    let name = if let Some(kw) = keyword {
+                        f.constant(Frozen::Str(Text::from(kw.as_slice())))
+                    } else {
+                        match &f.classes[class as usize] {
+                            ClassRef::Named(name) | ClassRef::Forward(name) => {
+                                let display = name.display.clone();
+                                f.constant(Frozen::Str(display))
+                            }
+                            _ => {
+                                if let ClassRef::Dynamic(r) = f.classes[class as usize]
+                                    && r >> KIND_SHIFT == CV
+                                {
+                                    let t = f.temp();
+                                    f.emit(Instr::Move { dst: t, src: r });
+                                    class = f.class_ref(ClassRef::Dynamic(t));
+                                }
+                                let dst = f.temp();
+                                let class_const = f.constant(Frozen::Str(Text::from("class")));
+                                f.emit(Instr::ClassConst { dst, class, name: class_const });
+                                dst
+                            }
                         }
                     };
                     let m = self.expr(f, method)?;
+                    f.emit(Instr::rare(Rare::CheckMethod, 0, m, 1, class));
                     return self.call_pair(f, name, m, args, hint, mark);
                 }
+                let class = self.class_ref(f, class_expr)?;
                 let site = self.method_site(f, text);
                 let (base, argc, vars) = match self.deferred_args(f, args)? {
                     Some(sent) => sent,
@@ -5831,13 +5998,18 @@ impl<'src> Compiler<'src> {
                 f.emit(Instr::StaticCall { dst, class, method: site, base, argc, vars });
                 dst
             }
-            // `C::${expr}`, `C::$$v`: a static property named when it runs.
-            Expr::ClassConstFetch { class, constant: Expr::IndirectVariable { name, .. }, .. } => {
+            Expr::ClassConstFetch { class, constant: Expr::Braced { expr: name, .. }, .. } => self.named_constant(f, class, name, hint, mark)?,
+            // `C::$x`, `C::$$v`.
+            Expr::ClassConstFetch { class, constant, .. } if self.is_static_prop(constant) => {
                 self.chain_link(class);
-                let class_index = self.class_ref(f, class)?;
-                let name = self.expr(f, name)?;
+                let class = if matches!(constant, Expr::IndirectVariable { .. }) {
+                    self.resolved_class_ref(f, class)?
+                } else {
+                    self.class_ref(f, class)?
+                };
+                let name = self.static_name(f, constant)?;
                 let dst = out(f, hint, mark);
-                f.emit(Instr::FetchStaticProp { dst, class: class_index, name });
+                f.emit(Instr::FetchStaticProp { dst, class, name });
                 dst
             }
             Expr::ClassConstFetch { class, constant, .. } => {
@@ -5845,15 +6017,9 @@ impl<'src> Compiler<'src> {
                     return Err(self.unsupported(constant.span(), "a class constant name in an expression"));
                 };
                 let text = self.text(*name);
-                if text.starts_with(b"$") {
-                    self.chain_link(class);
-                }
                 let class_index = self.class_ref(f, class)?;
                 let dst = out(f, hint, mark);
-                if let Some(prop) = text.strip_prefix(b"$") {
-                    let name = f.constant(Frozen::Str(Text::from(prop)));
-                    f.emit(Instr::FetchStaticProp { dst, class: class_index, name });
-                } else if text.eq_ignore_ascii_case(b"class")
+                if text.eq_ignore_ascii_case(b"class")
                     && let ClassRef::Named(ClassName { display, .. }) | ClassRef::Forward(ClassName { display, .. }) = &f.classes[class_index as usize]
                 {
                     // `C::class` is the name, resolved when compiled (but
@@ -5866,6 +6032,7 @@ impl<'src> Compiler<'src> {
                 }
                 dst
             }
+            Expr::Braced { expr, .. } => return self.expr_to(f, expr, hint),
             // `throw` as an expression: it never yields a value.
             Expr::Throw { expr, .. } => {
                 let src = self.expr(f, expr)?;
@@ -5933,16 +6100,14 @@ impl<'src> Compiler<'src> {
                             let name = self.prop_name_operand(f, property)?;
                             f.emit(Instr::IssetProp { dst, obj, name });
                         }
-                        Expr::ClassConstFetch { class, constant: Expr::Variable { name, .. }, .. } if self.text(*name).starts_with(b"$") => {
+                        Expr::ClassConstFetch { class, constant, .. } if self.is_static_prop(constant) => {
                             self.chain_link(class);
-                            let class = self.class_ref(f, class)?;
-                            let name = f.constant(Frozen::Str(Text::from(&self.text(*name)[1..])));
-                            f.emit(Instr::rare(Rare::IssetStatic, dst, name, 0, class));
-                        }
-                        Expr::ClassConstFetch { class, constant: Expr::IndirectVariable { name, .. }, .. } => {
-                            self.chain_link(class);
-                            let class = self.class_ref(f, class)?;
-                            let name = self.expr(f, name)?;
+                            let class = if matches!(constant, Expr::IndirectVariable { .. }) {
+                                self.resolved_class_ref(f, class)?
+                            } else {
+                                self.class_ref(f, class)?
+                            };
+                            let name = self.static_name(f, constant)?;
                             f.emit(Instr::rare(Rare::IssetStatic, dst, name, 0, class));
                         }
                         // isset($o->p[k]...): the dimensions of a quietly read root
@@ -6078,10 +6243,16 @@ impl<'src> Compiler<'src> {
                 let dst = hint.unwrap_or_else(|| f.temp());
                 let null = f.constant(Frozen::Null);
                 self.null_jumps.push(f.emit(Instr::jump_cmp(Cmp::Identical, obj, null, true, 0)));
-                let Expr::Variable { name, .. } = method else {
-                    return Err(self.unsupported(method.span(), "a method name in an expression"));
+                let text = match method {
+                    Expr::Variable { name, .. } => self.text(*name),
+                    _ => b"$",
                 };
-                let text = self.text(*name);
+                if text.starts_with(b"$") {
+                    // `$o?->$m()`: validate method before arguments run.
+                    let m = self.expr(f, method)?;
+                    f.emit(Instr::rare(Rare::CheckMethod, obj, m, 0, u16::MAX));
+                    return self.call_pair(f, obj, m, args, Some(dst), mark);
+                }
                 let site = self.method_site(f, text);
                 let recv = self.init_method(f, obj, site, mark);
                 let word = recv + 1;
@@ -6141,6 +6312,11 @@ impl<'src> Compiler<'src> {
         match e {
             Expr::Variable { name, .. } if self.text(*name).starts_with(b"$") => Ok(f.cv(&self.text(*name)[1..])),
             Expr::IndirectVariable { name, .. } => self.var_ref(f, name),
+            Expr::Call { .. } => Err(CompileError { message: "Can't use function return value in write context".into(), line: self.line(e.span()) }),
+            Expr::MethodCall { .. } | Expr::StaticCall { .. } | Expr::NullsafeMethodCall { .. } => {
+                Err(CompileError { message: "Can't use method return value in write context".into(), line: self.line(e.span()) })
+            }
+            Expr::NullsafePropertyFetch { .. } => Err(CompileError { message: "Can't use nullsafe operator in write context".into(), line: self.line(e.span()) }),
             other => Err(self.unsupported(other.span(), "++/-- on this")),
         }
     }
@@ -6678,11 +6854,9 @@ impl<'src> Compiler<'src> {
                     let name = self.prop_name(f, property)?;
                     f.emit(Instr::rare(Rare::PropRef, *r, obj, name, 0));
                 }
-                Expr::ClassConstFetch { class, constant: Expr::Variable { name, .. }, .. }
-                    if modes[n] == Some(true) && self.text(*name).starts_with(b"$") =>
-                {
-                    let class = self.class_ref(f, class)?;
-                    let name = f.constant(Frozen::Str(Text::from(&self.text(*name)[1..])));
+                Expr::ClassConstFetch { class, constant, .. } if modes[n] == Some(true) && self.is_static_prop(constant) => {
+                    let class = self.resolved_class_ref(f, class)?;
+                    let name = self.static_name(f, constant)?;
                     f.emit(Instr::rare(Rare::StaticRef, *r, name, 0, class));
                 }
                 value => self.expr_into(f, value, *r)?,

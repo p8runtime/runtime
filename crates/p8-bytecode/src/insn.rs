@@ -894,6 +894,10 @@ fn lower_in(code: &[Instr], pc: usize, consts: &[Frozen], ncv: Reg, classes: &[C
         // (The class reference in b | c << 8.)
         Instr::CatchIf { src, class, target } => Some(Insn { op: Op::CatchIf, a: r(src)?, b: class as u8, c: (class >> 8) as u8, imm: target }),
         Instr::Rare { op: Rare::IssetStatic, a, b, class, .. } => i(Op::IssetStatic, a, b, 0, u32::from(class)),
+        Instr::Rare { op: Rare::CheckMethod, a, b, c, class } => {
+            let a = if c == 0 { r(a)? } else { 0 };
+            Some(Insn { op: Op::CheckMethod, a, b: c as u8, c: 0, imm: u32::from(b) | (u32::from(class) << 16) })
+        }
         _ => None,
     }
 }

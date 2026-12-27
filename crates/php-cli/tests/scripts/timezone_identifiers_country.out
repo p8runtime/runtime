@@ -1,0 +1,32 @@
+CA ["America\/Atikokan","America\/Blanc-Sablon","America\/Cambridge_Bay","America\/Creston","America\/Dawson","America\/Dawson_Creek","America\/Edmonton","America\/Fort_Nelson","America\/Glace_Bay","America\/Goose_Bay","America\/Halifax","America\/Inuvik","America\/Iqaluit","America\/Moncton","America\/Rankin_Inlet","America\/Regina","America\/Resolute","America\/St_Johns","America\/Swift_Current","America\/Toronto","America\/Vancouver","America\/Whitehorse","America\/Winnipeg"]
+NZ ["Pacific\/Auckland","Pacific\/Chatham"]
+US ["America\/Adak","America\/Anchorage","America\/Boise","America\/Chicago","America\/Denver","America\/Detroit","America\/Indiana\/Indianapolis","America\/Indiana\/Knox","America\/Indiana\/Marengo","America\/Indiana\/Petersburg","America\/Indiana\/Tell_City","America\/Indiana\/Vevay","America\/Indiana\/Vincennes","America\/Indiana\/Winamac","America\/Juneau","America\/Kentucky\/Louisville","America\/Kentucky\/Monticello","America\/Los_Angeles","America\/Menominee","America\/Metlakatla","America\/New_York","America\/Nome","America\/North_Dakota\/Beulah","America\/North_Dakota\/Center","America\/North_Dakota\/New_Salem","America\/Phoenix","America\/Sitka","America\/Yakutat","Pacific\/Honolulu"]
+AQ ["Antarctica\/Casey","Antarctica\/Davis","Antarctica\/DumontDUrville","Antarctica\/Mawson","Antarctica\/McMurdo","Antarctica\/Palmer","Antarctica\/Rothera","Antarctica\/Syowa","Antarctica\/Troll","Antarctica\/Vostok"]
+GB ["Europe\/London"]
+ZZ []
+ca []
+12 []
+bool(true)
+ValueError: timezone_identifiers_list(): Argument #2 ($countryCode) must be a two-letter ISO 3166-1 compatible country code when argument #1 ($timezoneGroup) is DateTimeZone::PER_COUNTRY
+ValueError: DateTimeZone::listIdentifiers(): Argument #2 ($countryCode) must be a two-letter ISO 3166-1 compatible country code when argument #1 ($timezoneGroup) is DateTimeZone::PER_COUNTRY
+ValueError: timezone_identifiers_list(): Argument #2 ($countryCode) must be a two-letter ISO 3166-1 compatible country code when argument #1 ($timezoneGroup) is DateTimeZone::PER_COUNTRY
+ValueError: DateTimeZone::listIdentifiers(): Argument #2 ($countryCode) must be a two-letter ISO 3166-1 compatible country code when argument #1 ($timezoneGroup) is DateTimeZone::PER_COUNTRY
+ValueError: timezone_identifiers_list(): Argument #2 ($countryCode) must be a two-letter ISO 3166-1 compatible country code when argument #1 ($timezoneGroup) is DateTimeZone::PER_COUNTRY
+ValueError: DateTimeZone::listIdentifiers(): Argument #2 ($countryCode) must be a two-letter ISO 3166-1 compatible country code when argument #1 ($timezoneGroup) is DateTimeZone::PER_COUNTRY
+ValueError: timezone_identifiers_list(): Argument #2 ($countryCode) must be a two-letter ISO 3166-1 compatible country code when argument #1 ($timezoneGroup) is DateTimeZone::PER_COUNTRY
+ValueError: DateTimeZone::listIdentifiers(): Argument #2 ($countryCode) must be a two-letter ISO 3166-1 compatible country code when argument #1 ($timezoneGroup) is DateTimeZone::PER_COUNTRY
+timezone_identifiers_list(): Argument #2 ($countryCode) must be a two-letter ISO 3166-1 compatible country code when argument #1 ($timezoneGroup) is DateTimeZone::PER_COUNTRY
+AD1 AE1 AF1 AG1 AI1 AL1 AM1 AO1 AQ10 AR12 AS1 AT1 AU12 AW1 AX1 AZ1 BA1 BB1 BD1 BE1 BF1 BG1 BH1 BI1 BJ1 BL1 BM1 BN1 BO1 BQ1 BR16 BS1 BT1 BW1 BY1 BZ1 CA23 CC1 CD2 CF1 CG1 CH1 CI1 CK1 CL4 CM1 CN2 CO1 CR1 CU1 CV1 CW1 CX1 CY2 CZ1 DE2 DJ1 DK1 DM1 DO1 DZ1 EC2 EE1 EG1 EH1 ER1 ES3 ET1 FI1 FJ1 FK1 FM3 FO1 FR1 GA1 GB1 GD1 GE1 GF1 GG1 GH1 GI1 GL4 GM1 GN1 GP1 GQ1 GR1 GS1 GT1 GU1 GW1 GY1 HK1 HN1 HR1 HT1 HU1 ID4 IE1 IL1 IM1 IN1 IO1 IQ1 IR1 IS1 IT1 JE1 JM1 JO1 JP1 KE1 KG1 KH1 KI3 KM1 KN1 KP1 KR1 KW1 KY1 KZ7 LA1 LB1 LC1 LI1 LK1 LR1 LS1 LT1 LU1 LV1 LY1 MA1 MC1 MD1 ME1 MF1 MG1 MH2 MK1 ML1 MM1 MN2 MO1 MP1 MQ1 MR1 MS1 MT1 MU1 MV1 MW1 MX12 MY2 MZ1 NA1 NC1 NE1 NF1 NG1 NI1 NL1 NO1 NP1 NR1 NU1 NZ2 OM1 PA1 PE1 PF3 PG2 PH1 PK1 PL1 PM1 PN1 PR1 PS2 PT3 PW1 PY1 QA1 RE1 RO1 RS1 RU26 RW1 SA1 SB1 SC1 SD1 SE1 SG1 SH1 SI1 SJ1 SK1 SL1 SM1 SN1 SO1 SR1 SS1 ST1 SV1 SX1 SY1 SZ1 TC1 TD1 TF1 TG1 TH1 TJ1 TK1 TL1 TM1 TN1 TO1 TR1 TT1 TV1 TW1 TZ1 UA2 UG1 UM2 US29 UY1 UZ2 VA1 VC1 VE1 VG1 VI1 VN1 VU1 WF1 WS1 YE1 YT1 ZA1 ZM1 ZW1 int(418)
+array(1) {
+  [0]=>
+  string(3) "UTC"
+}
+int(52)
+int(52)
+int(419)
+array(1) {
+  [0]=>
+  string(3) "UTC"
+}
+array(0) {
+}

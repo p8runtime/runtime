@@ -2285,6 +2285,7 @@ impl Context<'_> {
                     Rare::ResolveClass => {
                         self.class_of(func, class, w)?;
                     }
+                    Rare::CheckMethod => return self.check_method_ops(regs, clo, base, at, (a, b, c, class)),
                     Rare::Partial => {
                         let callee = self.operand(w, clo, b);
                         let n = func.partials[class as usize].args.len();
@@ -3195,10 +3196,20 @@ impl Context<'_> {
     pub(crate) fn class_const_ops(&mut self, regs: &mut Vec<Value>, clo: &Closure, base: usize, at: usize, (dst, class, name_reg): (Reg, u16, Reg)) -> Result<Next, Throw> {
         let func = &*clo.code;
         let nregs = func.nregs as usize;
-        let name = Self::val(&regs[base..base + nregs], clo, name_reg).clone();
+        let name = Self::val(&regs[base..base + nregs], clo, name_reg).deref();
+        if !name.is_str() {
+            // `C::{expr}`: the class first, then the value that is no name.
+            self.class_of(func, class, &regs[base..base + nregs])?;
+            let name = if name.is_undef() { self.undefined(func, name_reg) } else { name };
+            let given = match name.type_name() {
+                word if !name.is_object() || word == "resource" => word,
+                _ => "object".into(),
+            };
+            return Err(self.throw("TypeError", format!("Cannot use value of type {given} as class constant name")));
+        }
         // `self::class` with no class to name (zend_compile's
         // ZEND_FETCH_CLASS_NAME): its own error.
-        let is_class = name.as_str().is_some_and(|n| n.as_bytes().eq_ignore_ascii_case(b"class"));
+        let is_class = const_index(name_reg).is_some() && name.as_str().is_some_and(|n| n.as_bytes().eq_ignore_ascii_case(b"class"));
         if is_class && matches!(func.classes[class as usize], p8_bytecode::ClassRef::ParentScope) && self.scope().0.is_some_and(|c| c.parent.is_none()) {
             return Err(self.throw("Error", "Cannot use \"parent\" when current class scope has no parent"));
         }
@@ -3933,6 +3944,55 @@ impl Context<'_> {
                 self.report_diags();
                 self.write_out(s.as_bytes());
             }
+        }
+        Ok(Next::Go(at + 1))
+    }
+
+    /// Validate a dynamic method call, static callable, or constant-expression
+    /// dynamic constant name (`Rare::CheckMethod` / `Op::CheckMethod`).
+    #[inline(never)]
+    pub(crate) fn check_method_ops(&mut self, regs: &mut [Value], clo: &Closure, base: usize, at: usize, (a, b, c, class): (Reg, Reg, Reg, u16)) -> Result<Next, Throw> {
+        let func = &*clo.code;
+        let w = &regs[base..base + func.nregs as usize];
+        if c == 2 {
+            let name = self.operand(w, clo, b);
+            if let Some(s) = name.as_str()
+                && s.as_bytes().eq_ignore_ascii_case(b"class")
+            {
+                let target = self.class_of(func, class, w)?;
+                return Err(self.throw(
+                    "Error",
+                    format!(
+                        "Undefined constant {}::{}",
+                        String::from_utf8_lossy(target.name.as_bytes()),
+                        String::from_utf8_lossy(s.as_bytes())
+                    ),
+                ));
+            }
+        } else if c == 1 {
+            if class != u16::MAX {
+                self.class_of(func, class, w)?;
+            }
+            let name = self.operand(w, clo, b);
+            let Some(method) = name.as_str() else {
+                return Err(self.throw("Error", "Method name must be a string"));
+            };
+            if class != u16::MAX {
+                self.check_static_method(func, class, method.as_bytes(), w)?;
+            }
+        } else {
+            let name = self.operand(w, clo, b);
+            let Some(method) = name.as_str() else {
+                return Err(self.throw("Error", "Method name must be a string"));
+            };
+            let target = self.operand(w, clo, a);
+            if !target.is_object() {
+                return Err(self.throw(
+                    "Error",
+                    format!("Call to a member function {}() on {}", String::from_utf8_lossy(method.as_bytes()), target.type_name()),
+                ));
+            }
+            self.method_frame(&target, self.method_key(method.as_bytes()), method.as_bytes())?;
         }
         Ok(Next::Go(at + 1))
     }

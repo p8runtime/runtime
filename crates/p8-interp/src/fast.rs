@@ -2250,6 +2250,10 @@ impl Context<'_> {
                         ops!(a, b, c, imm);
                         out!((Reg::from(a), Reg::from(b), imm as u16), |cx, regs, clo, base, _, at, ops| cx.isset_static_ops(regs, clo, base, at, ops));
                     }
+                    Op::CheckMethod => {
+                        ops!(a, b, c, imm);
+                        out!((Reg::from(a), imm as Reg, Reg::from(b), (imm >> 16) as u16), |cx, regs, clo, base, _, at, ops| cx.check_method_ops(regs, clo, base, at, ops));
+                    }
                     // `use ($x)` / `use (&$x)` of the closure just made (in
                     // a): the variable's value (defined), or the variable
                     // made a reference, added to its captured values. An
