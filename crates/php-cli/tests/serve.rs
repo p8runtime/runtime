@@ -1523,28 +1523,42 @@ echo $refused, ' ', count(Sub::$kept[0]), ' ', count($w);
 
 /// request_parse_body() against PHP 8.6.1: `request_parse_body/php.out` is
 /// what its built-in server answered, each answer under the request
-/// (`== METHOD TYPE QUERY`) it is for, all to `page.php`.
+/// (`== METHOD TYPE QUERY`) it is for, all to `page.php`; from a line
+/// `=== name=value` on, a server run with `-d name=value`. A query's `body`
+/// is how long the body is made.
 #[test]
 fn a_page_parses_the_body_of_any_request() {
     let form = "x=1&y[]=2&y[]=3+4&z%5B1%5D=%26";
-    let parts = [
-        ("name=\"a[k]\"", "", "one"),
-        ("name=\"b\"", "", "two"),
-        ("name=\"f\"; filename=\"n.txt\"", "Content-Type: text/plain\r\n", "file data"),
-    ];
-    let parts: String = parts.iter().map(|(name, more, data)| format!("--XX\r\nContent-Disposition: form-data; {name}\r\n{more}\r\n{data}\r\n")).collect();
-    let parts = parts + "--XX--\r\n";
+    let parts = |pad: usize| {
+        let first = format!("one{}", "e".repeat(pad));
+        let parts = [("name=\"a[k]\"", "", first.as_str()), ("name=\"b\"", "", "two"), ("name=\"f\"; filename=\"n.txt\"", "Content-Type: text/plain\r\n", "file data")];
+        let parts: String = parts.iter().map(|(name, more, data)| format!("--XX\r\nContent-Disposition: form-data; {name}\r\n{more}\r\n{data}\r\n")).collect();
+        parts + "--XX--\r\n"
+    };
     let recorded = include_str!("request_parse_body/php.out");
     let dir = site("request_parse_body", &[("page.php", include_str!("request_parse_body/page.php"))]);
     let page = dir.join("page.php").display().to_string();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_p8"));
-    command.args(["-S", "127.0.0.1:0", "-t"]).arg(&dir);
-    let serve = Serve::spawn(command);
+    let start = |setting: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_p8"));
+        command.args(setting).args(["-S", "127.0.0.1:0", "-t"]).arg(&dir);
+        Serve::spawn(command)
+    };
+    let mut serve = start(&[]);
     let mut answers = String::new();
-    for request in recorded.lines().filter_map(|l| l.strip_prefix("== ")) {
+    for line in recorded.lines() {
+        if let Some(setting) = line.strip_prefix("=== ") {
+            serve = start(&["-d", setting]);
+            answers += &format!("{line}\n");
+        }
+        let Some(request) = line.strip_prefix("== ") else { continue };
         let (method, rest) = request.split_once(' ').expect("a method");
         let (content_type, query) = rest.rsplit_once(' ').expect("a type and a query");
-        let body = if content_type.starts_with("multipart") { &parts } else { form };
+        let size = query.split_once("&body=").map_or(0, |(_, n)| n.parse::<usize>().expect("a size"));
+        let body = match size {
+            _ if content_type.starts_with("multipart") => parts(size.saturating_sub(parts(0).len())),
+            0 => form.to_string(),
+            n => format!("x=1&y={}&z=2", "a".repeat(n - 10)),
+        };
         let mut stream = TcpStream::connect(("127.0.0.1", serve.port)).expect("connect");
         stream.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
         let length = body.len();

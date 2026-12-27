@@ -259,6 +259,8 @@ pub trait Ctx {
     fn included_files(&self) -> Vec<String>;
     /// Per-request state an extension keeps (json_last_error, ...).
     fn state(&mut self, key: &'static str) -> &mut Value;
+    /// The web request's body (an empty one without a web request).
+    fn request_body(&self) -> Rc<crate::body::Body>;
     /// A new resource (its number is the next one).
     fn new_resource(&mut self, resource: crate::stream::Resource) -> Value;
     /// Write to the host directly, past output buffers (PHP's STDOUT).

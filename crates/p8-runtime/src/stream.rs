@@ -64,6 +64,8 @@ pub enum Target {
     File(std::fs::File),
     /// php://memory, php://temp, tmpfile()'s contents.
     Memory(Vec<u8>),
+    /// php://input.
+    Input(crate::body::Input),
     Stdin,
     /// What the host shows (bypassing output buffers, as PHP's STDOUT).
     Stdout,
@@ -277,6 +279,12 @@ impl Stream {
                 self.pos = end;
                 out
             }
+            Target::Input(input) => {
+                let (out, ended) = input.read(self.pos, n);
+                self.pos += out.len();
+                self.eof |= ended;
+                out
+            }
             Target::Stdin => {
                 let mut buf = vec![0; n];
                 let got = std::io::stdin().read(&mut buf).unwrap_or(0);
@@ -314,9 +322,10 @@ impl Stream {
     }
 
     /// Whether a short read means the end (files, memory) or only that
-    /// nothing more has arrived yet (sockets and pipes).
+    /// nothing more has arrived yet (sockets and pipes), or that a read
+    /// takes a chunk at a time (php://input).
     fn short_read_is_end(&self) -> bool {
-        !matches!(self.target, Target::Tcp(_) | Target::PipeOut(_))
+        !matches!(self.target, Target::Tcp(_) | Target::PipeOut(_) | Target::Input(_))
     }
 
     /// fread: up to `n` bytes.
@@ -479,7 +488,7 @@ impl Stream {
             }
             Target::Tcp(sock) => sock.write_all(bytes).ok().map(|()| bytes.len()),
             Target::PipeIn(pipe) => pipe.write_all(bytes).ok().map(|()| bytes.len()),
-            Target::Stdin | Target::PipeOut(_) | Target::Process(_) | Target::User(_) => None,
+            Target::Stdin | Target::Input(_) | Target::PipeOut(_) | Target::Process(_) | Target::User(_) => None,
         })
     }
 
@@ -487,7 +496,7 @@ impl Stream {
         let ahead = self.buffer.len() as i64;
         match &mut self.target {
             Target::File(f) => f.stream_position().map(|p| p as i64 - ahead).unwrap_or(0),
-            Target::Memory(_) => self.pos as i64 - ahead,
+            Target::Memory(_) | Target::Input(_) => self.pos as i64 - ahead,
             // PHP's own position: the script has what was read ahead.
             Target::User(_) => self.pos as i64,
             _ => 0,
@@ -519,6 +528,12 @@ impl Stream {
                 }
                 self.pos = to as usize;
                 true
+            }
+            Target::Input(input) => {
+                let here = here as usize;
+                let to = input.seek(here, offset, whence);
+                self.pos = to.unwrap_or(here);
+                to.is_some()
             }
             _ => false,
         }

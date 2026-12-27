@@ -341,10 +341,7 @@ fn open_builtin(ctx: &mut dyn Ctx, func: &str, p: String, mode: &str) -> Result<
             "stdout" | "output" => Target::Stdout,
             "stderr" => Target::Stderr,
             // The request body (what the host gave a web request).
-            "input" => {
-                *ctx.state(crate::request::BODY_READ) = Value::TRUE;
-                Target::Memory(ctx.state(crate::request::INPUT).as_str().map_or_else(Vec::new, |s| s.as_bytes().to_vec()))
-            }
+            "input" => return Ok(Some(Stream::new(Target::Input(p8_runtime::body::Input::new(ctx.request_body())), &p, "rb"))),
             _ => {
                 ctx.warn(&format!("{func}(): Invalid php:// URL specified"));
                 ctx.warn(&format!("{func}({p}): Failed to open stream: operation failed"));
@@ -1048,6 +1045,24 @@ fn is_uploaded_file(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Thro
     Ok(Value::bool(is_upload(ctx, &str_arg(args, 0))))
 }
 
+/// The permissions a new file gets (0666 less the process's umask, which
+/// only making one tells): of one made beside `path` and removed.
+#[cfg(unix)]
+fn new_file_mode(path: &std::path::Path) -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(".mode");
+    let file = std::fs::File::create_new(&beside).ok()?;
+    let mode = file.metadata().ok().map(|m| m.permissions().mode() & 0o777);
+    let _ = std::fs::remove_file(&beside);
+    mode
+}
+
+#[cfg(not(unix))]
+fn new_file_mode(_path: &std::path::Path) -> Option<u32> {
+    None
+}
+
 /// move_uploaded_file(string $from, string $to): an upload moves, anything
 /// else does not.
 fn move_uploaded_file(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
@@ -1057,7 +1072,13 @@ fn move_uploaded_file(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Th
     }
     let (from_text, to_text) = (text(&from), text(&to));
     let (from_os, to_os) = (at(ctx, &from_text), at(ctx, &to_text));
-    let moved = std::fs::rename(&from_os, &to_os).is_ok() || std::fs::copy(&from_os, &to_os).is_ok() && std::fs::remove_file(&from_os).is_ok();
+    // (An upload is its owner's alone; moved, it is as any new file.)
+    let mode = new_file_mode(&from_os);
+    let renamed = std::fs::rename(&from_os, &to_os).is_ok();
+    if renamed && let Some(mode) = mode && let Err(e) = p8_runtime::os::set_mode(&to_os, mode) {
+        ctx.warn(&format!("move_uploaded_file(): {}", os_error(&e)));
+    }
+    let moved = renamed || std::fs::copy(&from_os, &to_os).is_ok() && std::fs::remove_file(&from_os).is_ok();
     if !moved {
         ctx.warn(&format!("move_uploaded_file(): Unable to move \"{from_text}\" to \"{to_text}\""));
         return Ok(Value::FALSE);
@@ -1895,10 +1916,12 @@ fn stream_get_meta_data(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, 
             Target::Memory(_) if s.path.starts_with("php://memory") => ("PHP", "MEMORY", true),
             Target::Memory(_) if s.path.starts_with("data:") => ("RFC2397", "RFC2397", true),
             Target::Memory(_) => ("plainfile", "STDIO", true),
+            Target::Input(_) => ("PHP", "Input", true),
             Target::Stdin | Target::Stdout | Target::Stderr => ("PHP", "STDIO", false),
             Target::Tcp(_) => ("", "tcp_socket", false),
             Target::PipeOut(_) | Target::PipeIn(_) | Target::Process(_) => ("", "STDIO", false),
         };
+        let ahead = if let Target::Input(i) = &s.target { i.ahead(s.pos) } else { 0 };
         let text = |t: &str| Value::str(PhpStr::from(t));
         let mut entries = vec![
             ("timed_out", Value::FALSE),
@@ -1915,7 +1938,7 @@ fn stream_get_meta_data(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, 
             ("stream_type", text(kind)),
             // Memory and temp streams are always read-write.
             ("mode", text(if matches!(kind, "MEMORY" | "TEMP") { "w+b" } else { &s.mode })),
-            ("unread_bytes", Value::int(s.buffer.len() as i64)),
+            ("unread_bytes", Value::int((s.buffer.len() + ahead) as i64)),
             ("seekable", Value::bool(seekable)),
             ("uri", text(&s.path)),
         ]);

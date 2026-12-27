@@ -817,7 +817,7 @@ impl Isolate {
         }
         let mut inner = self.inner.new_context(host);
         inner.set_loader(Rc::new(Load(Arc::clone(&self.compiler))));
-        Context { inner, warnings: Vec::new(), uploads: Vec::new() }
+        Context { inner, warnings: Vec::new() }
     }
 }
 
@@ -826,17 +826,11 @@ pub struct Context<'i> {
     inner: p8_interp::Context<'i>,
     /// What parsing a web request's input warned about, shown when it runs.
     warnings: Vec<String>,
-    /// The temporary files a web request's uploads were saved in: removed
-    /// when the request ends, whatever the script did not move.
-    uploads: Vec<PathBuf>,
 }
 
 impl Drop for Context<'_> {
     fn drop(&mut self) {
-        for path in &self.uploads {
-            let _ = std::fs::remove_file(path);
-        }
-        // Those request_parse_body() saved, and that were not moved.
+        // The uploads' temporary files, those the script did not move.
         if let Some(kept) = Ctx::state(&mut self.inner, p8_ext_standard::request::UPLOADED).as_array() {
             for path in kept.values().filter_map(Value::to_php_string) {
                 let _ = std::fs::remove_file(String::from_utf8_lossy(path.as_bytes()).as_ref());
@@ -894,7 +888,6 @@ impl Context<'_> {
         let content_type = header("content-type");
         let mut parsed = request::parse(&Input { method: &request.method, query: request.query.as_deref(), cookie: header("cookie"), content_type, body: &request.body }, &limits);
         self.warnings = parsed.take_warnings();
-        self.uploads = parsed.uploads;
 
         // $_SERVER: the host's variables, the authentication ones, the time, argv.
         let mut server = PhpArray::new();
@@ -940,19 +933,13 @@ impl Context<'_> {
             globals = old;
         }
 
-        // php://input: the body, except what the multipart parser took.
-        let multipart = content_type.is_some_and(|ct| ct.len() >= 19 && ct[..19].eq_ignore_ascii_case(b"multipart/form-data"));
-        let input = if parsed.body_read && multipart { Vec::new() } else { request.body.clone() };
-        self.inner.set_state(request::INPUT, Value::str(PhpStr::new(input)));
-        self.inner.set_state(request::BODY_READ, Value::bool(parsed.body_read));
-        self.inner.set_state(request::CONTENT_LENGTH, Value::int(request.body.len() as i64));
-        self.inner.set_state(request::CONTENT_TYPE, content_type.map_or(Value::NULL, |t| Value::str(PhpStr::from(t))));
+        self.inner.set_request_body(p8_runtime::body::Body::new(content_type.map(<[u8]>::to_vec), request.method == "POST", &request.body, parsed.took));
         let mut headers = PhpArray::new();
         for (name, value) in &request.headers_original {
             headers.insert(Key::from_string(PhpStr::from(name.as_slice())), Value::str(PhpStr::from(value.as_slice())));
         }
         self.inner.set_state(p8_ext_standard::server::REQUEST_HEADERS, Value::array(headers));
-        let uploaded: Vec<Value> = self.uploads.iter().map(|p| Value::str(PhpStr::from(p.to_string_lossy().as_ref()))).collect();
+        let uploaded: Vec<Value> = parsed.uploads.iter().map(|p| Value::str(PhpStr::from(p.to_string_lossy().as_ref()))).collect();
         self.inner.set_state(request::UPLOADED, Value::array(PhpArray::from_list(uploaded)));
 
         let mut headers = Vec::new();
