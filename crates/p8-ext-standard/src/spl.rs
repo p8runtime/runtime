@@ -162,6 +162,15 @@ fn object_storage_deprecated(ctx: &mut dyn Ctx, this: &Rc<Object>, method: &str)
     ));
 }
 
+/// What is stored for `storage`: an ArrayObject's or ArrayIterator's
+/// elements, anything else itself.
+fn ao_storage(storage: Value) -> Value {
+    match storage.as_object() {
+        Some(o) if slot(o, "storage").is_some() && (o.class.is_a(b"arrayobject") || o.class.is_a(b"arrayiterator")) => Value::array(elements(o)),
+        _ => storage,
+    }
+}
+
 fn ao_construct(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]) -> Result<Value, Throw> {
     let storage = match arg(args, 0) {
         v if v.is_null_or_undef() => Value::array(PhpArray::new()),
@@ -175,12 +184,7 @@ fn ao_construct(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]) -> Res
             return Err(ctx.throw("TypeError", format!("{class}::__construct(): Argument #1 ($array) must be of type array, {} given", other.type_name())));
         }
     };
-    // An ArrayObject/ArrayIterator given: its elements.
-    let storage = match storage.as_object() {
-        Some(o) if slot(o, "storage").is_some() && (o.class.is_a(b"arrayobject") || o.class.is_a(b"arrayiterator")) => Value::array(elements(o)),
-        _ => storage,
-    };
-    set(this, "storage", storage);
+    set(this, "storage", ao_storage(storage));
     if args.len() > 1 {
         set(this, "\0flags", Value::int(arg(args, 1).to_int()));
     }
@@ -340,6 +344,80 @@ fn ao_unserialize(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]) -> R
         }
     }
     Ok(Value::NULL)
+}
+
+/// The bits of the flags that belong to the object, not to one value of
+/// it (SPL_ARRAY_CLONE_MASK, less SPL_ARRAY_IS_SELF).
+const AO_FLAGS: i64 = 0xFFFF;
+/// SPL_ARRAY_IS_SELF: the object's own properties are its storage.
+const AO_IS_SELF: i64 = 0x0100_0000;
+
+/// The class that declares the storage: the one the messages and the
+/// dumps name.
+fn ao_base(o: &Object) -> &'static str {
+    if o.class.is_a(b"arrayiterator") { "ArrayIterator" } else { "ArrayObject" }
+}
+
+/// ArrayObject::__serialize(): [flags, storage, other properties, the
+/// iterator class unless it is ArrayIterator].
+fn ao_magic_serialize(_: &mut dyn Ctx, this: &Rc<Object>, _: &mut [Value]) -> Result<Value, Throw> {
+    let flags = int(this, "\0flags") & AO_FLAGS;
+    let is_self = slot(this, "storage").is_some_and(|i| this.slots()[i].peek(Value::is_undef));
+    let iterator = get(this, "\0itclass").to_php_string().filter(|c| !c.as_bytes().is_empty() && !c.as_bytes().eq_ignore_ascii_case(b"ArrayIterator"));
+    Ok(Value::array(PhpArray::from_list(vec![
+        Value::int(if is_self { flags | AO_IS_SELF } else { flags }),
+        if is_self { Value::NULL } else { get(this, "storage") },
+        Value::array(spl_members(this, ao_base(this).to_ascii_lowercase().as_bytes())),
+        iterator.map_or(Value::NULL, Value::str),
+    ])))
+}
+
+/// ArrayObject::__unserialize(array $data).
+fn ao_magic_unserialize(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]) -> Result<Value, Throw> {
+    let data = array_of(arg(args, 0));
+    let at = |i: i64| data.get(&Key::Int(i)).map(Value::deref);
+    let (flags, storage, members, iterator) = (at(0).and_then(|v| v.as_int()), at(1), at(2).and_then(|v| v.into_array().ok()), at(3).unwrap_or(Value::NULL));
+    let (Some(flags), Some(storage), Some(members), true) = (flags, storage, members, iterator.is_null_or_undef() || iterator.as_str().is_some()) else {
+        return Err(ctx.throw("UnexpectedValueException", "Incomplete or ill-typed serialization data".into()));
+    };
+    set(this, "\0flags", Value::int(flags & AO_FLAGS));
+    if flags & AO_IS_SELF != 0 {
+        set(this, "storage", Value::UNDEF);
+    } else if storage.is_array() {
+        set(this, "storage", storage);
+    } else if storage.is_object() {
+        object_storage_deprecated(ctx, this, "__unserialize");
+        set(this, "storage", ao_storage(storage));
+    } else {
+        return Err(ctx.throw("InvalidArgumentException", "Passed variable is not an array or object".into()));
+    }
+    spl_restore_members(ctx, this, ao_base(this).to_ascii_lowercase().as_bytes(), &members);
+    if let Some(name) = iterator.as_str() {
+        let shown = String::from_utf8_lossy(name.as_bytes()).into_owned();
+        let bad = |why: &str| format!("Cannot deserialize ArrayObject with iterator class '{shown}'; {why}");
+        let Some(class) = ctx.class_load(name.as_bytes())? else {
+            return Err(ctx.throw("UnexpectedValueException", bad("no such class exists")));
+        };
+        if !class.is_a(b"arrayiterator") {
+            return Err(ctx.throw("UnexpectedValueException", bad("this class is not derived from ArrayIterator")));
+        }
+        set(this, "\0itclass", Value::str(class.name.clone()));
+    }
+    Ok(Value::NULL)
+}
+
+/// spl_array_get_debug_info: the properties, then the storage.
+fn ao_info(o: &Object) -> PhpArray {
+    let base = ao_base(o);
+    let mut out = spl_members(o, base.to_ascii_lowercase().as_bytes());
+    if slot(o, "storage").is_some_and(|i| !o.slots()[i].peek(Value::is_undef)) {
+        out.insert(Key::from_string(PhpStr::from(format!("\0{base}\0storage").as_str())), get(o, "storage"));
+    }
+    out
+}
+
+fn ao_debug_info(_: &mut dyn Ctx, this: &Rc<Object>, _: &mut [Value]) -> Result<Value, Throw> {
+    Ok(Value::array(ao_info(this)))
 }
 
 fn ao_get_flags(_: &mut dyn Ctx, this: &Rc<Object>, _: &mut [Value]) -> Result<Value, Throw> {
@@ -898,6 +976,35 @@ fn os_next(_: &mut dyn Ctx, this: &Rc<Object>, _: &mut [Value]) -> Result<Value,
         set(this, "\0pos", Value::int(p as i64 + 1));
         set(this, "\0index", Value::int(int(this, "\0index") + 1));
     }
+    Ok(Value::NULL)
+}
+
+/// SplObjectStorage::seek(int $offset): to the offset'th object, from
+/// where the iterator is, or from the start when that is nearer.
+fn os_seek(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]) -> Result<Value, Throw> {
+    let to = arg(args, 0).to_int();
+    let map = store(this);
+    if to < 0 || to >= map.len() as i64 {
+        return Err(ctx.throw("OutOfBoundsException", format!("Seek position {to} is out of range")));
+    }
+    let (mut pos, index) = (int(this, "\0pos") as usize, int(this, "\0index"));
+    let mut steps = to - index;
+    if steps < 0 {
+        // Back: as many before the current one, counted from the start.
+        let mut before = 0;
+        let mut at = 0;
+        while let Some((p, _, _)) = map.entry_at(at).filter(|(p, _, _)| *p < pos) {
+            (before, at) = (before + 1, p + 1);
+        }
+        steps = if -steps > to { to } else { before + steps };
+        pos = 0;
+    }
+    for _ in 0..steps {
+        let Some((p, _, _)) = map.entry_at(pos) else { break };
+        pos = p + 1;
+    }
+    set(this, "\0pos", Value::int(pos as i64));
+    set(this, "\0index", Value::int(to));
     Ok(Value::NULL)
 }
 
@@ -1623,8 +1730,12 @@ pub static CLASSES: &[ClassSpec] = &[
             ("natcasesort", Some(Native::Method(ao_natcasesort))),
             ("serialize", Some(Native::Method(ao_serialize))),
             ("unserialize", Some(Native::Method(ao_unserialize))),
+            ("__serialize", Some(Native::Method(ao_magic_serialize))),
+            ("__unserialize", Some(Native::Method(ao_magic_unserialize))),
+            ("__debugInfo", Some(Native::Method(ao_debug_info))),
         ],
         constants: ARRAY_FLAGS,
+        debug_info: Some(ao_info),
         ..spec("ArrayObject", None, &["IteratorAggregate", "ArrayAccess", "Serializable", "Countable"], 0)
     },
     ClassSpec {
@@ -1648,6 +1759,9 @@ pub static CLASSES: &[ClassSpec] = &[
             ("natcasesort", Some(Native::Method(ao_natcasesort))),
             ("serialize", Some(Native::Method(ao_serialize))),
             ("unserialize", Some(Native::Method(ao_unserialize))),
+            ("__serialize", Some(Native::Method(ao_magic_serialize))),
+            ("__unserialize", Some(Native::Method(ao_magic_unserialize))),
+            ("__debugInfo", Some(Native::Method(ao_debug_info))),
             ("current", Some(Native::Method(ai_current))),
             ("key", Some(Native::Method(ai_key))),
             ("next", Some(Native::Method(ai_next))),
@@ -1656,6 +1770,7 @@ pub static CLASSES: &[ClassSpec] = &[
             ("seek", Some(Native::Method(ai_seek))),
         ],
         constants: ARRAY_FLAGS,
+        debug_info: Some(ao_info),
         ..spec("ArrayIterator", None, &["SeekableIterator", "ArrayAccess", "Serializable", "Countable"], 0)
     },
     ClassSpec {
@@ -1704,6 +1819,7 @@ pub static CLASSES: &[ClassSpec] = &[
             ("key", Some(Native::Method(os_key))),
             ("current", Some(Native::Method(os_current))),
             ("next", Some(Native::Method(os_next))),
+            ("seek", Some(Native::Method(os_seek))),
             ("offsetExists", Some(Native::Method(os_offset_exists))),
             ("offsetGet", Some(Native::Method(os_offset_get))),
             ("offsetSet", Some(Native::Method(os_offset_set))),
@@ -1711,7 +1827,7 @@ pub static CLASSES: &[ClassSpec] = &[
             ("getHash", Some(Native::Method(os_get_hash))),
         ],
         debug_info: Some(store_info),
-        ..spec("SplObjectStorage", None, &["Countable", "Iterator", "Serializable", "ArrayAccess"], 0)
+        ..spec("SplObjectStorage", None, &["Countable", "SeekableIterator", "Serializable", "ArrayAccess"], 0)
     },
     ClassSpec {
         properties: &[DLL_FLAGS, DLLIST, H_POS],
