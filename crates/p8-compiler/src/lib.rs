@@ -4658,8 +4658,9 @@ impl<'src> Compiler<'src> {
         }
         let (full, fallback) = self.ns_name(self.text(*name), &self.use_functions, true);
         let n = args.len();
+        let const_arg = |e: &Expr| self.literal(e).or_else(|| self.foldable(e).then(|| self.const_value(e).ok()).flatten());
         let special_sprintf = || -> bool {
-            let Some(Frozen::Str(fmt)) = args.first().and_then(|a| self.literal(&a.value)) else { return false };
+            let Some(Frozen::Str(fmt)) = args.first().and_then(|a| const_arg(a.value)) else { return false };
             let b = fmt.as_bytes();
             if b.len() >= 256 {
                 return false;
@@ -4687,15 +4688,16 @@ impl<'src> Compiler<'src> {
                 | b"count" | b"sizeof" | b"gettype" | b"is_numeric" | b"dechex" | b"strtolower" | b"strtoupper" | b"clone" => n == 1,
                 b"defined" => {
                     n == 1
-                        && match self.literal(&args[0].value) {
+                        && !matches!(args[0].value, Expr::Boolean { .. } | Expr::Null { .. })
+                        && match const_arg(args[0].value) {
                             Some(Frozen::Str(s)) => !s.as_bytes().iter().any(|&b| b == b'\\' || b == b':'),
-                            Some(Frozen::Int(_) | Frozen::Float(_) | Frozen::Bool(_) | Frozen::Null) => true,
+                            Some(Frozen::Int(_) | Frozen::Float(_)) => true,
                             _ => false,
                         }
                 }
                 b"sprintf" => n >= 1 && special_sprintf(),
                 b"printf" => {
-                    (n == 1 && matches!(self.literal(&args[0].value), Some(Frozen::Str(fmt)) if !fmt.as_bytes().contains(&b'%')))
+                    (n == 1 && matches!(const_arg(args[0].value), Some(Frozen::Str(fmt)) if !fmt.as_bytes().contains(&b'%')))
                         || (n >= 1 && special_sprintf())
                 }
                 b"func_num_args" | b"func_get_args" | b"get_called_class" => n == 0,
@@ -4797,6 +4799,10 @@ impl<'src> Compiler<'src> {
                     None
                 };
                 class = if self.is_word(c) { None } else { self.keep(f, c)? };
+                if !steps.is_empty() {
+                    let cr = self.class_ref(f, read_class.as_ref().or(class.as_ref()).unwrap_or(c))?;
+                    f.emit(Instr::rare(Rare::ResolveClass, 0, 0, 0, cr));
+                }
                 let constant = match constant {
                     Expr::IndirectVariable { name: n, span } => {
                         name = self.keep(f, n)?;

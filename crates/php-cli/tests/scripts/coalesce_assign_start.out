@@ -19,3 +19,7 @@ e1.5double s1.5double enullNULL snullNULL e"5"string s"5"string etrueboolean str
 1|[]
 7|[]|{"N\\SB":7}
 1
+Class name must be a valid object or a string|0
+Access to undeclared static property N\SA::$missing|1
+auto(N\Auto745) key 7
+7|{"k":7}

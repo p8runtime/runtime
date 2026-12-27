@@ -499,7 +499,7 @@ impl Frame<'_> {
                     defp!(a);
                 } else {
                     match op {
-                        RareOp::VerifyArgs => {}
+                        RareOp::VerifyArgs | RareOp::ResolveClass => {}
                         RareOp::IssetStatic | RareOp::CallableArgByRef => {
                             u!(y, c);
                             defp!(a);
