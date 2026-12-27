@@ -621,6 +621,8 @@ fn write_file(zip: &mut Zip) -> Result<(), Error> {
     if let Ok(m) = std::fs::metadata(&zip.path) {
         let _ = std::fs::set_permissions(&tmp, m.permissions());
     }
+    // (Includes are not told, as PHP clears its realpath cache here: they
+    // remember folders (`Ctx::folders_changed`), and this replaces a file.)
     std::fs::rename(&tmp, &zip.path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         Error::io(2, &e)

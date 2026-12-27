@@ -539,7 +539,13 @@ fn entries(o: &Object) -> Vec<Entry> {
             Key::Int(i) => PhpStr::from(i.to_string()),
             Key::Str(s) => s,
         };
-        list.push(Entry { numeric: false, name, visibility: Visibility::Public, declaring: PhpStr::empty(), value: Some(v.clone()), ty: None });
+        // (One unserialize() read may be private or protected.)
+        let (visibility, declaring, name) = match p8_runtime::object::unmangled(name.as_bytes()) {
+            (None, _) => (Visibility::Public, PhpStr::empty(), name),
+            (Some(b"*"), plain) => (Visibility::Protected, PhpStr::empty(), PhpStr::from(plain)),
+            (Some(class), plain) => (Visibility::Private, PhpStr::from(class), PhpStr::from(plain)),
+        };
+        list.push(Entry { numeric: false, name, visibility, declaring, value: Some(v.clone()), ty: None });
     }
     list
 }

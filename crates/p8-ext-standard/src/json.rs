@@ -293,6 +293,10 @@ impl Encoder<'_> {
             }
         }
         for (k, v) in o.dynamic().iter() {
+            // (One unserialize() read as private or protected.)
+            if matches!(&k, Key::Str(s) if p8_runtime::object::unmangled(s.as_bytes()).0.is_some()) {
+                continue;
+            }
             entries.push((k, v.clone()));
         }
         self.seen.push(ptr);

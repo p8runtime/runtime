@@ -153,6 +153,46 @@ fn compile_errors_are_reported_as_php_does() {
     assert!(out.starts_with("\nParse error: ") && out.ends_with(" in t.php on line 1\n"), "{out:?}");
 }
 
+/// What PHP refuses in `??=` when it compiles, and which of two errors it
+/// names (#745): recorded from PHP 8.6.1.
+#[test]
+fn the_compile_errors_of_a_coalesce_assignment_are_phps() {
+    let platform = platform();
+    let mut isolate = platform.new_isolate();
+    const READ: &str = "Cannot use [] for reading";
+    const SELF: &str = "Cannot use \"self\" when no class scope is active";
+    const BUILTIN: &str = "Cannot use result of built-in function in write context";
+    for (code, message) in [
+        ("function g() { $a[][self::class] ??= 1; }", READ),
+        ("function g() { $a[self::class][] ??= 1; }", SELF),
+        ("$a[1]->b[$b[]][] ??= $c[];", READ),
+        ("strlen($b[])[self::class] ??= 1;", READ),
+        ("strlen('a')[1] ??= $c[];", READ),
+        ("array_slice([1], 0)['a'][] ??= 1;", READ),
+        ("strlen('x')['a'] ??= 1;", BUILTIN),
+        ("strlen('x')->a ??= 1;", BUILTIN),
+        ("count([])->{'a' . 1} ??= 1;", BUILTIN),
+        ("in_array(1, [1], true)['x'] ??= 1;", BUILTIN),
+        ("implode('', [])->x ??= 1;", BUILTIN),
+        ("min(1, 2)->x ??= 1;", BUILTIN),
+        ("defined('MISSING')[0] ??= 1;", BUILTIN),
+        ("defined(123)[0] ??= 1;", BUILTIN),
+        ("defined('A' . 'B')[0] ??= 1;", BUILTIN),
+        ("sprintf('%s', 'a')[0] ??= 1;", BUILTIN),
+        ("sprintf('%' . 's', 'a')[0] ??= 1;", BUILTIN),
+        ("sprintf(1 ? '%s' : '%d', 'a')[0] ??= 1;", BUILTIN),
+        ("sprintf('%d', 1)[0] ??= 1;", BUILTIN),
+        ("printf('hi')[0] ??= 1;", BUILTIN),
+        ("printf('h' . 'i')[0] ??= 1;", BUILTIN),
+        ("printf(1 ? 'hi' : 'no')[0] ??= 1;", BUILTIN),
+        ("printf('%s', 'a')[0] ??= 1;", BUILTIN),
+        ("\"abc\"[0] ??= 1;", "Cannot use temporary expression in write context"),
+    ] {
+        let (status, out) = request(&platform, &mut isolate, &format!("<?php {code} echo 'ran';"));
+        assert_eq!((status, out), (255, format!("\nFatal error: {message} in t.php on line 1\n")), "{code}");
+    }
+}
+
 #[test]
 fn a_script_is_shared_by_isolates_on_many_threads() {
     fn shared<T: Send + Sync>() {}

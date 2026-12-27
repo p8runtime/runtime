@@ -130,6 +130,14 @@ fn is_callable(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
     {
         return Ok(Value::FALSE);
     }
+    // An incomplete object is asked for the method, and throws.
+    if let Some(a) = v.as_array()
+        && a.len() == 2
+        && a.get_int(1).is_some_and(|m| m.deref().is_str())
+        && let Some(message) = a.get_int(0).and_then(|o| p8_runtime::object::incomplete(o.deref().as_object()?, "call a method"))
+    {
+        return Err(ctx.throw("Error", message));
+    }
     Ok(Value::bool(ctx.is_callable(&v)))
 }
 

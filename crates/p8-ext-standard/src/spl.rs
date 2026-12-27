@@ -1083,8 +1083,25 @@ fn spl_members(o: &Object, own: &[u8]) -> PhpArray {
     out
 }
 
+/// The declared property object_properties_load finds for a member's name:
+/// the one code in the class that name says it is private to sees (in the
+/// builtin class `own`, where it says none or that class is gone), so one
+/// saved with another visibility too. None: no such one (or it is `own`'s).
+fn spl_member_slot(ctx: &mut dyn Ctx, o: &Object, own: &[u8], raw: &[u8]) -> Result<Option<usize>, Throw> {
+    let (saved, name) = p8_runtime::object::unmangled(raw);
+    let scope = match saved {
+        Some(c) if c != b"*" => ctx.class_load(c)?,
+        _ => None,
+    };
+    let Some(scope) = scope.or_else(|| ctx.class(own)) else { return Ok(None) };
+    let Some(i) = o.class.slot(name, Some(&scope.lower)) else { return Ok(None) };
+    let p = &o.class.properties[i];
+    let sees = p8_runtime::object::ancestor(&o.class, &p.declaring).is_some_and(|c| p8_runtime::object::visible(p.visibility, c, Some(&scope)));
+    Ok((sees && p.declaring.as_slice() != own && !p.is_internal()).then_some(i))
+}
+
 /// Restores __serialize's members (object_properties_load): a declared
-/// property as unserialize() sets it, anything else as a dynamic one
+/// property set as unserialize() sets one, anything else as a dynamic one
 /// (deprecated, as any new dynamic property, where the class does not
 /// allow them). One shared with something else stays shared.
 fn spl_restore_members(ctx: &mut dyn Ctx, o: &Object, own: &[u8], members: &PhpArray) -> Result<(), Throw> {
@@ -1094,9 +1111,19 @@ fn spl_restore_members(ctx: &mut dyn Ctx, o: &Object, own: &[u8], members: &PhpA
             Key::Int(i) => i.to_string().into_bytes(),
         };
         let v = p8_runtime::array::dup(v);
-        match crate::serial::declared_slot(&o.class, &raw) {
-            (Some(i), _) if o.class.properties[i].declaring.as_slice() != own => crate::serial::set_slot(ctx, o, i, v)?,
-            (_, name) => {
+        match spl_member_slot(ctx, o, own, &raw)? {
+            Some(i) => {
+                let p = &o.class.properties[i];
+                if p.hooks & p8_runtime::object::HOOK_VIRTUAL != 0 {
+                    return Err(ctx.throw(
+                        "Error",
+                        format!("Cannot unserialize value for virtual property {}::${}", String::from_utf8_lossy(p.declaring_name.as_bytes()), String::from_utf8_lossy(p.name.as_bytes())),
+                    ));
+                }
+                crate::serial::set_slot(ctx, o, i, v)?;
+            }
+            None => {
+                let name = p8_runtime::object::unmangled(&raw).1;
                 if o.class.flags & p8_runtime::object::CLASS_ALLOW_DYNAMIC == 0 && !o.dynamic().contains_key(&k) {
                     let class = String::from_utf8_lossy(o.class.name.as_bytes()).into_owned();
                     ctx.deprecated(&format!("Creation of dynamic property {class}::${} is deprecated", String::from_utf8_lossy(name)));

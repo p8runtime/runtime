@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 /// The layout's version: change it when the layout changes in a way the
 /// key (see the file cache) would not notice.
-pub const FORMAT: u32 = 36;
+pub const FORMAT: u32 = 39;
 
 /// How deeply nested arrays and closures may be read (each level is a
 /// native stack frame).
@@ -739,6 +739,7 @@ impl Code for Rare {
             Rare::IsArray => 32,
             Rare::IsObject => 33,
             Rare::ArrayKeyExists => 34,
+            Rare::ResolveClass => 35,
         });
     }
     fn get(r: &mut Reader) -> Got<Self> {
@@ -778,6 +779,7 @@ impl Code for Rare {
             32 => Rare::IsArray,
             33 => Rare::IsObject,
             34 => Rare::ArrayKeyExists,
+            35 => Rare::ResolveClass,
             _ => return Err(Bad),
         })
     }
@@ -834,8 +836,8 @@ impl Code for Instr {
             Instr::JumpIdentical { a, b, target } => { w.byte(29); a.put(w); b.put(w); target.put(w); }
             Instr::JumpNotIdentical { a, b, target } => { w.byte(30); a.put(w); b.put(w); target.put(w); }
             Instr::Jump { target } => { w.byte(31); target.put(w); }
-            Instr::JumpIf { cond, target } => { w.byte(32); cond.put(w); target.put(w); }
-            Instr::JumpIfNot { cond, target } => { w.byte(33); cond.put(w); target.put(w); }
+            Instr::JumpIf { cond, target, last } => { w.byte(32); cond.put(w); target.put(w); last.put(w); }
+            Instr::JumpIfNot { cond, target, last } => { w.byte(33); cond.put(w); target.put(w); last.put(w); }
             Instr::JumpIfSet { src, dst, target } => { w.byte(34); src.put(w); dst.put(w); target.put(w); }
             Instr::NewArray { dst, n } => { w.byte(35); dst.put(w); n.put(w); }
             Instr::ArrayPush { arr, val, take } => { w.byte(36); arr.put(w); val.put(w); take.put(w); }
@@ -949,8 +951,8 @@ impl Code for Instr {
             29 => Instr::JumpIdentical { a: Code::get(r)?, b: Code::get(r)?, target: Code::get(r)? },
             30 => Instr::JumpNotIdentical { a: Code::get(r)?, b: Code::get(r)?, target: Code::get(r)? },
             31 => Instr::Jump { target: Code::get(r)? },
-            32 => Instr::JumpIf { cond: Code::get(r)?, target: Code::get(r)? },
-            33 => Instr::JumpIfNot { cond: Code::get(r)?, target: Code::get(r)? },
+            32 => Instr::JumpIf { cond: Code::get(r)?, target: Code::get(r)?, last: Code::get(r)? },
+            33 => Instr::JumpIfNot { cond: Code::get(r)?, target: Code::get(r)?, last: Code::get(r)? },
             34 => Instr::JumpIfSet { src: Code::get(r)?, dst: Code::get(r)?, target: Code::get(r)? },
             35 => Instr::NewArray { dst: Code::get(r)?, n: Code::get(r)? },
             36 => Instr::ArrayPush { arr: Code::get(r)?, val: Code::get(r)?, take: Code::get(r)? },

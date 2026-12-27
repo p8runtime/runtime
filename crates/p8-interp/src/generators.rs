@@ -67,6 +67,30 @@ pub(crate) struct GenState {
     extra: Option<Box<crate::frames::Extra>>,
 }
 
+/// Ordered `(key, value)` pairs for `foreach` over an object whose unmangled
+/// property keys collide (e.g. an incomplete object holding both a parent's
+/// and a child's private property of the same name).
+struct PropList {
+    entries: RefCell<Vec<(Value, Value)>>,
+    pos: std::cell::Cell<usize>,
+}
+
+impl NativeData for PropList {
+    fn holds(&self, out: &mut Holds) {
+        let Ok(e) = self.entries.try_borrow() else { return };
+        for (k, v) in e.iter() {
+            out.value(k);
+            out.value(v);
+        }
+    }
+
+    fn release(&self) {
+        if let Ok(mut e) = self.entries.try_borrow_mut() {
+            e.clear();
+        }
+    }
+}
+
 pub(crate) struct Gen(RefCell<GenState>);
 
 pub(crate) fn gen_of(o: &Object) -> Option<&Gen> {
@@ -603,11 +627,28 @@ impl Context<'_> {
             }
             let mut props = self.visible_props(&object);
             // A property's name is a string, a numeric one too (a property
-            // table's keys are): foreach gives "3", not 3.
-            if props.iter().any(|(k, _)| matches!(k, Key::Int(_))) {
+            // table's keys are): foreach gives "3", not 3. And it is the
+            // name alone of one unserialize() read as private.
+            if props.iter().any(|(k, _)| matches!(&k, Key::Int(_)) || matches!(&k, Key::Str(s) if s.as_bytes().first() == Some(&0))) {
                 let mut named = PhpArray::hashed(props.len());
+                let mut dup = false;
                 for (k, v) in props.iter() {
-                    named.insert(prop_name_key(k), v.clone());
+                    let nk = prop_name_key(k);
+                    if named.contains_key(&nk) {
+                        dup = true;
+                        break;
+                    }
+                    named.insert(nk, v.clone());
+                }
+                if dup {
+                    let entries: Vec<(Value, Value)> = props.iter().map(|(k, v)| (prop_name_key(k).into_value(), v.clone())).collect();
+                    return Ok((!entries.is_empty()).then(|| {
+                        Value::object(Object::with_data(
+                            Rc::clone(&object.class),
+                            &self.ids,
+                            Some(Rc::new(PropList { entries: RefCell::new(entries), pos: std::cell::Cell::new(0) })),
+                        ))
+                    }));
                 }
                 props = named;
             }
@@ -618,6 +659,13 @@ impl Context<'_> {
     /// The next element of an object being gone through (after the first,
     /// it is moved on first): (value, key), or None at the end.
     pub(crate) fn iter_object_next(&mut self, regs: &mut Vec<Value>, object: &Rc<Object>, first: bool) -> Result<Option<(Value, Value)>, Throw> {
+        if let Some(list) = object.native::<PropList>() {
+            if !first {
+                list.pos.set(list.pos.get() + 1);
+            }
+            let entries = list.entries.borrow();
+            return Ok(entries.get(list.pos.get()).map(|(k, v)| (v.clone(), k.clone())));
+        }
         if gen_of(object).is_some() {
             if !first {
                 self.generator_op(regs, object, Op::Next, Value::NULL)?;
@@ -728,10 +776,12 @@ impl Context<'_> {
 }
 
 /// A property's key as foreach names it: a numeric one's name as a
-/// string, as the property table holds it ("3", where the object keeps 3).
+/// string, as the property table holds it ("3", where the object keeps 3),
+/// and a private or protected one's without the rest of its key.
 fn prop_name_key(k: Key) -> Key {
     match k {
         Key::Int(i) => Key::Str(p8_runtime::string::PhpStr::from(i.to_string())),
+        Key::Str(s) if s.as_bytes().first() == Some(&0) => Key::Str(p8_runtime::string::PhpStr::from(p8_runtime::object::unmangled(s.as_bytes()).1)),
         k => k,
     }
 }

@@ -1,0 +1,308 @@
+-- get
+
+Warning: {closure:%s:4}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in %s on line 4
+NULL
+-- get missing
+
+Warning: {closure:%s:5}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in %s on line 5
+NULL
+-- isset
+
+Warning: {closure:%s:6}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in %s on line 6
+bool(false)
+-- empty
+
+Warning: {closure:%s:7}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in %s on line 7
+bool(true)
+-- ??
+
+Warning: {closure:%s:8}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in %s on line 8
+string(7) "default"
+-- ?->
+
+Warning: {closure:%s:9}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in %s on line 9
+NULL
+-- set
+Error: The script tried to modify a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- unset
+Error: The script tried to modify a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- op
+Error: The script tried to modify a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- ++
+Error: The script tried to modify a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- ref
+Error: The script tried to modify a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- dim get
+
+Warning: {closure:%s:15}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in %s on line 15
+
+Warning: Trying to access array offset on null in %s on line 15
+NULL
+-- dim set
+Error: The script tried to modify a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- call
+Error: The script tried to call a method on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- static
+Error: Undefined constant __PHP_Incomplete_Class::X
+-- closure
+Error: Object of type __PHP_Incomplete_Class is not callable
+-- dynamic
+
+Warning: {closure:%s:20}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in %s on line 20
+NULL
+-- property_exists
+
+Warning: property_exists(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in %s on line 21
+bool(false)
+-- is_object
+bool(true)
+-- get_class
+string(22) "__PHP_Incomplete_Class"
+-- cast
+array(3) {
+  ["__PHP_Incomplete_Class_Name"]=>
+  string(3) "Abc"
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  array(1) {
+    [0]=>
+    int(5)
+  }
+}
+-- get_object_vars
+array(3) {
+  ["__PHP_Incomplete_Class_Name"]=>
+  string(3) "Abc"
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  array(1) {
+    [0]=>
+    int(5)
+  }
+}
+-- foreach
+__PHP_Incomplete_Class_Name
+a
+b
+NULL
+-- var_dump
+object(__PHP_Incomplete_Class)#1 (3) {
+  ["__PHP_Incomplete_Class_Name"]=>
+  string(3) "Abc"
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  array(1) {
+    [0]=>
+    int(5)
+  }
+}
+-- serialize
+string(48) "O:3:"Abc":2:{s:1:"a";i:1;s:1:"b";a:1:{i:0;i:5;}}"
+-- clone
+string(48) "O:3:"Abc":2:{s:1:"a";i:1;s:1:"b";a:1:{i:0;i:5;}}"
+-- json
+string(51) "{"__PHP_Incomplete_Class_Name":"Abc","a":1,"b":[5]}"
+-- compare
+bool(true)
+-- new get
+
+Warning: {closure:%s:33}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "unknown" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in %s on line 33
+NULL
+-- new set
+Error: The script tried to modify a property on an incomplete object. Please ensure that the class definition "unknown" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- new
+string(34) "O:22:"__PHP_Incomplete_Class":0:{}"
+-- new call
+Error: The script tried to call a method on an incomplete object. Please ensure that the class definition "unknown" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- named
+object(__PHP_Incomplete_Class)#4 (1) {
+  ["__PHP_Incomplete_Class_Name"]=>
+  string(3) "zzz"
+}
+string(14) "O:3:"zzz":0:{}"
+-- nested get
+
+Warning: {closure:%s:39}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in %s on line 39
+NULL
+-- nested set
+Error: The script tried to modify a property on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- method_exists
+Error: The script tried to call a method on an incomplete object. Please ensure that the class definition "Abc" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- extract
+int(1)
+-- same bytes
+bool(true)
+-- json
+string(41) "{"__PHP_Incomplete_Class_Name":"X","u":9}"
+-- cast
+array(4) {
+  [0]=>
+  string(54) "5f5f5048505f496e636f6d706c6574655f436c6173735f4e616d65"
+  [1]=>
+  string(18) "005800736563726574"
+  [2]=>
+  string(8) "002a0070"
+  [3]=>
+  string(2) "75"
+}
+-- vars
+array(2) {
+  [0]=>
+  array(4) {
+    ["__PHP_Incomplete_Class_Name"]=>
+    string(1) "X"
+    [" X secret"]=>
+    int(7)
+    [" * p"]=>
+    int(8)
+    ["u"]=>
+    int(9)
+  }
+  [1]=>
+  int(4)
+}
+-- foreach
+__PHP_Incomplete_Class_Name => X
+secret => 7
+p => 8
+u => 9
+NULL
+-- dump
+object(__PHP_Incomplete_Class)#4 (4) {
+  ["__PHP_Incomplete_Class_Name"]=>
+  string(1) "X"
+  ["secret":"X":private]=>
+  int(7)
+  ["p":protected]=>
+  int(8)
+  ["u"]=>
+  int(9)
+}
+__PHP_Incomplete_Class Object
+(
+    [__PHP_Incomplete_Class_Name] => X
+    [secret:X:private] => 7
+    [p:protected] => 8
+    [u] => 9
+)
+\__PHP_Incomplete_Class::__set_state(array(
+   '__PHP_Incomplete_Class_Name' => 'X',
+   'secret' => 7,
+   'p' => 8,
+   'u' => 9,
+))
+-- compare
+array(3) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(true)
+  [2]=>
+  bool(false)
+}
+-- clone
+bool(true)
+-- query
+string(46) "__PHP_Incomplete_Class_Name=X&secret=7&p=8&u=9"
+-- is_callable
+Error: The script tried to call a method on an incomplete object. Please ensure that the class definition "Nop" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- is_callable syntax
+bool(true)
+-- call_user_func
+TypeError: call_user_func(): Argument #1 ($callback) must be a valid callback, class __PHP_Incomplete_Class does not have a method "missing"
+Error: The script tried to call a method on an incomplete object. Please ensure that the class definition "Nop" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- call_user_func_array
+TypeError: call_user_func_array(): Argument #1 ($callback) must be a valid callback, class __PHP_Incomplete_Class does not have a method "missing"
+Error: The script tried to call a method on an incomplete object. Please ensure that the class definition "Nop" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- array_map
+Error: The script tried to call a method on an incomplete object. Please ensure that the class definition "Nop" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- usort
+Error: The script tried to call a method on an incomplete object. Please ensure that the class definition "Nop" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- call
+Error: The script tried to call a method on an incomplete object. Please ensure that the class definition "Nop" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- fromCallable
+TypeError: Failed to create closure from callable: class __PHP_Incomplete_Class does not have a method "missing"
+Error: The script tried to call a method on an incomplete object. Please ensure that the class definition "Nop" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- callable type
+Error: The script tried to call a method on an incomplete object. Please ensure that the class definition "Nop" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- setValue
+Error: The script tried to modify a property on an incomplete object. Please ensure that the class definition "X" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- getValue
+
+Warning: ReflectionProperty::getValue(): The script tried to access a property on an incomplete object. Please ensure that the class definition "X" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in %s on line 67
+NULL
+-- gone
+object(Now)#6 (3) {
+  ["q"]=>
+  int(1)
+  ["z":protected]=>
+  int(1)
+  ["w":"Now":private]=>
+  int(2)
+}
+-- gone json
+string(7) "{"q":1}"
+-- gone keys
+array(3) {
+  [0]=>
+  string(2) "71"
+  [1]=>
+  string(8) "002a007a"
+  [2]=>
+  string(12) "004e6f770077"
+}
+-- gone read
+string(4) "none"
+-- two of a name
+array(3) {
+  [0]=>
+  bool(true)
+  [1]=>
+  int(6)
+  [2]=>
+  bool(false)
+}
+-- nested
+bool(true)
+-- known again
+string(3) "Chi"
+-- write, then the object
+The script tried to modify a property on an incomplete object. Please ensure that the class definition "Par" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+bool(true)
+-- ++, then the object
+The script tried to modify a property on an incomplete object. Please ensure that the class definition "Par" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+bool(true)
+-- [], then the object
+The script tried to modify a property on an incomplete object. Please ensure that the class definition "Par" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+bool(true)
+-- ??=, then the object
+
+Warning: {closure:%s:78}(): The script tried to access a property on an incomplete object. Please ensure that the class definition "Par" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition in %s on line 78
+The script tried to modify a property on an incomplete object. Please ensure that the class definition "Par" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+bool(true)
+-- unset, then the object
+The script tried to modify a property on an incomplete object. Please ensure that the class definition "Par" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+bool(true)
+-- reference, then the object
+The script tried to modify a property on an incomplete object. Please ensure that the class definition "Par" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+bool(true)
+-- first-class callable
+Error: The script tried to call a method on an incomplete object. Please ensure that the class definition "Par" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- foreach two private same name
+array(6) {
+  [0]=>
+  string(32) "__PHP_Incomplete_Class_Name=>Chi"
+  [1]=>
+  string(4) "s=>7"
+  [2]=>
+  string(4) "p=>8"
+  [3]=>
+  string(4) "u=>9"
+  [4]=>
+  string(3) "o=>"
+  [5]=>
+  string(4) "s=>1"
+}
