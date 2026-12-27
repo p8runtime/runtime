@@ -326,32 +326,40 @@ fn dim_in(c: &Value, w: &[Value], key: Src, kstr: bool, quiet: bool) -> Option<V
 /// is cold.
 #[inline(always)]
 pub(crate) fn isset_dim<S: spec::IssetDim>(hx: Hx, args::IssetDim { dst, var, key }: args::IssetDim) -> Ctl {
-    let kv = hx.v::<S::Key>(key);
-    let set = if let Some(a) = hx.w[r(var)].as_array() {
-        if S::Key::ID == KSTR {
-            match kv.as_str() {
-                Some(s) => a.get_str_key(s).is_some_and(is_set),
-                None => return Ctl::Cold,
-            }
+    let Some(set) = dim_set::<S::Key>(&hx, var, key) else { return Ctl::Cold };
+    Ctl::Next(put(&mut hx.w[r(dst)], Value::bool(set)))
+}
+
+/// `isset($a[k])` and the branch on it (ISSET_JUMP): the answer decides
+/// here and is not written (nothing else reads it); cold as `isset_dim`.
+#[inline(always)]
+pub(crate) fn isset_jump<S: spec::IssetJump>(hx: Hx, args::IssetJump { var, target, key }: args::IssetJump) -> Ctl {
+    let Some(set) = dim_set::<S::Key>(&hx, var, key) else { return Ctl::Cold };
+    if set == (S::When::ID == T) { Ctl::Jump(target) } else { Ctl::Skip(false) }
+}
+
+/// What `isset($a[k])` is, on what `isset_dim` says; None is cold.
+#[inline(always)]
+fn dim_set<Key: Kind>(hx: &Hx, var: u32, key: u32) -> Option<bool> {
+    let kv = hx.v::<Key>(key);
+    Some(if let Some(a) = hx.w[r(var)].as_array() {
+        if Key::ID == KSTR {
+            a.get_str_key(kv.as_str()?).is_some_and(is_set)
         } else if let Some(i) = kv.as_int() {
             a.get_int(i).is_some_and(is_set)
-        } else if S::Key::ID == REG
+        } else if Key::ID == REG
             && let Some(s) = kv.as_str()
         {
             a.get_str(s).is_some_and(is_set)
         } else {
-            return Ctl::Cold;
+            return None;
         }
     } else {
-        match isset_elem(&hx.w[..], var as Reg, hx.src::<S::Key>(key)) {
+        match isset_elem(&hx.w[..], var as Reg, hx.src::<Key>(key)) {
             Some(set) => set,
-            None => match isset_scalar(&hx.w[r(var)], kv) {
-                Some(set) => set,
-                None => return Ctl::Cold,
-            },
+            None => isset_scalar(&hx.w[r(var)], kv)?,
         }
-    };
-    Ctl::Next(put(&mut hx.w[r(dst)], Value::bool(set)))
+    })
 }
 
 /// `isset($c[k])` of a container that is not an array (through a

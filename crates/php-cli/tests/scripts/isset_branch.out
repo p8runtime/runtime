@@ -1,0 +1,137 @@
+set 'x': S.I.R.NT&|2=truetruetrue
+set 'k': S.I.R.NT&|2=truetruetrue
+set 7: S.I.R.NT&|2=truetruetrue
+set '7': S.I.R.NT&|2=truetruetrue
+set -1: S.I.-rNF|falsetruetrue
+set 'r': S.I.-rNF|falsetruetrue
+set NULL: [Using null as an array offset is deprecated, use an empty string instead][Using null as an array offset is deprecated, use an empty string instead][Using null as an array offset is deprecated, use an empty string instead][Using null as an array offset is deprecated, use an empty string instead][Using null as an array offset is deprecated, use an empty string instead][Using null as an array offset is deprecated, use an empty string instead]S.I.-rNF|falsefalsetrue
+set 1.5: [Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision]S.I.-rNF|falsetruetrue
+set true: S.I.-rNF|falsetruetrue
+null 'x': -s-i-r-Ffalsefalse'other'
+null 'k': -s-i-r-Ffalsefalse'other'
+null 7: -s-i-r-Ffalsefalse'other'
+null '7': -s-i-r-Ffalsefalse'other'
+null -1: -s-i-r-Ffalsefalse'other'
+null 'r': -s-i-r-Ffalsefalse'other'
+null NULL: [Using null as an array offset is deprecated, use an empty string instead][Using null as an array offset is deprecated, use an empty string instead][Using null as an array offset is deprecated, use an empty string instead][Using null as an array offset is deprecated, use an empty string instead][Using null as an array offset is deprecated, use an empty string instead]-s-i-r-Ffalsefalse'other'
+null 1.5: [Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision]-s-i-r-Ffalsefalse'other'
+null true: -s-i-r-Ffalsefalse'other'
+false 'x': S.I.R.NT&|2=truetruetrue
+false 'k': S.I.R.NT&|2=truetruetrue
+false 7: S.I.R.NT&|2=truetruetrue
+false '7': S.I.R.NT&|2=truetruetrue
+false -1: S.I.-rNF|falsetruetrue
+false 'r': S.I.-rNF|falsetruetrue
+false NULL: [Using null as an array offset is deprecated, use an empty string instead][Using null as an array offset is deprecated, use an empty string instead][Using null as an array offset is deprecated, use an empty string instead][Using null as an array offset is deprecated, use an empty string instead][Using null as an array offset is deprecated, use an empty string instead][Using null as an array offset is deprecated, use an empty string instead]S.I.-rNF|falsefalsetrue
+false 1.5: [Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision]S.I.-rNF|falsetruetrue
+false true: S.I.-rNF|falsetruetrue
+empty 'x': -s-i-r-Ffalsefalse'other'
+empty 'k': -s-i-r-Ffalsefalse'other'
+empty 7: -s-i-r-Ffalsefalse'other'
+empty '7': -s-i-r-Ffalsefalse'other'
+empty -1: -s-i-r-Ffalsefalse'other'
+empty 'r': -s-i-r-Ffalsefalse'other'
+empty NULL: [Using null as an array offset is deprecated, use an empty string instead][Using null as an array offset is deprecated, use an empty string instead][Using null as an array offset is deprecated, use an empty string instead][Using null as an array offset is deprecated, use an empty string instead][Using null as an array offset is deprecated, use an empty string instead]-s-i-r-Ffalsefalse'other'
+empty 1.5: [Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision]-s-i-r-Ffalsefalse'other'
+empty true: -s-i-r-Ffalsefalse'other'
+list 'x': -sI.-rNFfalsefalse'other'
+list 'k': -sI.-rNFfalsefalse'other'
+list 7: -sI.R.NT|=truefalse'other'
+list '7': -sI.R.NT|=truefalse'other'
+list -1: -sI.-rNFfalsefalse'other'
+list 'r': -sI.-rNFfalsefalse'other'
+list NULL: [Using null as an array offset is deprecated, use an empty string instead][Using null as an array offset is deprecated, use an empty string instead][Using null as an array offset is deprecated, use an empty string instead][Using null as an array offset is deprecated, use an empty string instead][Using null as an array offset is deprecated, use an empty string instead]-sI.-rNFfalsefalse'other'
+list 1.5: [Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision]-sI.R.NT|=truefalse'other'
+list true: -sI.R.NT|=truefalse'other'
+refs 'x': S.-i-r-F|falsetruetrue
+refs 'k': S.-iR.-T&|2=truetruetrue
+refs 7: S.-i-r-F|falsetruetrue
+refs '7': S.-i-r-F|falsetruetrue
+refs -1: S.-i-r-F|falsetruetrue
+refs 'r': S.-iR.-T&|2=truetruetrue
+refs NULL: [Using null as an array offset is deprecated, use an empty string instead][Using null as an array offset is deprecated, use an empty string instead][Using null as an array offset is deprecated, use an empty string instead][Using null as an array offset is deprecated, use an empty string instead][Using null as an array offset is deprecated, use an empty string instead][Using null as an array offset is deprecated, use an empty string instead]S.-i-r-F|falsefalsetrue
+refs 1.5: [Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision]S.-i-r-F|falsetruetrue
+refs true: S.-i-r-F|falsetruetrue
+removed 'x': -s-i-r-Ffalsefalse'other'
+removed 'k': -s-i-r-Ffalsefalse'other'
+removed 7: -s-i-r-Ffalsefalse'other'
+removed '7': -s-i-r-Ffalsefalse'other'
+removed -1: -s-i-r-Ffalsefalse'other'
+removed 'r': -s-i-r-Ffalsefalse'other'
+removed NULL: [Using null as an array offset is deprecated, use an empty string instead][Using null as an array offset is deprecated, use an empty string instead][Using null as an array offset is deprecated, use an empty string instead][Using null as an array offset is deprecated, use an empty string instead][Using null as an array offset is deprecated, use an empty string instead]-s-i-r-Ffalsefalse'other'
+removed 1.5: [Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision]-s-i-r-Ffalsefalse'other'
+removed true: -s-i-r-Ffalsefalse'other'
+nothing 'x': -s-i-r-Ffalsefalse'other'
+nothing 'k': -s-i-r-Ffalsefalse'other'
+nothing 7: -s-i-r-Ffalsefalse'other'
+nothing '7': -s-i-r-Ffalsefalse'other'
+nothing -1: -s-i-r-Ffalsefalse'other'
+nothing 'r': -s-i-r-Ffalsefalse'other'
+nothing NULL: -s-i-r-Ffalsefalse'other'
+nothing 1.5: -s-i-r-Ffalsefalse'other'
+nothing true: -s-i-r-Ffalsefalse'other'
+true 'x': -s-i-r-Ffalsefalse'other'
+true 'k': -s-i-r-Ffalsefalse'other'
+true 7: -s-i-r-Ffalsefalse'other'
+true '7': -s-i-r-Ffalsefalse'other'
+true -1: -s-i-r-Ffalsefalse'other'
+true 'r': -s-i-r-Ffalsefalse'other'
+true NULL: -s-i-r-Ffalsefalse'other'
+true 1.5: -s-i-r-Ffalsefalse'other'
+true true: -s-i-r-Ffalsefalse'other'
+int 'x': -s-i-r-Ffalsefalse'other'
+int 'k': -s-i-r-Ffalsefalse'other'
+int 7: -s-i-r-Ffalsefalse'other'
+int '7': -s-i-r-Ffalsefalse'other'
+int -1: -s-i-r-Ffalsefalse'other'
+int 'r': -s-i-r-Ffalsefalse'other'
+int NULL: -s-i-r-Ffalsefalse'other'
+int 1.5: -s-i-r-Ffalsefalse'other'
+int true: -s-i-r-Ffalsefalse'other'
+float 'x': -s-i-r-Ffalsefalse'other'
+float 'k': -s-i-r-Ffalsefalse'other'
+float 7: -s-i-r-Ffalsefalse'other'
+float '7': -s-i-r-Ffalsefalse'other'
+float -1: -s-i-r-Ffalsefalse'other'
+float 'r': -s-i-r-Ffalsefalse'other'
+float NULL: -s-i-r-Ffalsefalse'other'
+float 1.5: -s-i-r-Ffalsefalse'other'
+float true: -s-i-r-Ffalsefalse'other'
+string 'x': -sI.-rNFfalsefalse'other'
+string 'k': -sI.-rNFfalsefalse'other'
+string 7: -sI.R.NT|=truefalse'other'
+string '7': -sI.R.NT|=truefalse'other'
+string -1: -sI.R.NT|=truefalse'other'
+string 'r': -sI.-rNFfalsefalse'other'
+string NULL: -sI.R.NT|=truefalse'other'
+string 1.5: [Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision]-sI.R.NT|=truefalse'other'
+string true: -sI.R.NT|=truefalse'other'
+object 'x': [exists 'k'][exists 'k'][exists 7][exists 7][exists 'x'][exists 'x'][exists '7'][exists 'x'][exists 'k'][exists 'x'][exists 'k'][exists 'k'][exists 'x'][exists 'x'][exists 'k'][exists 'k']S.-i-r-F|falsetruetrue
+object 'k': [exists 'k'][exists 'k'][exists 7][exists 7][exists 'k'][exists 'k'][exists '7'][exists 'k'][exists 'k'][exists 'k'][exists 'k'][exists 'k'][exists 'k'][exists 'k'][exists 'k'][exists 'k']S.-iR.-T&|2=truetruetrue
+object 7: [exists 'k'][exists 'k'][exists 7][exists 7][exists 7][exists 7][exists '7'][exists 7][exists 'k'][exists 7][exists 'k'][exists 'k'][exists 7][exists 7][exists 'k'][exists 'k']S.-i-r-F|falsetruetrue
+object '7': [exists 'k'][exists 'k'][exists 7][exists 7][exists '7'][exists '7'][exists '7'][exists '7'][exists 'k'][exists '7'][exists 'k'][exists 'k'][exists '7'][exists '7'][exists 'k'][exists 'k']S.-i-r-F|falsetruetrue
+object -1: [exists 'k'][exists 'k'][exists 7][exists 7][exists -1][exists -1][exists '7'][exists -1][exists 'k'][exists -1][exists 'k'][exists 'k'][exists -1][exists -1][exists 'k'][exists 'k']S.-i-r-F|falsetruetrue
+object 'r': [exists 'k'][exists 'k'][exists 7][exists 7][exists 'r'][exists 'r'][exists '7'][exists 'r'][exists 'k'][exists 'r'][exists 'k'][exists 'k'][exists 'r'][exists 'r'][exists 'k'][exists 'k']S.-i-r-F|falsetruetrue
+object NULL: [exists 'k'][exists 'k'][exists 7][exists 7][exists NULL][Using null as an array offset is deprecated, use an empty string instead][exists NULL][Using null as an array offset is deprecated, use an empty string instead][exists '7'][exists NULL][Using null as an array offset is deprecated, use an empty string instead][exists 'k'][exists NULL][Using null as an array offset is deprecated, use an empty string instead][exists 'k'][exists 'k'][exists NULL][Using null as an array offset is deprecated, use an empty string instead][exists NULL][Using null as an array offset is deprecated, use an empty string instead][exists 'k'][exists 'k']S.-i-r-F|falsefalsetrue
+object 1.5: [exists 'k'][exists 'k'][exists 7][exists 7][exists 1.5][Implicit conversion from float 1.5 to int loses precision][exists 1.5][Implicit conversion from float 1.5 to int loses precision][exists '7'][exists 1.5][Implicit conversion from float 1.5 to int loses precision][exists 'k'][exists 1.5][Implicit conversion from float 1.5 to int loses precision][exists 'k'][exists 'k'][exists 1.5][Implicit conversion from float 1.5 to int loses precision][exists 1.5][Implicit conversion from float 1.5 to int loses precision][exists 'k'][exists 'k']S.-i-r-F|falsetruetrue
+object true: [exists 'k'][exists 'k'][exists 7][exists 7][exists true][exists true][exists '7'][exists true][exists 'k'][exists true][exists 'k'][exists 'k'][exists true][exists true][exists 'k'][exists 'k']S.-i-r-F|falsetruetrue
+TypeError: Cannot access offset of type array in isset or empty
+TypeError: Cannot access offset of type stdClass in isset or empty
+[exists 'k'][exists 'k'][exists 7][exists 7][exists 'throw']RuntimeException: asked
+Error: Cannot use object of type stdClass as array
+unset set unset two self global
+[gone made k]yes[gone made k]yes
+[gone made n]no[gone made n]no
+6320
+[gone first]setunset1
+k set
+q unset
+[f][exists 'throw']asked at line 13
+DB
+D
+DYDYDY
+DNDNDN
+DBDC
+DBDE
+DBDDF
+DDCD

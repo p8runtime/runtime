@@ -206,8 +206,13 @@ pub enum Instr {
     JumpIdentical { a: Reg, b: Reg, target: u32 },
     JumpNotIdentical { a: Reg, b: Reg, target: u32 },
     Jump { target: u32 },
-    JumpIf { cond: Reg, target: u32 },
-    JumpIfNot { cond: Reg, target: u32 },
+    /// Jump when `cond` is true (`JumpIfNot`: false). `last`: `cond` is
+    /// the temporary the IssetDim right before this answers into, nothing
+    /// reads it after this, wherever it goes on, and it holds nothing to
+    /// release going into the IssetDim (the compiler's liveness pass sets
+    /// it): the answer need not be written (ISSET_JUMP).
+    JumpIf { cond: Reg, target: u32, last: bool },
+    JumpIfNot { cond: Reg, target: u32, last: bool },
     /// `a ?? b`: if `src` is set and not null, dst = it and jump
     JumpIfSet { src: Reg, dst: Reg, target: u32 },
     /// An empty array; `n` elements are about to be pushed onto it (a

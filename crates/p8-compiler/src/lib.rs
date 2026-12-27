@@ -2364,7 +2364,7 @@ impl<'src> Compiler<'src> {
             _ => {
                 let c = self.expr(f, cond)?;
                 f.reset_temps(mark);
-                Ok(vec![f.emit(if when { Instr::JumpIf { cond: c, target: 0 } } else { Instr::JumpIfNot { cond: c, target: 0 } })])
+                Ok(vec![f.emit(if when { Instr::JumpIf { cond: c, target: 0, last: false } } else { Instr::JumpIfNot { cond: c, target: 0, last: false } })])
             }
         }
     }
@@ -3731,7 +3731,7 @@ impl<'src> Compiler<'src> {
                         (r, Some(r))
                     }
                 };
-                let value_at = f.emit(Instr::JumpIfNot { cond: flag, target: 0 });
+                let value_at = f.emit(Instr::JumpIfNot { cond: flag, target: 0, last: false });
                 match key {
                     Some(key) => f.emit(Instr::rare(Rare::ArraySetRef, list, key, by_ref, 0)),
                     None => f.emit(Instr::rare(Rare::ArrayPushRef, list, by_ref, 0, 0)),
@@ -4100,7 +4100,7 @@ impl<'src> Compiler<'src> {
 
     /// The branch on `flag`: the element or property as a reference, or its value.
     fn ref_or_value_with(&mut self, f: &mut FnBuilder, value: &Expr, r: Reg, flag: Reg) -> Result<()> {
-        let by_value = f.emit(Instr::JumpIfNot { cond: flag, target: 0 });
+        let by_value = f.emit(Instr::JumpIfNot { cond: flag, target: 0, last: false });
         let appends = matches!(value, Expr::ArrayDimFetch { dim: None, .. });
         match value {
             Expr::PropertyFetch { target, property, .. } => {
@@ -5203,7 +5203,7 @@ impl<'src> Compiler<'src> {
                         // `a ?: b`
                         self.expr_into(f, condition, dst)?;
                         f.reset_temps(keep);
-                        let end = f.emit(Instr::JumpIf { cond: dst, target: 0 });
+                        let end = f.emit(Instr::JumpIf { cond: dst, target: 0, last: false });
                         self.expr_into(f, if_false, dst)?;
                         f.reset_temps(keep);
                         f.patch(end, f.here());
@@ -5757,7 +5757,7 @@ impl<'src> Compiler<'src> {
                     }
                     self.chain_end(f, start, dst, Some(Frozen::Bool(false)));
                     if i + 1 < vars.len() {
-                        ends.push(f.emit(Instr::JumpIfNot { cond: dst, target: 0 }));
+                        ends.push(f.emit(Instr::JumpIfNot { cond: dst, target: 0, last: false }));
                     }
                 }
                 for at in ends {
@@ -6116,9 +6116,9 @@ impl<'src> Compiler<'src> {
                 f.emit(Instr::ToBool { dst, src: a });
                 free_operand(f, left, a, dst);
                 let end = f.emit(if is_and {
-                    Instr::JumpIfNot { cond: dst, target: 0 }
+                    Instr::JumpIfNot { cond: dst, target: 0, last: false }
                 } else {
-                    Instr::JumpIf { cond: dst, target: 0 }
+                    Instr::JumpIf { cond: dst, target: 0, last: false }
                 });
                 let b = self.expr(f, right)?;
                 f.emit(Instr::ToBool { dst, src: b });
@@ -6215,7 +6215,7 @@ impl<'src> Compiler<'src> {
                 f.emit(Instr::Move { dst: base, src: full });
                 f.emit(Instr::CallValue { dst: base, callee: exists, base, argc: 1, vars: NO_VARS });
                 let callee = f.temp();
-                let other = f.emit(Instr::JumpIfNot { cond: base, target: 0 });
+                let other = f.emit(Instr::JumpIfNot { cond: base, target: 0, last: false });
                 f.emit(Instr::Move { dst: callee, src: full });
                 let end = f.emit(Instr::Jump { target: 0 });
                 f.patch(other, f.here());

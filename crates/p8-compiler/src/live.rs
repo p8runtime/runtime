@@ -35,6 +35,9 @@ struct Ops {
     plain: u64,
     /// Left empty by it (moved out, consumed by a call, freed).
     clean: u64,
+    /// Written (maybe with a counted value) when it jumps, and left as it
+    /// was when it does not.
+    jumped: u64,
     /// Goes on to the next instruction.
     falls: bool,
     /// A jump's target (`NO_TARGET`: none).
@@ -202,11 +205,11 @@ impl Frame<'_> {
             | JumpNotIdentical { a, b: y, .. } => u!(a, y),
             Jump { .. } | ReturnNull | ArgDefault { .. } | DeclareClass { .. } | DeclareFunction { .. } => {}
             JumpIf { cond, .. } | JumpIfNot { cond, .. } => u!(cond),
-            // dst is written only when the jump is taken (`empty()` reads
-            // the null it held before when it is not).
+            // (`empty()` reads the null dst held before when it does not
+            // jump: live on that way only.)
             JumpIfSet { src, dst, .. } => {
-                u!(src, dst);
-                w!(dst);
+                u!(src);
+                o.jumped |= b(dst);
             }
             NewArray { dst, .. } => def!(dst),
             ArrayPush { arr, val, take } => {
@@ -227,8 +230,10 @@ impl Frame<'_> {
                 u!(arr, key);
                 def!(dst);
             }
-            // (The keys' block, with one more for an append: a use too many
-            // is only a later free.)
+            // (Its `n` keys and no more, here and below: with one variable
+            // as the key, the register after it is the first temporary, and
+            // an object an earlier expression left there would be freed
+            // after this instead of before.)
             // The result of a write (here and below: a property's, a static
             // property's, a step's) is a definition: every handler writes
             // it or throws. What the register held before is an earlier
@@ -237,13 +242,13 @@ impl Frame<'_> {
             // write in between reaches it, and copied.
             AssignDim { var, keys, n, val, dst, .. } | AssignDimOp { var, keys, n, val, dst, .. } => {
                 u!(var, val);
-                o.uses |= self.range(keys, n as usize + 1);
+                o.uses |= self.range(keys, n as usize);
                 w!(var);
                 def!(dst);
             }
             IssetDim { dst, var, keys, n } => {
                 u!(var);
-                o.uses |= self.range(keys, n as usize + 1);
+                o.uses |= self.range(keys, n as usize);
                 defp!(dst);
             }
             IssetVar { dst, var } => {
@@ -253,7 +258,7 @@ impl Frame<'_> {
             UnsetVar { var } => u!(var),
             UnsetDim { var, keys, n } => {
                 u!(var);
-                o.uses |= self.range(keys, n as usize + 1);
+                o.uses |= self.range(keys, n as usize);
                 w!(var);
             }
             // The iterator's two registers (the value, its position): what
@@ -391,13 +396,16 @@ impl Frame<'_> {
                 w!(var, src);
             }
             RefDim { var, root, keys, n, .. } => {
-                u!(var, root);
-                o.uses |= self.range(keys, n as usize + 1);
-                w!(var, root);
+                // (`var` is written, never read: in a temporary, the object
+                // an earlier expression left there goes before the keys'.)
+                u!(root);
+                o.uses |= self.range(keys, n as usize);
+                w!(root);
+                def!(var);
             }
             DimSetRef { root, keys, n, src, .. } => {
                 u!(root, src);
-                o.uses |= self.range(keys, n as usize + 1);
+                o.uses |= self.range(keys, n as usize);
                 w!(root, src);
             }
             Yield { dst, value, key, .. } => {
@@ -410,7 +418,7 @@ impl Frame<'_> {
             }
             DimIncDec { var, keys, n, dst, .. } => {
                 u!(var);
-                o.uses |= self.range(keys, n as usize + 1);
+                o.uses |= self.range(keys, n as usize);
                 w!(var);
                 def!(dst);
             }
@@ -495,6 +503,13 @@ impl Frame<'_> {
                         RareOp::IssetStatic | RareOp::CallableArgByRef => {
                             u!(y, c);
                             defp!(a);
+                        }
+                        // The reference goes to `a`, which is not read (as
+                        // RefDim's `var`).
+                        RareOp::PropRef | RareOp::StaticRef => {
+                            u!(y, c);
+                            w!(y, c);
+                            def!(a);
                         }
                         RareOp::Partial => {
                             let n = self.partials.get(class as usize).map_or(0, |p| p.args.len());
@@ -604,7 +619,7 @@ pub(crate) fn free_temps(
         for (pc, o) in s.ops.iter().enumerate().rev() {
             let mut out = if o.falls { s.live[pc + 1] } else { 0 };
             if o.target != NO_TARGET {
-                out |= s.live[o.target as usize];
+                out |= s.live[o.target as usize] & !o.jumped;
             }
             // What a handler's code needs is live wherever it may be
             // entered from (the instruction may throw before it writes
@@ -675,9 +690,10 @@ pub(crate) fn free_temps(
                 merge(pc + 1, out);
             }
             if o.target != NO_TARGET {
-                merge(o.target as usize, out);
+                merge(o.target as usize, out | o.jumped);
             }
             // An exception may leave it anywhere between its start and its end.
+            let out = out | o.jumped;
             if has_handlers && e | out != 0 {
                 for h in handlers.iter().filter(|h| h.start as usize <= pc && pc < h.end as usize) {
                     merge(h.target as usize, e | out);
@@ -686,6 +702,24 @@ pub(crate) fn free_temps(
         }
         if !changed {
             break;
+        }
+    }
+
+    // `isset($a[k])` and the branch on it: the answer need not be written
+    // (ISSET_JUMP) when nothing reads it after the branch, and the write
+    // would release nothing: its register holds no counted value going
+    // into the IssetDim, whose frees are before it.
+    for pc in 1..n {
+        let Instr::IssetDim { dst, n: 1, .. } = code[pc - 1] else { continue };
+        let bit = frame.bit(dst);
+        let held = s.inflow[pc - 1] & s.live[pc - 1];
+        if bit == 0 || (s.out[pc] | held) & bit != 0 {
+            continue;
+        }
+        if let Instr::JumpIf { cond, last, .. } | Instr::JumpIfNot { cond, last, .. } = &mut code[pc]
+            && *cond == dst
+        {
+            *last = true;
         }
     }
 
