@@ -69,6 +69,12 @@ impl StrHead {
         self.compute_hash()
     }
 
+    /// Give it the hash `h`, for a test of two strings with one hash.
+    #[cfg(test)]
+    pub(crate) fn set_hash(&self, h: u64) {
+        self.hash.store(h, Ordering::Relaxed);
+    }
+
     /// The first byte, 0 for the empty string (as PHP's NUL-terminated
     /// `*ZSTR_VAL`): what the numeric-key test looks at first. A short
     /// string's buffer is zero past its length, so this is one load.

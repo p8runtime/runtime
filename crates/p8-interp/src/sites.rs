@@ -289,6 +289,7 @@ impl Closure {
             is_generator: false,
             eval: false,
             own_location: false,
+            statics: 0,
             lambdas: Vec::new(),
             bound: Vec::new(),
             silences: Vec::new(),
@@ -372,6 +373,20 @@ impl Context<'_> {
     #[inline(always)]
     pub(crate) fn codes(&self) -> &[Arc<Function>] {
         self.isolate.kept.codes()
+    }
+
+    /// The code at `i` again, under an index of its own: what is kept by the
+    /// code's address (its `static` variables) is the copy's own.
+    pub(crate) fn copy_code(&mut self, i: u32) -> u32 {
+        let from = self.written_at(i);
+        let copy = self.add_code(Arc::new(Function::clone(&self.codes()[i as usize])));
+        self.isolate.kept.copies.insert(copy, from);
+        copy
+    }
+
+    /// The index code at `i` was first registered at (`copy_code`).
+    pub(crate) fn written_at(&self, i: u32) -> u32 {
+        self.isolate.kept.copies.get(&i).copied().unwrap_or(i)
     }
 
     /// The closure at `i`, made now if this is its first use. Every way

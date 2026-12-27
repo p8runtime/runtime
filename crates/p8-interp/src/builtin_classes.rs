@@ -214,6 +214,7 @@ pub(crate) fn build(names: &Rc<SymbolCache>) -> Table {
     );
     let closure = Rc::get_mut(c.get_mut(b"closure".as_slice()).expect("Closure")).expect("not shared yet");
     closure.debug_info = Some(crate::callable::debug_info);
+    closure.clone_data = Some(crate::callable::clone_data);
     for (name, f) in [("bind", closure_bind as p8_runtime::object::NativeStatic), ("fromCallable", closure_from_callable), ("getCurrent", closure_get_current)] {
         let lower = name.to_ascii_lowercase().into_bytes();
         let mut m = Method::clone(&closure.methods[b"bindto".as_slice()]);
@@ -494,7 +495,7 @@ pub(crate) fn enum_try_from(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Val
 fn closure_bind_to(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]) -> Result<Value, Throw> {
     let new_this = args.first().map(Value::deref).unwrap_or(Value::NULL);
     let scope = args.get(1).map(Value::deref);
-    ctx.bind_closure(this, new_this, scope)
+    ctx.bind_closure(this, new_this, scope, false)
 }
 
 /// Closure::bind(Closure $closure, ?object $newThis, object|string|null $newScope = "static")
@@ -504,7 +505,7 @@ fn closure_bind(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
     };
     let new_this = args.get(1).map(Value::deref).unwrap_or(Value::NULL);
     let scope = args.get(2).map(Value::deref);
-    ctx.bind_closure(&closure, new_this, scope)
+    ctx.bind_closure(&closure, new_this, scope, false)
 }
 
 /// Closure::call(object $newThis, mixed ...$args): bound to the object
@@ -515,7 +516,7 @@ fn closure_call(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]) -> Res
         Some(o) => Value::str(o.class.name.clone()),
         None => Value::NULL,
     };
-    let bound = ctx.bind_closure(this, new_this, Some(scope))?;
+    let bound = ctx.bind_closure(this, new_this, Some(scope), true)?;
     let rest = if args.is_empty() { &mut [][..] } else { &mut args[1..] };
     ctx.call(&bound, rest)
 }
