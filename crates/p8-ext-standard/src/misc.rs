@@ -19,6 +19,7 @@ pub static BUILTINS: &[Builtin] = &[
     Builtin { name: "error_reporting", run: error_reporting, by_ref: &[] },
     Builtin { name: "ini_get", run: ini_get, by_ref: &[] },
     Builtin { name: "ini_get_all", run: ini_get_all, by_ref: &[] },
+    Builtin { name: "ini_parse_quantity", run: ini_parse_quantity, by_ref: &[] },
     Builtin { name: "php_ini_loaded_file", run: no_ini_file, by_ref: &[] },
     Builtin { name: "php_ini_scanned_files", run: no_ini_file, by_ref: &[] },
     Builtin { name: "ini_set", run: ini_set, by_ref: &[] },
@@ -63,6 +64,15 @@ fn ini_get(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
         Some(v) => v,
         None => Value::FALSE,
     })
+}
+
+/// ini_parse_quantity(string $shorthand): int.
+fn ini_parse_quantity(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
+    let (n, warning) = p8_runtime::ini::read_quantity(str_arg(args, 0).as_bytes());
+    if let Some(warning) = warning {
+        ctx.warn(&warning);
+    }
+    Ok(Value::int(n))
 }
 
 /// php_ini_loaded_file() / php_ini_scanned_files(): p8 reads no php.ini.

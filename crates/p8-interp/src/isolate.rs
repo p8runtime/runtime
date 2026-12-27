@@ -473,6 +473,7 @@ impl Isolate {
             ids,
             native_class: None,
             ext_state: HashMap::default(),
+            request_body: None,
             header_callback_set: false,
             ended_globals: Vec::new(),
             resource_classes: HashMap::default(),
@@ -624,6 +625,8 @@ pub struct Context<'i> {
     pub(crate) dim_keys: Vec<Value>,
     /// Extensions' per-request state (Ctx::state).
     pub(crate) ext_state: HashMap<&'static str, Value>,
+    /// The web request's body (Ctx::request_body).
+    pub(crate) request_body: Option<Rc<p8_runtime::body::Body>>,
     /// Whether header_register_callback() was ever called here: until
     /// then a builtin call skips looking its callback up in `ext_state`.
     pub(crate) header_callback_set: bool,

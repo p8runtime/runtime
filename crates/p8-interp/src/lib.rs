@@ -485,6 +485,11 @@ impl Context<'_> {
         self.ext_state.insert(key, value);
     }
 
+    /// The web request's body (see [`Ctx::request_body`]).
+    pub fn set_request_body(&mut self, body: Rc<p8_runtime::body::Body>) {
+        self.request_body = Some(body);
+    }
+
     /// The response being built so far.
     pub fn response(&self) -> &p8_runtime::ext::Response {
         &self.out.response
@@ -7004,6 +7009,10 @@ impl Ctx for Context<'_> {
             self.header_callback_set = true;
         }
         self.ext_state.entry(key).or_insert(Value::NULL)
+    }
+
+    fn request_body(&self) -> Rc<p8_runtime::body::Body> {
+        self.request_body.clone().unwrap_or_default()
     }
 
     fn new_resource(&mut self, resource: p8_runtime::stream::Resource) -> Value {
