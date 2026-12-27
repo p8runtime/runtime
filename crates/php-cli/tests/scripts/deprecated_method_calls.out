@@ -49,5 +49,10 @@ made
 bool(true)
 44 [Method SplObjectStorage::contains() is deprecated since 8.5, use method SplObjectStorage::offsetExists() instead]
 45 [Method SplObjectStorage::contains() is deprecated since 8.5, use method SplObjectStorage::offsetExists() instead]
+made
+46 [Method SplObjectStorage::contains() is deprecated since 8.5, use method SplObjectStorage::offsetExists() instead]
+47 [Method SplObjectStorage::contains() is deprecated since 8.5, use method SplObjectStorage::offsetExists() instead]
+48 [Method SplObjectStorage::contains() is deprecated since 8.5, use method SplObjectStorage::offsetExists() instead]
+49 [Method SplObjectStorage::contains() is deprecated since 8.5, use method SplObjectStorage::offsetExists() instead]
 Method SplObjectStorage::detach() is deprecated since 8.5, use method SplObjectStorage::offsetUnset() instead 4
 Method SplObjectStorage::detach() is deprecated since 8.5, use method SplObjectStorage::offsetUnset() instead 4

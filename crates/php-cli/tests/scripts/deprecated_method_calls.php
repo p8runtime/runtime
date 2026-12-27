@@ -11,5 +11,6 @@ foreach ([$p, new ReflectionProperty('Exception', 'message'), $p] as $q) foreach
 function g($p, $o) { $p->attach($o); $p->offsetSet($o); return $p->count(); } g($p, $o); g($k, $o); echo g($p, $o), "\n";
 $m = new ReflectionMethod('SplObjectStorage', 'attach'); $m->invoke($p, $o); $m->invoke($p, $o); var_dump($m->isDeprecated());
 $c = [$p, 'contains']; $c($o); $c($o); is_callable($c);
+$f = $p->contains(?); echo "made\n"; $f($o); $f($o); for ($i = 0; $i < 2; $i++) @$p->contains($o);
 set_error_handler(function ($n, $m) { throw new Exception($m); });
 for ($i = 0; $i < 2; $i++) try { $p->detach($o); echo "not reached\n"; } catch (Exception $e) { echo $e->getMessage(), ' ', count($p), "\n"; }
