@@ -3635,6 +3635,16 @@ impl Context<'_> {
         self.fetch_prop_ops(regs, clo, base, at, (a.dst as Reg, obj, p8_bytecode::const_operand(a.site as usize), quiet))
     }
 
+    /// The same for the FETCH_PROP_PAIR arm: its first read, into the
+    /// temporary (whether it is a quiet one, its `Instr` says).
+    #[inline(never)]
+    pub(crate) fn fetch_prop_pair_out<S: p8_bytecode::insn::spec::FetchPropPair>(&mut self, regs: &mut Vec<Value>, clo: &Closure, base: usize, at: usize, a: p8_bytecode::insn::args::FetchPropPair) -> Result<Next, Throw> {
+        use p8_bytecode::insn::kind::Kind as _;
+        let obj = if S::Obj::ID == p8_bytecode::insn::kinds::THIS { p8_bytecode::THIS } else { a.obj as Reg };
+        let quiet = matches!(clo.code.code[at], Instr::FetchProp { quiet: true, .. });
+        self.fetch_prop_ops(regs, clo, base, at, (a.tmp as Reg, obj, p8_bytecode::const_operand(a.site as usize), quiet))
+    }
+
     /// `$obj->name = val` (the AssignProp at `at`: `obj` a register or
     /// THIS, the name operand `name`, the value `val`, moved out of its
     /// temporary when `take`, the result to `dst`): the entry's slot
@@ -6727,8 +6737,8 @@ impl Ctx for Context<'_> {
         if clear { self.last_error.take() } else { self.last_error.clone() }
     }
 
-    fn bind_closure(&mut self, closure: &Rc<Object>, new_this: Value, scope: Option<Value>) -> Result<Value, Throw> {
-        self.bind(closure, new_this, scope)
+    fn bind_closure(&mut self, closure: &Rc<Object>, new_this: Value, scope: Option<Value>, call: bool) -> Result<Value, Throw> {
+        self.bind(closure, new_this, scope, call)
     }
 
     /// Closure::getCurrent(): the Closure the calling frame was called as,
@@ -6751,9 +6761,14 @@ impl Ctx for Context<'_> {
     /// their closures without that check.)
     fn closure_from(&mut self, callable: &Value) -> Result<Value, Throw> {
         if !callable.deref().as_object().is_some_and(|o| callable::closure_data(o).is_some())
-            && let Some(why) = self.why_not_callable(callable, true)?
+            && let (why, asked) = callable::asked_incomplete(callable, self.why_not_callable(callable, true))
+            && let Some(why) = why?
         {
-            return Err(self.throw("TypeError", format!("Failed to create closure from callable: {why}")));
+            let t = self.throw("TypeError", format!("Failed to create closure from callable: {why}"));
+            let regs = std::mem::take(&mut self.isolate.regs);
+            let t = self.after(&regs, t, asked);
+            self.isolate.regs = regs;
+            return Err(t);
         }
         self.closure_from_callable(callable)
     }

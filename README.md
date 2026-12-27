@@ -28,6 +28,24 @@ Links are followed, including ones that lead out of the folder, as Laravel's
 `public/storage` does. A link to a hidden file inside the folder, or to p8's
 package, is not served.
 
+An edited file runs its new code at the next request. Each request looks at
+every PHP file it uses, and reads only the ones that changed since they were last
+read: another size, modification time, change time (ctime) or inode. An edit that
+leaves all four as they were isn't seen. An ordinary edit can't do that, but one
+made after the machine's clock was set back can, and a network drive may show its
+new times late. `--package-check` chooses the check:
+
+- `stat` (the default): the one above. A server reads each file once after it
+  starts, and again while it changed less than 2 seconds ago.
+- `hash`: every request reads every file it uses.
+- `trust`: files in the package aren't looked at, so an edited one runs as it was
+  compiled; other files are checked as with `stat`. For a deploy that compiles and
+  starts the server again.
+
+Each request's log line says how many files it read and how many it compiled. The
+served folder itself is found once, when the server starts: if it's a link that
+each deploy switches, start the server again.
+
 Each `p8 serve` worker keeps the classes it has set up for its next requests.
 When a PHP file that already ran is replaced by one with other code, the
 request after that sets them up again, once; a new file (a template compiled

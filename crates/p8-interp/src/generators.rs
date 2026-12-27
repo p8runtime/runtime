@@ -606,8 +606,9 @@ impl Context<'_> {
             }
             let mut props = self.visible_props(&object);
             // A property's name is a string, a numeric one too (a property
-            // table's keys are): foreach gives "3", not 3.
-            if props.iter().any(|(k, _)| matches!(k, Key::Int(_))) {
+            // table's keys are): foreach gives "3", not 3. And it is the
+            // name alone of one unserialize() read as private.
+            if props.iter().any(|(k, _)| matches!(&k, Key::Int(_)) || matches!(&k, Key::Str(s) if s.as_bytes().first() == Some(&0))) {
                 let mut named = PhpArray::hashed(props.len());
                 for (k, v) in props.iter() {
                     named.insert(prop_name_key(k), v.clone());
@@ -731,10 +732,12 @@ impl Context<'_> {
 }
 
 /// A property's key as foreach names it: a numeric one's name as a
-/// string, as the property table holds it ("3", where the object keeps 3).
+/// string, as the property table holds it ("3", where the object keeps 3),
+/// and a private or protected one's without the rest of its key.
 fn prop_name_key(k: Key) -> Key {
     match k {
         Key::Int(i) => Key::Str(p8_runtime::string::PhpStr::from(i.to_string())),
+        Key::Str(s) if s.as_bytes().first() == Some(&0) => Key::Str(p8_runtime::string::PhpStr::from(p8_runtime::object::unmangled(s.as_bytes()).1)),
         k => k,
     }
 }

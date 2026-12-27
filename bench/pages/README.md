@@ -31,8 +31,8 @@ stat` on the worker; the response time is the client's. The median of the rounds
 - The table says "same" when two engines' ranges overlap.
 - Every run starts from the same database. The worker is pinned to one core, the client and `perf` run on others.
 - p8's figure includes reading and answering HTTP; PHP's includes FastCGI but no web server (`static` shows the size).
-- p8 reads and hashes each source file of a request to see whether it changed. PHP's OPcache is at its defaults, which look
-  at a file's time at most every 2 seconds.
+- p8 looks at each source file of every request (its size, times and inode) to see whether it changed. PHP's OPcache is at
+  its defaults, which look at a file's time at most every 2 seconds.
 - Compare the engines on Laravel by instructions. Its pages save a session, and PHP's SQLite does that with a rollback
   journal (four syncs to disk a request), p8's with a write-ahead log (one): that wait is most of the response time, and
   the kernel's part of it is in the CPU time.

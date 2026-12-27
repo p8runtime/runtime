@@ -1558,7 +1558,13 @@ fn rpr_get_value(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]) -> Re
                 Ok(v)
             }
         }
-        None => Ok(o.dynamic().get(&Key::from_string(PhpStr::from(name.as_str()))).map_or(Value::NULL, Value::deref)),
+        None => {
+            if let Some(message) = p8_runtime::object::incomplete(&o, "access a property") {
+                ctx.warn(&format!("ReflectionProperty::getValue(): {message}"));
+                return Ok(Value::NULL);
+            }
+            Ok(o.dynamic().get(&Key::from_string(PhpStr::from(name.as_str()))).map_or(Value::NULL, Value::deref))
+        }
     }
 }
 
@@ -1586,6 +1592,9 @@ fn rpr_set_value(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]) -> Re
             o.slots()[i].assign(v)
         }
         None => {
+            if let Some(message) = p8_runtime::object::incomplete(&o, "modify a property") {
+                return Err(ctx.throw("Error", message));
+            }
             o.dynamic_mut().insert(Key::from_string(PhpStr::from(name.as_str())), v);
         }
     }
@@ -1894,21 +1903,25 @@ fn rpr_get_hooks(ctx: &mut dyn Ctx, this: &Rc<Object>, _: &mut [Value]) -> Resul
     Ok(Value::array(out))
 }
 
-/// The hook kind a PropertyHookType argument names (its backing value).
-fn hook_kind(args: &[Value]) -> PhpStr {
-    let case = args.first().map(Value::deref);
-    case.as_ref().and_then(Value::as_object).and_then(|o| o.class.read(o, b"value", b"").to_php_string()).unwrap_or_else(PhpStr::empty)
+/// The hook kind the PropertyHookType argument of `method` names (its
+/// backing value).
+fn hook_kind(ctx: &mut dyn Ctx, args: &[Value], method: &str) -> Result<PhpStr, Throw> {
+    let case = args.first().map(Value::deref).unwrap_or_default();
+    match case.as_object().filter(|o| o.class.lower == b"propertyhooktype") {
+        Some(o) => Ok(o.class.read(o, b"value", b"").to_php_string().unwrap_or_else(PhpStr::empty)),
+        None => Err(ctx.throw("TypeError", format!("ReflectionProperty::{method}(): Argument #1 ($type) must be of type PropertyHookType, {} given", p8_runtime::args::value_name(&case)))),
+    }
 }
 
 /// hasHook(PropertyHookType $type)
 fn rpr_has_hook(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]) -> Result<Value, Throw> {
-    let kind = hook_kind(args);
+    let kind = hook_kind(ctx, args, "hasHook")?;
     Ok(Value::bool(prop_hooks(ctx, this)?.hooks.iter().any(|(k, _)| k.as_bytes() == kind.as_bytes())))
 }
 
 /// getHook(PropertyHookType $type): its ReflectionMethod, or null.
 fn rpr_get_hook(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]) -> Result<Value, Throw> {
-    let kind = hook_kind(args);
+    let kind = hook_kind(ctx, args, "getHook")?;
     let h = prop_hooks(ctx, this)?;
     Ok(match h.hooks.iter().find(|(k, _)| k.as_bytes() == kind.as_bytes()) {
         Some((_, method)) => new_method(ctx, &h.class, method),

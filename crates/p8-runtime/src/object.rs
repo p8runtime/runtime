@@ -292,6 +292,17 @@ pub enum Native {
     Static(NativeStatic),
 }
 
+/// A property's name in an object's property table, taken apart
+/// (zend_unmangle_property_name): `\0*\0p` is protected, `\0C\0p` private
+/// to C (which may have a NUL itself, an anonymous class's), any other
+/// public. The class (`*`), and the name alone.
+pub fn unmangled(key: &[u8]) -> (Option<&[u8]>, &[u8]) {
+    match key.strip_prefix(b"\0").and_then(|rest| rest.iter().rposition(|&c| c == 0).map(|at| (&rest[..at], &rest[at + 1..]))) {
+        Some((class, name)) => (Some(class), name),
+        None => (None, key),
+    }
+}
+
 /// The class of what unserialize() reads of a class that isn't there
 /// (ext/standard/incomplete_class.c): what it holds is kept, not used.
 pub const INCOMPLETE_CLASS: &[u8] = b"__php_incomplete_class";

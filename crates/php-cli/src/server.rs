@@ -45,7 +45,7 @@ pub struct Config {
 /// What `p8 serve` adds to the built-in server: the project's package,
 /// which files are taken from (compiled ahead by `p8 compile`, for this
 /// server's engine), and a log that says how many files each request
-/// compiled from source.
+/// read and how many it compiled from source.
 pub struct Project {
     /// The package (`<dir>/.p8/package`); missing or not usable, the
     /// project is served from source, and stderr says so once.
@@ -53,16 +53,22 @@ pub struct Project {
     /// A native executable's own engine, which carries its package and
     /// machine code (`native::run`): used instead of the package's file.
     pub native: Option<p8::Platform>,
+    /// How each request checks the files it uses.
+    pub check: p8::PackageCheck,
 }
 
-/// `serve [dir] [--listen <addr>:<port>] [--workers N] [-d name=value]...`:
-/// what `p8 serve` and a native executable's `serve` take.
+/// `serve [dir] [--listen <addr>:<port>] [--workers N] [--package-check
+/// hash|stat|trust] [-d name=value]...`: what `p8 serve` and a native
+/// executable's `serve` take.
 #[derive(Debug, PartialEq)]
 pub struct Serve {
     pub dir: String,
     pub listen: String,
     /// Requests run at once (default: [`default_workers`]).
     pub workers: Option<usize>,
+    /// How a file is seen to have changed (default: `Stat`; see
+    /// [`p8::Platform::check_files`]).
+    pub check: p8::PackageCheck,
     /// `-d name=value` settings for every request, in order.
     pub ini: Vec<(String, String)>,
 }
@@ -87,25 +93,32 @@ pub fn package_of(dir: &str) -> PathBuf {
 impl Serve {
     /// The arguments after the word `serve`; none when they are not its.
     pub fn parse(mut args: impl Iterator<Item = String>) -> Option<Serve> {
-        let (mut dir, mut listen, mut workers, mut ini) = (None, None, None, Vec::new());
+        let (mut dir, mut listen, mut workers, mut check, mut ini) = (None, None, None, None, Vec::new());
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--listen" if listen.is_none() => listen = Some(args.next()?),
                 "--workers" if workers.is_none() => workers = Some(args.next()?.parse().ok().filter(|&n: &usize| n > 0)?),
+                "--package-check" if check.is_none() => check = Some(crate::package_check(&args.next()?)?),
                 "-d" => ini.push(crate::setting(&args.next()?)),
                 other if other.starts_with("-d") && other.len() > 2 => ini.push(crate::setting(&other[2..])),
                 _ if !arg.starts_with('-') && dir.is_none() => dir = Some(arg),
                 _ => return None,
             }
         }
-        Some(Serve { dir: dir.unwrap_or_else(|| ".".to_string()), listen: listen.unwrap_or_else(|| LISTEN.to_string()), workers, ini })
+        Some(Serve {
+            dir: dir.unwrap_or_else(|| ".".to_string()),
+            listen: listen.unwrap_or_else(|| LISTEN.to_string()),
+            workers,
+            check: check.unwrap_or(p8::PackageCheck::Stat),
+            ini,
+        })
     }
 
     /// Serve the project until a signal stops it: from its package, or
     /// with the engine of a native executable. Returns the exit status.
     pub fn run(self, native: Option<p8::Platform>) -> i32 {
-        let Serve { dir, listen, workers, ini } = self;
-        let project = Project { package: package_of(&dir), native };
+        let Serve { dir, listen, workers, check, ini } = self;
+        let project = Project { package: package_of(&dir), native, check };
         let workers = workers.unwrap_or_else(default_workers);
         let config = Config { address: listen, docroot: Some(dir), router: None, quiet: 0, ini, project: Some(project), workers };
         crate::on_deep_stack(move || run(config))
@@ -114,10 +127,9 @@ impl Serve {
 
 impl Project {
     /// The native executable's engine, else `platform` taking compiled
-    /// files from the package, when it can.
-    /// The default check (each file's source hashed and compared with the
-    /// package's) is the one a server needs: it reads each source anyway,
-    /// and an edited or new file runs its new code (#382, #383).
+    /// files from the package, when it can; `settings` then has it check
+    /// them as `check` says (an edited or new file runs its new code: #382,
+    /// #383).
     fn attach(&mut self, platform: p8::Platform) -> p8::Platform {
         if let Some(native) = self.native.take() {
             return native;
@@ -613,8 +625,9 @@ struct Settings {
     ini: Vec<(String, String)>,
     limit: u64,
     /// `p8 serve`: the folder its package is in, which is never served.
-    /// Each request's log line then says how many files it compiled from
-    /// source (none, for a project served from its package).
+    /// Each request's log line then says how many files it read (none,
+    /// once they are known and until one changes) and how many it compiled
+    /// from source (none, for a project served from its package).
     project: Option<PathBuf>,
     /// A native executable that serves: its own file, which holds the
     /// package and so is never served either.
@@ -658,15 +671,15 @@ fn settings(config: &mut Config, host: String, port: u16, docroot: String) -> Se
     let native = config.project.as_ref().is_some_and(|project| project.native.is_some());
     let executable = native.then(|| std::env::current_exe().ok()).flatten().and_then(|exe| p8::canonicalize(exe).ok());
     let platform = match &mut config.project {
-        Some(project) => project.attach(platform),
+        Some(project) => project.attach(platform).check_files(project.check),
         None => platform,
     };
     let mut ini: Vec<(String, String)> = SERVER_INI.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect();
     ini.extend(config.ini.iter().cloned());
     // `p8 serve`: the package and the files kept by their source are its
     // cache (APS 8: by path and content), so an edited file runs its new
-    // code at the next request; OPcache's rules (a file checked by its
-    // time every revalidate_freq seconds) are php -S's only.
+    // code at the next request (`check_files`); OPcache's rules (a file
+    // checked by its time every revalidate_freq seconds) are php -S's only.
     let platform = match config.project {
         Some(_) => platform,
         None => {
@@ -979,10 +992,14 @@ enum CompileFailure {
 
 impl Server {
     /// The compiled form of `path` (the platform keeps what it compiled
-    /// while the source is the same).
+    /// while the source is the same; `p8 serve`'s reads it only if it has
+    /// to).
     fn compile(&mut self, path: &Path) -> Result<Rc<p8::Script>, CompileFailure> {
-        let source = std::fs::read(path).map_err(|_| CompileFailure::Read)?;
         let file = p8::canonicalize(path).map_or_else(|_| path.to_string_lossy().into_owned(), |p| p.to_string_lossy().into_owned());
+        if let Some(script) = self.s.platform.compile_file(&file) {
+            return script.map(Rc::new).map_err(CompileFailure::Source);
+        }
+        let source = std::fs::read(path).map_err(|_| CompileFailure::Read)?;
         Ok(Rc::new(self.s.platform.compile(&source, &file).map_err(CompileFailure::Source)?))
     }
 
@@ -1181,9 +1198,9 @@ impl Server {
             self.error_page(incoming, conn, 501);
             return;
         }
-        // What this request compiles is counted on its worker's thread:
-        // other workers compile alongside it.
-        let compiled = p8::compiled_on_this_thread();
+        // What this request reads and compiles is counted on its worker's
+        // thread: other workers compile alongside it.
+        let (read, compiled) = (p8::read_on_this_thread(), p8::compiled_on_this_thread());
         let vpath = normalize_vpath(req.path.as_deref().unwrap_or_default());
         let resolved = translate_vpath(self.s.docroot.as_bytes(), vpath.clone());
         if self.s.hides(&vpath, &resolved) {
@@ -1224,9 +1241,9 @@ impl Server {
             self.log_died(incoming);
             return;
         }
-        let counted = self.s.project.is_some().then(|| match p8::compiled_on_this_thread() - compiled {
-            1 => "1 file compiled from source".to_string(),
-            n => format!("{n} files compiled from source"),
+        let counted = self.s.project.is_some().then(|| {
+            let files = |n: usize| if n == 1 { "1 file".to_string() } else { format!("{n} files") };
+            format!("{} read - {} compiled from source", files(p8::read_on_this_thread() - read), files(p8::compiled_on_this_thread() - compiled))
         });
         self.log_response(incoming, ran.status, counted.as_deref(), ran.fatal.as_deref());
     }
