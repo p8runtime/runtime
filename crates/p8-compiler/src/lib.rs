@@ -4646,6 +4646,32 @@ impl<'src> Compiler<'src> {
         self.registry.lookup(&name).is_some()
     }
 
+    /// Whether PHP compiles this call to an opcode of its own, whose result
+    /// nothing can be written into (zend_try_compile_special_func, and the
+    /// functions with a frameless handler for as many arguments). The name
+    /// a namespace may have a function of its own for is a call; so are the
+    /// forms special for some arguments only (sprintf's, array_map's).
+    fn is_opcode_call(&self, func: &Expr, args: &[p8_syntax::ast::Arg]) -> bool {
+        let Expr::Variable { name, .. } = func else { return false };
+        if !self.is_builtin(func) || args.iter().any(|a| a.unpack || a.name.is_some()) {
+            return false;
+        }
+        let (full, fallback) = self.ns_name(self.text(*name), &self.use_functions, true);
+        let n = args.len();
+        fallback.is_none()
+            && match full.to_ascii_lowercase().as_slice() {
+                b"strlen" | b"is_null" | b"is_bool" | b"is_int" | b"is_float" | b"is_string" | b"is_array" | b"is_object" | b"is_resource" | b"is_scalar" | b"boolval" | b"intval" | b"floatval" | b"strval"
+                | b"count" | b"sizeof" | b"gettype" | b"is_numeric" | b"dechex" | b"strtolower" | b"strtoupper" => n == 1,
+                b"func_num_args" | b"func_get_args" | b"get_called_class" => n == 0,
+                b"get_class" => n <= 1,
+                b"trim" | b"ltrim" | b"rtrim" | b"implode" | b"dirname" | b"class_exists" => n == 1 || n == 2,
+                b"in_array" | b"strstr" | b"strpos" | b"substr" | b"strtr" => n == 2 || n == 3,
+                b"array_key_exists" | b"property_exists" | b"preg_match" | b"min" | b"max" | b"str_contains" | b"str_starts_with" | b"str_ends_with" => n == 2,
+                b"str_replace" | b"preg_replace" | b"clamp" => n == 3,
+                _ => false,
+            }
+    }
+
     /// The register a dimension write starts from: a variable, or a
     /// temporary holding `$this`, a reference to a static property, or a
     /// call's result (written to and dropped, unless it is an object).
@@ -4704,16 +4730,13 @@ impl<'src> Compiler<'src> {
             start = inner;
         }
         let (class, name, kept_start);
+        // A builtin that is an opcode of its own gives no write target:
+        // refused, once everything else is compiled.
+        let refused = match start {
+            Expr::Call { func, args, .. } if !steps.is_empty() && self.is_opcode_call(func, args) => Some(start.span()),
+            _ => None,
+        };
         let start = match start {
-            // (A builtin's result is no write target: the error below says
-            // so, as PHP's compiler does. assert() compiles to a call like
-            // a user function's.)
-            Expr::Call { func, .. }
-                if self.is_builtin(func)
-                    && !matches!(func, Expr::Variable { name, .. } if self.text(*name).strip_prefix(b"\\").unwrap_or(self.text(*name)).eq_ignore_ascii_case(b"assert")) =>
-            {
-                start
-            }
             Expr::Call { .. } | Expr::MethodCall { .. } | Expr::StaticCall { .. } | Expr::NullsafeMethodCall { .. } | Expr::Binary { op: BinaryOp::Pipe, .. } if !steps.is_empty() => {
                 let r = self.expr(f, start)?;
                 kept_start = Expr::Znode { reg: r as u32, once: false, span: start.span() };
@@ -4734,19 +4757,22 @@ impl<'src> Compiler<'src> {
                     other => *other,
                 };
                 kept_start = Expr::ClassConstFetch { class: class.as_ref().unwrap_or(c), constant, span: *span };
-                return self.coalesce_path(f, &kept_start, &steps, value);
+                return self.coalesce_path(f, &kept_start, &steps, value, None);
             }
             other => other,
         };
-        self.coalesce_path(f, start, &steps, value)
+        self.coalesce_path(f, start, &steps, value, refused)
     }
 
-    /// `coalesce_assign` from its start on; `steps`: the last first.
-    fn coalesce_path(&mut self, f: &mut FnBuilder, start: &Expr, steps: &[&Expr], value: &Expr) -> Result<Reg> {
+    /// `coalesce_assign` from its start on; `steps`: the last first;
+    /// `refused`: the start, when nothing can be written into it.
+    fn coalesce_path(&mut self, f: &mut FnBuilder, start: &Expr, steps: &[&Expr], value: &Expr, refused: Option<Span>) -> Result<Reg> {
         let mut path = Vec::with_capacity(steps.len());
         for step in steps.iter().rev() {
             let kept = match step {
                 Expr::ArrayDimFetch { dim: Some(dim), .. } => self.keep(f, dim)?,
+                // (Here, before what a later key has wrong.)
+                Expr::ArrayDimFetch { dim: None, span, .. } => return Err(CompileError { message: "Cannot use [] for reading".into(), line: self.line(*span) }),
                 Expr::PropertyFetch { property, .. } if !self.is_word(property) => self.keep(f, property)?,
                 _ => None,
             };
@@ -4757,6 +4783,9 @@ impl<'src> Compiler<'src> {
             let dst = f.temp();
             let set = f.emit(Instr::JumpIfSet { src: current, dst, target: 0 });
             let val = self.expr(f, value)?;
+            if let Some(span) = refused {
+                return Err(CompileError { message: "Cannot use result of built-in function in write context".into(), line: self.line(span) });
+            }
             self.assign_from(f, var, val)?;
             f.emit(Instr::Move { dst, src: val });
             f.patch(set, f.here());
