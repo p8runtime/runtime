@@ -1899,6 +1899,32 @@ fn rpr_get_hooks(ctx: &mut dyn Ctx, this: &Rc<Object>, _: &mut [Value]) -> Resul
     Ok(Value::array(out))
 }
 
+/// The hook kind the PropertyHookType argument of `method` names (its
+/// backing value).
+fn hook_kind(ctx: &mut dyn Ctx, args: &[Value], method: &str) -> Result<PhpStr, Throw> {
+    let case = args.first().map(Value::deref).unwrap_or_default();
+    match case.as_object().filter(|o| o.class.lower == b"propertyhooktype") {
+        Some(o) => Ok(o.class.read(o, b"value", b"").to_php_string().unwrap_or_else(PhpStr::empty)),
+        None => Err(ctx.throw("TypeError", format!("ReflectionProperty::{method}(): Argument #1 ($type) must be of type PropertyHookType, {} given", p8_runtime::args::value_name(&case)))),
+    }
+}
+
+/// hasHook(PropertyHookType $type)
+fn rpr_has_hook(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]) -> Result<Value, Throw> {
+    let kind = hook_kind(ctx, args, "hasHook")?;
+    Ok(Value::bool(prop_hooks(ctx, this)?.hooks.iter().any(|(k, _)| k.as_bytes() == kind.as_bytes())))
+}
+
+/// getHook(PropertyHookType $type): its ReflectionMethod, or null.
+fn rpr_get_hook(ctx: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]) -> Result<Value, Throw> {
+    let kind = hook_kind(ctx, args, "getHook")?;
+    let h = prop_hooks(ctx, this)?;
+    Ok(match h.hooks.iter().find(|(k, _)| k.as_bytes() == kind.as_bytes()) {
+        Some((_, method)) => new_method(ctx, &h.class, method),
+        None => Value::NULL,
+    })
+}
+
 fn rpr_get_declaring_class(ctx: &mut dyn Ctx, this: &Rc<Object>, _: &mut [Value]) -> Result<Value, Throw> {
     let name = get(this, "class");
     let class = class_arg(ctx, &name)?;
@@ -2662,12 +2688,23 @@ pub static CLASSES: &[ClassSpec] = &[
     },
     ClassSpec { name: "Reflector", parent: None, interfaces: &[], flags: CLASS_INTERFACE, properties: &[], methods: &[], constants: &[], debug_info: None },
     ClassSpec {
-        name: "ReflectionType",
+        name: "PropertyHookType",
         parent: None,
         interfaces: &[],
+        // Not final: zend_register_internal_enum sets only ZEND_ACC_ENUM.
+        flags: CLASS_ENUM,
+        properties: &[],
+        methods: &[],
+        constants: &[("Get", Constant::Str(b"get")), ("Set", Constant::Str(b"set"))],
+        debug_info: None,
+    },
+    ClassSpec {
+        name: "ReflectionType",
+        parent: None,
+        interfaces: &["Stringable"],
         flags: CLASS_ABSTRACT,
         properties: &[("\0name", Constant::Str(b""), PUBLIC), ("\0null", Constant::Bool(false), PUBLIC), ("\0builtin", Constant::Bool(false), PUBLIC), ("\0types", Constant::Null, PUBLIC), ("\0shown", Constant::Str(b""), PUBLIC)],
-        methods: &[("allowsNull", Some(Native::Method(nt_allows_null)))],
+        methods: &[("allowsNull", Some(Native::Method(nt_allows_null))), ("__toString", Some(Native::Method(nt_to_string)))],
         constants: &[],
         debug_info: Some(info_none),
     },
@@ -2913,6 +2950,8 @@ pub static CLASSES: &[ClassSpec] = &[
             ("isVirtual", Some(Native::Method(rpr_is_virtual))),
             ("hasHooks", Some(Native::Method(rpr_has_hooks))),
             ("getHooks", Some(Native::Method(rpr_get_hooks))),
+            ("hasHook", Some(Native::Method(rpr_has_hook))),
+            ("getHook", Some(Native::Method(rpr_get_hook))),
             ("getDeclaringClass", Some(Native::Method(rpr_get_declaring_class))),
             ("setAccessible", Some(Native::Method(no_op))),
             ("getDocComment", Some(Native::Method(rpr_get_doc_comment))),
