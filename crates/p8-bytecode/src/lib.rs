@@ -510,6 +510,9 @@ pub enum Rare {
     /// method "C::m" in b, looked up as zend_ast_evaluate does (no
     /// __callStatic, never the caller's `$this`).
     ConstCallable,
+    /// Resolve `class` (validating a dynamic class operand and running
+    /// autoloaders) before later subexpressions run (ZEND_FETCH_CLASS).
+    ResolveClass,
     /// A call of a builtin PHP compiles to an opcode
     /// (zend_try_compile_special_func), when the name resolves to it at
     /// compile time: the arguments evaluated into c registers from b (as a

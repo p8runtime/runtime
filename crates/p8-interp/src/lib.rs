@@ -2266,6 +2266,9 @@ impl Context<'_> {
                         let v = self.operand(w, clo, b);
                         reg!(a) = self.static_callable(&v, true)?;
                     }
+                    Rare::ResolveClass => {
+                        self.class_of(func, class, w)?;
+                    }
                     Rare::Partial => {
                         let callee = self.operand(w, clo, b);
                         let n = func.partials[class as usize].args.len();
