@@ -218,7 +218,7 @@ pub static BUILTINS: &[Builtin] = &[
     Builtin { name: "date_interval_format", run: date_interval_format, by_ref: &[] },
     Builtin { name: "timezone_open", run: timezone_open, by_ref: &[] },
     Builtin { name: "timezone_name_get", run: timezone_name_get, by_ref: &[] },
-    Builtin { name: "timezone_identifiers_list", run: list_identifiers, by_ref: &[] },
+    Builtin { name: "timezone_identifiers_list", run: timezone_identifiers_list, by_ref: &[] },
     Builtin { name: "timezone_version_get", run: timezone_version_get, by_ref: &[] },
 ];
 
@@ -1002,8 +1002,10 @@ fn zone_offset(_: &mut dyn Ctx, this: &Rc<Object>, args: &mut [Value]) -> Result
 }
 
 /// The zones PHP's timezone database marks canonical, which
-/// DateTimeZone::ALL lists: PHP 8.4.27's (timezonedb 2026.5), one a line.
-/// chrono-tz cannot tell them from the "backward" aliases it also has.
+/// DateTimeZone::ALL lists: PHP 8.4.27's (timezonedb 2026.5), one a line,
+/// each but UTC with the country it is in (ISO 3166-1, that database's
+/// too). chrono-tz has no countries, and cannot tell the canonical zones
+/// from the "backward" aliases it also has.
 const CANONICAL_ZONES: &str = include_str!("tz_canonical.txt");
 
 /// timezone_version_get(): the version of the built-in time zone database,
@@ -1015,11 +1017,22 @@ fn timezone_version_get(_: &mut dyn Ctx, _: &mut [Value]) -> Result<Value, Throw
     Ok(Value::str(format!("{year}.{n}")))
 }
 
-/// DateTimeZone::listIdentifiers($timezoneGroup = ALL): the canonical
-/// zones in the groups (DateTimeZone::AFRICA | ...); ALL_WITH_BC adds the
-/// aliases.
-fn list_identifiers(_: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
+/// DateTimeZone::listIdentifiers()
+fn list_identifiers(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
+    zone_names(ctx, args, "DateTimeZone::listIdentifiers")
+}
+
+/// timezone_identifiers_list()
+fn timezone_identifiers_list(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
+    zone_names(ctx, args, "timezone_identifiers_list")
+}
+
+/// The canonical zones in the groups of $timezoneGroup (ALL without one;
+/// DateTimeZone::AFRICA | ...); ALL_WITH_BC adds the aliases; PER_COUNTRY
+/// is those in $countryCode. `called` is the function's name, for an error.
+fn zone_names(ctx: &mut dyn Ctx, args: &[Value], called: &str) -> Result<Value, Throw> {
     const ALL_WITH_BC: i64 = 4095;
+    const PER_COUNTRY: i64 = 4096;
     const GROUPS: [(i64, &str); 10] = [
         (1, "Africa/"),
         (2, "America/"),
@@ -1033,13 +1046,23 @@ fn list_identifiers(_: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw>
         (512, "Pacific/"),
     ];
     let group = if args.is_empty() { 2047 } else { arg(args, 0).to_int() };
-    let names: Vec<&str> = if group == ALL_WITH_BC {
+    let canonical = CANONICAL_ZONES.lines().map(|l| l.split_once(' ').unwrap_or((l, "")));
+    let names: Vec<&str> = if group == PER_COUNTRY {
+        let country = str_arg(args, 1);
+        if country.len() != 2 {
+            return Err(ctx.throw(
+                "ValueError",
+                format!("{called}(): Argument #2 ($countryCode) must be a two-letter ISO 3166-1 compatible country code when argument #1 ($timezoneGroup) is DateTimeZone::PER_COUNTRY"),
+            ));
+        }
+        canonical.filter(|(_, of)| of.as_bytes() == country.as_bytes()).map(|(n, _)| n).collect()
+    } else if group == ALL_WITH_BC {
         let mut all: Vec<&str> = chrono_tz::TZ_VARIANTS.iter().map(|z| z.name()).collect();
         all.sort_unstable();
         all
     } else {
-        CANONICAL_ZONES
-            .lines()
+        canonical
+            .map(|(n, _)| n)
             .filter(|n| (*n == "UTC" && group & 1024 != 0) || GROUPS.iter().any(|(bit, prefix)| group & bit != 0 && n.starts_with(prefix)))
             .collect()
     };
