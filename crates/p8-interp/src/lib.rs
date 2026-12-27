@@ -9,6 +9,7 @@ mod callable;
 mod classes;
 mod handlers;
 mod fiber;
+mod folders;
 mod generators;
 mod lazy;
 mod include;
@@ -4109,6 +4110,14 @@ impl Context<'_> {
         self.isset_dim_ops(regs, clo, base, at, (a.dst as Reg, a.var as Reg, key, 1))
     }
 
+    /// The loop's ISSET_JUMP arm's miss (ops.def `out=`): its IssetDim
+    /// alone, the answer written; the branch after it goes on from there.
+    #[inline(never)]
+    pub(crate) fn isset_jump_out(&mut self, regs: &mut Vec<Value>, clo: &Closure, base: usize, at: usize, _: p8_bytecode::insn::args::IssetJump) -> Result<Next, Throw> {
+        let Instr::IssetDim { dst, var, keys, .. } = clo.code.code[at] else { unreachable!("ISSET_JUMP lowers an IssetDim") };
+        self.isset_dim_ops(regs, clo, base, at, (dst, var, keys, 1))
+    }
+
     /// `var[k1]..[kn] op= val` (the AssignDimOp at `at`, the keys from
     /// `keys`, the result to `dst`): the path walked once (the keys'
     /// conversions, a missing element's warning), the operation's errors,
@@ -4869,7 +4878,7 @@ impl Context<'_> {
                 Some(this) => reg!(dst) = Value::object(this),
                 None => return Err(self.throw("Error", "Using $this when not in object context")),
             },
-            Instr::JumpIf { cond, target } | Instr::JumpIfNot { cond, target } => {
+            Instr::JumpIf { cond, target, .. } | Instr::JumpIfNot { cond, target, .. } => {
                 let c = match reg!(cond).as_bool() {
                     Some(b) => b,
                     None => self.truthy(w, clo, cond),
@@ -6666,6 +6675,10 @@ impl Ctx for Context<'_> {
 
     fn set_cwd(&mut self, dir: std::path::PathBuf) {
         self.cwd = dir;
+    }
+
+    fn folders_changed(&mut self, for_good: bool) {
+        self.folders.forget(for_good);
     }
 
     fn function_exists(&self, name: &[u8]) -> bool {

@@ -102,6 +102,7 @@ pub(crate) fn in_request_dir(ctx: &dyn Ctx, cmd: &mut std::process::Command) {
 /// environment this request sees (putenv's
 /// changes applied).
 pub(crate) fn shell(ctx: &mut dyn Ctx, command: &[u8]) -> std::process::Command {
+    ctx.folders_changed(true);
     let mut cmd = std::process::Command::new("/bin/sh");
     cmd.arg("-c").arg(std::ffi::OsStr::from_bytes(command));
     in_request_dir(ctx, &mut cmd);

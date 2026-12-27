@@ -1,0 +1,12 @@
+left set: cno
+left set by key: cno
+left not set: cnno
+chain: cnnno1
+call: cnno
+assignment: cno
+empty: cnoF
+empty, not set: cnoE
+loop: cncno
+finally: cxo
+finally, a key: cpo
+an object kept: xxoq

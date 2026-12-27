@@ -548,8 +548,8 @@ fn lower_in(code: &[Instr], pc: usize, consts: &[Frozen], ncv: Reg, classes: &[C
             let site = Opnd::Imm(prop_site(name, nconsts)?);
             enc::assign_static_prop(enc::AssignStaticProp { cls: class_flag(classes, class)?, val: o(val)?, dst: o(dst)?, class: Opnd::Imm(u32::from(class)), site })
         }
-        Instr::JumpIf { cond, target } => enc::jump_cond(enc::JumpCond { when: Opnd::Flag(kinds::T), cond: o(cond)?, target: Opnd::Imm(target) }),
-        Instr::JumpIfNot { cond, target } => enc::jump_cond(enc::JumpCond { when: Opnd::Flag(kinds::F), cond: o(cond)?, target: Opnd::Imm(target) }),
+        Instr::JumpIf { cond, target, .. } => enc::jump_cond(enc::JumpCond { when: Opnd::Flag(kinds::T), cond: o(cond)?, target: Opnd::Imm(target) }),
+        Instr::JumpIfNot { cond, target, .. } => enc::jump_cond(enc::JumpCond { when: Opnd::Flag(kinds::F), cond: o(cond)?, target: Opnd::Imm(target) }),
         // (empty()'s last dimension, EMPTY, the handler reads as IS: on an
         // array, null, a string's int offset, a miss is null as for `??`;
         // an ArrayAccess object, where the two differ, and empty()'s key
@@ -567,7 +567,7 @@ fn lower_in(code: &[Instr], pc: usize, consts: &[Frozen], ncv: Reg, classes: &[C
         Instr::AssignDim { var, n: 0, append: true, val, dst, .. } => {
             enc::append_dim(enc::AppendDim { var: o(var)?, val: o(val)?, res: res(code, pc, dst), dst: o(dst)? })
         }
-        Instr::IssetDim { dst, var, keys, n: 1 } => enc::isset_dim(enc::IssetDim { dst: o(dst)?, var: o(var)?, key: ko(keys)? }),
+        Instr::IssetDim { dst, var, keys, n: 1 } => isset_jump(code, pc, o, ko).or_else(|| enc::isset_dim(enc::IssetDim { dst: o(dst)?, var: o(var)?, key: ko(keys)? })),
         Instr::AssignDim { var, keys, n: 1, append: false, val, dst } => {
             enc::assign_dim(enc::AssignDim { var: o(var)?, key: ko(keys)?, val: o(val)?, res: res(code, pc, dst), dst: o(dst)? })
         }
@@ -898,6 +898,25 @@ fn lower_in(code: &[Instr], pc: usize, consts: &[Frozen], ncv: Reg, classes: &[C
     }
 }
 
+/// `if (isset($a[k]))`, ISSET_JUMP at `pc`: an IssetDim of one key and the
+/// branch on its answer right after it, the last to read it. The `Instr`s
+/// stay as they are (each keeps its pc), so a jump to the branch runs it
+/// alone. Not when the answer goes where the array or the key is: that
+/// write is what releases it.
+#[inline(always)]
+fn isset_jump(code: &[Instr], pc: usize, o: impl Fn(Reg) -> Option<Opnd>, ko: impl Fn(Reg) -> Option<Opnd>) -> Option<Insn> {
+    let Instr::IssetDim { dst, var, keys, n: 1 } = code[pc] else { return None };
+    let (cond, target, when) = match *code.get(pc + 1)? {
+        Instr::JumpIf { cond, target, last: true } => (cond, target, kinds::T),
+        Instr::JumpIfNot { cond, target, last: true } => (cond, target, kinds::F),
+        _ => return None,
+    };
+    if cond != dst || var == dst || keys == dst {
+        return None;
+    }
+    enc::isset_jump(enc::IssetJump { when: Opnd::Flag(when), var: o(var)?, target: Opnd::Imm(target), key: ko(keys)? })
+}
+
 /// `$a->b->c`, FETCH_PROP_PAIR at `pc`: a FetchProp into a temporary and
 /// the FetchProp of that temporary right after it, which overwrites it or
 /// has it freed by the instruction after. The `Instr`s stay as they are
@@ -1074,6 +1093,42 @@ mod tests {
     }
 
     #[test]
+    fn a_branch_on_isset_becomes_one_instruction() {
+        use crate::const_operand as c;
+        let isset = |dst, var, keys| Instr::IssetDim { dst, var, keys, n: 1 };
+        let not = |cond, last| Instr::JumpIfNot { cond, target: 9, last };
+        let code = [
+            isset(5, 1, 2),
+            not(5, true),
+            isset(5, 1, 2),
+            Instr::JumpIf { cond: 5, target: 9, last: true },
+            // The answer read again; another register's branch; a branch
+            // not right after; the answer written over the array, the key.
+            isset(5, 1, 2),
+            not(5, false),
+            isset(5, 1, 2),
+            not(6, true),
+            isset(5, 1, 2),
+            Instr::Free { reg: 6 },
+            isset(5, 5, 2),
+            not(5, true),
+            isset(5, 1, 5),
+            not(5, true),
+            isset(5, 1, c(3)),
+            not(5, true),
+        ];
+        let consts = consts();
+        let at = |pc| lower_at(&code, pc, &consts, 3).unwrap();
+        assert_eq!(at(0), Insn { op: Op::P8_ISSET_JUMP_F_REG, a: 1, b: 2, c: 0, imm: 9 });
+        assert_eq!(at(2), Insn { op: Op::P8_ISSET_JUMP_T_REG, a: 1, b: 2, c: 0, imm: 9 });
+        assert_eq!(at(1), Insn { op: Op::P8_JUMP_COND_F, a: 5, b: 0, c: 0, imm: 9 });
+        for pc in [4, 6, 8, 10, 12] {
+            assert_eq!(at(pc).op, Op::P8_ISSET_DIM_REG, "pc {pc}");
+        }
+        assert_eq!(at(14), Insn { op: Op::P8_ISSET_JUMP_F_KINT, a: 1, b: 3, c: 0, imm: 9 });
+    }
+
+    #[test]
     fn a_property_of_a_property_becomes_one_read() {
         use crate::const_operand as c;
         let read = |dst, obj, name| Instr::FetchProp { dst, obj, name, quiet: false };
@@ -1188,7 +1243,7 @@ mod tests {
             Instr::AssignProp { obj: THIS, name: c(4), val: c(5), dst: 6, take: false },
             Instr::Free { reg: 6 },
             Instr::AssignProp { obj: 1, name: c(4), val: 3, dst: 6, take: true },
-            Instr::JumpIfNot { cond: 1, target: 77 },
+            Instr::JumpIfNot { cond: 1, target: 77, last: false },
             Instr::AssignDim { var: 1, keys: c(7), n: 1, append: false, val: 3, dst: 6 },
             Instr::Free { reg: 6 },
             // A literal key and a literal value: none.
