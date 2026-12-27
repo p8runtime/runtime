@@ -868,7 +868,7 @@ pub struct MethodDef {
 
 /// A name a call or constant fetch resolves (each context caches what it
 /// resolved to, in its closure of the function).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Site {
     /// Lowercased for functions; as written for constants.
     pub name: Text,
@@ -918,7 +918,7 @@ pub struct Param {
 
 /// A compiled function (or a file's top-level code). Immutable, and shared
 /// by every isolate (`Send + Sync`).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Function {
     pub name: Text,
     /// The lowercase name's symbol (a declared function's key).
@@ -984,6 +984,8 @@ pub struct Function {
     /// needed (zend_ast_evaluate_ex's filename and lineno override; a bare
     /// constant is looked up in place, zval_update_constant_ex).
     pub own_location: bool,
+    /// How many `static` variables it has (`StaticVar`'s indices).
+    pub statics: u16,
     /// Closures and arrow functions this code makes (`MakeClosure`).
     pub lambdas: Vec<Arc<Function>>,
     /// For a closure: the registers its captured values go into, in order.

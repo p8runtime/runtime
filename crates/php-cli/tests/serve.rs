@@ -1696,3 +1696,39 @@ echo json_encode(drive(50));";
     let entries = native_entries(&mut native);
     assert!(entries >= 36 * 50, "{entries}");
 }
+
+/// Each class that uses a trait has its own `static` variables of the
+/// trait's methods, and a subclass its parent's, in every request on one
+/// worker, whatever code and classes it has from the request before. The
+/// expected output is PHP 8.6.1's.
+#[test]
+fn a_trait_methods_static_variables_are_each_classs_in_every_request() {
+    let page = r#"<?php
+trait T { static function up() { static $n = 0; return ++$n; } function inst() { static $n = 10; return ++$n; } static function named() { static $n = 0; return ++$n; } }
+trait N { use T; }
+class A { use T { named as other; } }
+class B { use T { named as other; } }
+class C extends A {}
+class D extends A { use T; }
+class E { use N; }
+class F { use N; }
+class P { static function f() { static $n = 0; return ++$n; } }
+class Q extends P {}
+echo 'trait ', A::up(), A::up(), B::up(), ' ', (new A)->inst(), (new A)->inst(), (new B)->inst(), "\n";
+echo 'nested ', E::up(), E::up(), F::up(), "\n";
+echo 'aliased ', A::other(), A::other(), A::named(), B::other(), "\n";
+echo 'inherited ', C::up(), A::up(), D::up(), ' ', P::f(), Q::f(), P::f(), "\n";
+if (isset($_GET['late'])) {
+    class L { use T, N; }
+    class M { use N; }
+    echo 'late ', L::up(), L::up(), M::up(), "\n";
+}
+"#;
+    let same = "trait 121 111211\nnested 121\naliased 1211\ninherited 341 123\n";
+    let late = format!("{same}late 121\n");
+    let dir = site("trait_statics", &[("page.php", page)]);
+    let serve = Serve::start_with(&dir, &["--workers", "1"]);
+    for (path, expected) in [("/page.php", same), ("/page.php", same), ("/page.php?late", &late), ("/page.php", same), ("/page.php?late", &late)] {
+        assert_eq!(fetch(serve.port, path).1, expected, "{path}");
+    }
+}

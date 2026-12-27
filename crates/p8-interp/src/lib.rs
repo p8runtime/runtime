@@ -6745,8 +6745,8 @@ impl Ctx for Context<'_> {
         if clear { self.last_error.take() } else { self.last_error.clone() }
     }
 
-    fn bind_closure(&mut self, closure: &Rc<Object>, new_this: Value, scope: Option<Value>) -> Result<Value, Throw> {
-        self.bind(closure, new_this, scope)
+    fn bind_closure(&mut self, closure: &Rc<Object>, new_this: Value, scope: Option<Value>, call: bool) -> Result<Value, Throw> {
+        self.bind(closure, new_this, scope, call)
     }
 
     /// Closure::getCurrent(): the Closure the calling frame was called as,

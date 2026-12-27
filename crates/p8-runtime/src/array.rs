@@ -545,7 +545,7 @@ impl Key {
 /// once per element, and a call per element cost as much as the copy
 /// itself. Only a reference goes out of line ([`dup_ref`]).
 #[inline(always)]
-pub(crate) fn dup(v: &Value) -> Value {
+pub fn dup(v: &Value) -> Value {
     match v.as_reference() {
         Some(cell) => dup_ref(v, cell),
         None => v.clone(),

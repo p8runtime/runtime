@@ -153,8 +153,10 @@ struct FnBuilder<'a> {
     lambdas: Vec<Arc<Function>>,
     /// For a closure: the registers of its captured variables, in order.
     bound: Vec<Reg>,
-    /// `static` variables declared so far.
-    statics: u16,
+    /// The `static` variables declared so far: where each was, and its
+    /// index. (A `finally` body is compiled for every way out of its
+    /// `try`: the same declaration, one variable.)
+    statics: HashMap<Reg, (usize, u16)>,
     /// The code yields: a generator.
     is_generator: bool,
     /// The classes declared in this function's code (`DeclareClass`).
@@ -241,7 +243,7 @@ impl FnBuilder<'_> {
             handlers: Vec::new(),
             lambdas: Vec::new(),
             bound: Vec::new(),
-            statics: 0,
+            statics: HashMap::default(),
             is_generator: false,
             decls: Vec::new(),
             silences: Vec::new(),
@@ -608,6 +610,7 @@ impl FnBuilder<'_> {
             is_generator: self.is_generator,
             eval,
             own_location: false,
+            statics: self.statics.len() as u16,
             bound: self.bound,
             meta: self.meta,
             decls: self.decls,
@@ -2193,8 +2196,23 @@ impl<'src> Compiler<'src> {
                         other => (other, v.default),
                     };
                     let var = self.var_target(f, target)?;
-                    let index = f.statics;
-                    f.statics += 1;
+                    let at = target.span().start;
+                    let index = match f.statics.get(&var) {
+                        Some(&(declared, index)) if declared == at => index,
+                        Some(_) => {
+                            f.check_size()?;
+                            let name = String::from_utf8_lossy(self.text(target.span())).into_owned();
+                            return Err(CompileError { message: format!("Duplicate declaration of static variable {name}"), line: self.line(target.span()) });
+                        }
+                        // (Each has a variable of its own, so the size
+                        // checked keeps their count within an index.)
+                        None => {
+                            f.check_size()?;
+                            let index = f.statics.len() as u16;
+                            f.statics.insert(var, (at, index));
+                            index
+                        }
+                    };
                     let at = f.emit(Instr::StaticVar { var, index, skip: 0 });
                     if let Some(init) = default {
                         let value = self.expr(f, init)?;
