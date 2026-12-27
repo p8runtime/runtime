@@ -1521,6 +1521,67 @@ echo $refused, ' ', count(Sub::$kept[0]), ' ', count($w);
     }
 }
 
+/// request_parse_body() against PHP 8.6.1: `request_parse_body/php.out` is
+/// what its built-in server answered, each answer under the request
+/// (`== METHOD TYPE QUERY`) it is for, all to `page.php`; from a line
+/// `=== name=value` on, a server run with `-d name=value`; from
+/// `=== router.php`, one with that router. A query's `body` is how long the
+/// body is made (or `line`), its `to` a file asked for in place of `page.php`.
+#[test]
+fn a_page_parses_the_body_of_any_request() {
+    let form = "x=1&y[]=2&y[]=3+4&z%5B1%5D=%26";
+    let parts = |pad: usize| {
+        let first = format!("one{}", "e".repeat(pad));
+        let parts = [("name=\"a[k]\"", "", first.as_str()), ("name=\"b\"", "", "two"), ("name=\"f\"; filename=\"n.txt\"", "Content-Type: text/plain\r\n", "file data")];
+        let parts: String = parts.iter().map(|(name, more, data)| format!("--XX\r\nContent-Disposition: form-data; {name}\r\n{more}\r\n{data}\r\n")).collect();
+        parts + "--XX--\r\n"
+    };
+    let recorded = include_str!("request_parse_body/php.out");
+    let dir = site("request_parse_body", &[("page.php", include_str!("request_parse_body/page.php")), ("router.php", include_str!("request_parse_body/router.php")), ("plain.txt", "plain\n")]);
+    let page = dir.join("page.php").display().to_string();
+    let start = |with: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_p8"));
+        if with.contains('=') {
+            command.args(["-d", with]);
+        }
+        command.args(["-S", "127.0.0.1:0", "-t"]).arg(&dir);
+        if with.ends_with(".php") {
+            command.arg(dir.join(with));
+        }
+        Serve::spawn(command)
+    };
+    let mut serve = start("");
+    let mut answers = String::new();
+    for line in recorded.lines() {
+        if let Some(setting) = line.strip_prefix("=== ") {
+            serve = start(setting);
+            answers += &format!("{line}\n");
+        }
+        let Some(request) = line.strip_prefix("== ") else { continue };
+        let (method, rest) = request.split_once(' ').expect("a method");
+        let (content_type, query) = rest.rsplit_once(' ').expect("a type and a query");
+        let of = |name: &str| query.split('&').find_map(|q| q.strip_prefix(name));
+        let size = of("body=").filter(|n| *n != "line").map_or(0, |n| n.parse::<usize>().expect("a size"));
+        let body = match size {
+            _ if content_type.starts_with("multipart") => parts(size.saturating_sub(parts(0).len())),
+            0 if of("body=").is_some() => format!("abc\n{}z=2", "a".repeat(8188)),
+            0 => form.to_string(),
+            n => format!("x=1&y={}&z=2", "a".repeat(n - 10)),
+        };
+        let path = of("to=").unwrap_or("page.php");
+        let mut stream = TcpStream::connect(("127.0.0.1", serve.port)).expect("connect");
+        stream.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+        let length = body.len();
+        write!(stream, "{method} /{path}?{query} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: {content_type}\r\nContent-Length: {length}\r\n\r\n{body}").expect("send");
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).expect("a whole response within 20 s");
+        let response = text(&response);
+        let (_, body) = response.split_once("\r\n\r\n").expect("a head and a body");
+        answers += &format!("== {request}\n{}", body.replace(&page, "PAGE"));
+    }
+    assert_eq!(answers, recorded);
+}
+
 /// A class a request linked is its worker's from then on, and each request
 /// still sees it as its own declaration makes it: its static properties as
 /// declared (those that code gives too: here by a constant and an enum

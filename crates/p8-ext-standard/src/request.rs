@@ -1,14 +1,19 @@
 //! A web request's variables: $_GET, $_POST, $_COOKIE, $_FILES and
-//! $_REQUEST, parsed the way PHP's SAPI layer does.
+//! $_REQUEST, parsed the way PHP's SAPI layer does, and
+//! request_parse_body(), which parses the body of any other method.
 //!
 //! Reference: $PHP_SRC_PATH/main/php_variables.c (add_post_vars,
 //! php_autoglobal_merge; the rest is `p8_runtime::input`),
-//! $PHP_SRC_PATH/main/rfc1867.c (multipart/form-data and uploads)
+//! $PHP_SRC_PATH/main/rfc1867.c (multipart/form-data and uploads),
+//! $PHP_SRC_PATH/ext/standard/http.c (request_parse_body)
 
-use p8_runtime::array::PhpArray;
+use crate::arg;
+use p8_runtime::array::{Key, PhpArray};
+use p8_runtime::body::Took;
+use p8_runtime::ext::{Builtin, ClassSpec, Ctx, Throw};
 use p8_runtime::input::{self, Over, c_str, is_space, register_variable, treat_data, url_decode};
 use p8_runtime::string::PhpStr;
-use p8_runtime::value::Value;
+use p8_runtime::value::{Kind, Value};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -23,9 +28,63 @@ pub struct Limits {
     pub display_errors: bool,
     pub max_multipart_body_parts: i64,
     pub file_uploads: bool,
+    /// enable_post_data_reading: a POST is parsed as its request starts.
+    pub reads_post: bool,
     pub upload_tmp_dir: Option<PathBuf>,
     pub variables_order: Vec<u8>,
     pub request_order: Option<Vec<u8>>,
+}
+
+impl Limits {
+    /// The settings now.
+    pub fn of(ctx: &dyn Ctx) -> Limits {
+        let text = |name: &str| ctx.ini_get(name.as_bytes()).filter(|v| !v.is_null()).and_then(|v| v.to_php_string());
+        let number = |name: &str, default: i64| text(name).map_or(default, |v| p8_runtime::ini::quantity(v.as_bytes()));
+        Limits {
+            post_max_size: number("post_max_size", 8 << 20),
+            upload_max_filesize: number("upload_max_filesize", 2 << 20),
+            max_file_uploads: number("max_file_uploads", 20),
+            input: input::Limits::of(ctx),
+            separators: input::separators(ctx),
+            display_errors: input::displays_errors(ctx),
+            max_multipart_body_parts: number("max_multipart_body_parts", -1),
+            file_uploads: text("file_uploads").is_none_or(|v| flag(v.as_bytes())),
+            reads_post: text("enable_post_data_reading").is_none_or(|v| flag(v.as_bytes())),
+            upload_tmp_dir: text("upload_tmp_dir").filter(|d| !d.is_empty()).map(|d| PathBuf::from(String::from_utf8_lossy(d.as_bytes()).into_owned())),
+            variables_order: text("variables_order").map_or_else(|| b"EGPCS".to_vec(), |v| v.as_bytes().to_vec()),
+            request_order: text("request_order").filter(|o| !o.is_empty()).map(|o| o.as_bytes().to_vec()),
+        }
+    }
+}
+
+/// An ini flag: `1`, `On`, `true`, `yes`.
+pub fn flag(text: &[u8]) -> bool {
+    let t = String::from_utf8_lossy(text).trim().to_ascii_lowercase();
+    matches!(t.as_str(), "on" | "true" | "yes") || t.parse::<i64>().is_ok_and(|n| n != 0)
+}
+
+/// Something PHP reports while it parses a body: how depends on what is
+/// parsing it, the start of the request or request_parse_body().
+pub enum Said {
+    /// A warning at startup, an exception from the function
+    /// (EMIT_WARNING_OR_ERROR).
+    Refused(String),
+    /// A warning of the function running (php_error_docref).
+    Warned(String),
+    /// The same, which startup's reader gives without its name.
+    Unread(String),
+    /// A warning that names no function (sapi_error).
+    Plain(String),
+}
+
+impl Said {
+    /// As the start of a request reports it.
+    fn at_startup(self) -> String {
+        match self {
+            Said::Refused(m) | Said::Warned(m) => format!("{STARTUP}{m}"),
+            Said::Unread(m) | Said::Plain(m) => m,
+        }
+    }
 }
 
 /// What parsing a request's input gives.
@@ -36,8 +95,10 @@ pub struct Parsed {
     pub cookie: PhpArray,
     pub files: PhpArray,
     pub request: PhpArray,
-    /// Warnings PHP raises while parsing (at request startup), complete.
-    pub warnings: Vec<String>,
+    /// What PHP reports while parsing.
+    said: Vec<Said>,
+    /// What became of the body.
+    pub took: Took,
     /// The temporary files made for uploads.
     pub uploads: Vec<PathBuf>,
 }
@@ -53,10 +114,17 @@ pub struct Input<'a> {
 
 const STARTUP: &str = "PHP Request Startup: ";
 
-/// Report a limit of [`input`] passed while the request starts.
-fn say(over: Over, limits: &Limits, warnings: &mut Vec<String>) {
+impl Parsed {
+    /// The warnings of a request's start, complete.
+    pub fn take_warnings(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.said).into_iter().map(Said::at_startup).collect()
+    }
+}
+
+/// Report a limit of [`input`] passed.
+fn say(over: Over, limits: &Limits, said: &mut Vec<Said>) {
     if matches!(over, Over::Variables(_)) || !limits.display_errors {
-        warnings.push(format!("{STARTUP}{over}"));
+        said.push(Said::Warned(over.to_string()));
     }
 }
 
@@ -64,13 +132,13 @@ fn say(over: Over, limits: &Limits, warnings: &mut Vec<String>) {
 pub fn parse(input: &Input, limits: &Limits) -> Parsed {
     let mut out = Parsed::default();
     if let Some(query) = input.query.filter(|q| !q.is_empty()) {
-        treat_data(&mut out.get, query, &limits.separators, false, limits.input, &mut |o| say(o, limits, &mut out.warnings));
+        treat_data(&mut out.get, query, &limits.separators, false, limits.input, &mut |o| say(o, limits, &mut out.said));
     }
-    if input.method == "POST" && let Some(ct) = input.content_type {
-        post(input, ct, limits, &mut out);
+    if limits.reads_post && input.method == "POST" && let Some(ct) = input.content_type {
+        post(&Sent { unread: input.body, read: b"", length: input.body.len(), content_type: ct, post: true }, limits, &mut out);
     }
     if let Some(cookie) = input.cookie.filter(|c| !c.is_empty()) {
-        treat_data(&mut out.cookie, cookie, b";", true, limits.input, &mut |o| say(o, limits, &mut out.warnings));
+        treat_data(&mut out.cookie, cookie, b";", true, limits.input, &mut |o| say(o, limits, &mut out.said));
     }
     let order = limits.request_order.as_deref().unwrap_or(&limits.variables_order);
     let mut seen = [false; 3];
@@ -101,42 +169,71 @@ fn autoglobal_merge(dest: &mut PhpArray, src: &PhpArray) {
     }
 }
 
-/// POST: urlencoded or multipart; anything else is left for php://input.
-fn post(input: &Input, content_type: &[u8], limits: &Limits, out: &mut Parsed) {
-    // The type ends at the first of ";, ".
+/// The type a Content-Type names, up to the first of ";, ".
+fn kind_of(content_type: &[u8]) -> Vec<u8> {
     let end = content_type.iter().position(|c| matches!(c, b';' | b',' | b' ')).unwrap_or(content_type.len());
-    let kind = content_type[..end].to_ascii_lowercase();
-    let too_big = limits.post_max_size > 0 && input.body.len() as i64 > limits.post_max_size;
-    match kind.as_slice() {
+    content_type[..end].to_ascii_lowercase()
+}
+
+/// A body to parse.
+struct Sent<'a> {
+    /// What of it nobody read yet.
+    unread: &'a [u8],
+    /// What php://input has of it already.
+    read: &'a [u8],
+    /// The Content-Length.
+    length: usize,
+    content_type: &'a [u8],
+    /// It is a POST's.
+    post: bool,
+}
+
+/// sapi_read_standard_form_data(): the rest of the body, which php://input
+/// has from then on; None when it is past post_max_size, and stays unread.
+fn read_form<'a>(sent: &Sent<'a>, limits: &Limits, out: &mut Parsed) -> Option<&'a [u8]> {
+    if limits.post_max_size > 0 && sent.length as i64 > limits.post_max_size {
+        out.said.push(Said::Unread(format!("POST Content-Length of {} bytes exceeds the limit of {} bytes", sent.length, limits.post_max_size)));
+        return None;
+    }
+    out.took = Took::Kept;
+    Some(sent.unread)
+}
+
+/// A body: urlencoded or multipart; any other of a POST is read for
+/// php://input. False: the type is neither.
+fn post(sent: &Sent, limits: &Limits, out: &mut Parsed) -> bool {
+    match kind_of(sent.content_type).as_slice() {
         b"application/x-www-form-urlencoded" => {
-            if too_big {
-                out.warnings.push(format!(
-                    "POST Content-Length of {} bytes exceeds the limit of {} bytes",
-                    input.body.len(),
-                    limits.post_max_size
-                ));
-                return;
-            }
-            let mut count = 0;
-            for pair in input.body.split(|&c| c == b'&').filter(|p| !p.is_empty()) {
+            // (php_std_post_handler parses what php://input has.)
+            let body = read_form(sent, limits, out).unwrap_or(sent.read);
+            let mut count = 0u64;
+            for pair in body.split(|&c| c == b'&').filter(|p| !p.is_empty()) {
                 let (name, value) = match pair.iter().position(|&c| c == b'=') {
                     Some(e) => (&pair[..e], url_decode(&pair[e + 1..], false)),
                     None => (pair, Vec::new()),
                 };
-                count += 1;
-                if count > limits.input.variables {
-                    say(Over::Variables(limits.input.variables), limits, &mut out.warnings);
-                    break;
-                }
                 let name = url_decode(name, false);
                 if let Err(o) = register_variable(&mut out.post, &name, Value::str(PhpStr::new(value)), false, limits.input.nesting) {
-                    say(o, limits, &mut out.warnings);
+                    say(o, limits, &mut out.said);
+                }
+                // (add_post_vars counts a variable once it has added it:
+                // one more than the limit is there.)
+                count += 1;
+                if count > limits.input.variables as u64 {
+                    say(Over::Variables(limits.input.variables), limits, &mut out.said);
+                    break;
                 }
             }
         }
-        b"multipart/form-data" => multipart(input.body, content_type, limits, too_big, out),
-        _ => {}
+        b"multipart/form-data" => multipart(sent, limits, out),
+        _ => {
+            if sent.post {
+                read_form(sent, limits, out);
+            }
+            return false;
+        }
     }
+    true
 }
 
 // ---- multipart/form-data -------------------------------------------------
@@ -253,11 +350,11 @@ struct Uploads {
 }
 
 impl Uploads {
-    fn register(&self, dest: &mut PhpArray, name: &[u8], value: Value, override_protection: bool, limits: &Limits, warnings: &mut Vec<String>) {
+    fn register(&self, dest: &mut PhpArray, name: &[u8], value: Value, override_protection: bool, limits: &Limits, said: &mut Vec<Said>) {
         if (override_protection || !self.protected.contains(&normalize_protected(name)))
             && let Err(o) = register_variable(dest, name, value, false, limits.input.nesting)
         {
-            say(o, limits, warnings);
+            say(o, limits, said);
         }
     }
 }
@@ -336,26 +433,28 @@ const UPLOAD_ERR_CANT_WRITE: i64 = 7;
 
 /// rfc1867_post_handler(): the form fields into $_POST, the uploads into
 /// $_FILES (each in a temporary file).
-fn multipart(body: &[u8], content_type: &[u8], limits: &Limits, too_big: bool, out: &mut Parsed) {
-    let warn_startup = |out: &mut Parsed, m: &str| out.warnings.push(format!("{STARTUP}{m}"));
-    if too_big {
-        warn_startup(out, &format!("POST Content-Length of {} bytes exceeds the limit of {} bytes", body.len(), limits.post_max_size));
+fn multipart(sent: &Sent, limits: &Limits, out: &mut Parsed) {
+    let refuse = |out: &mut Parsed, m: &str| out.said.push(Said::Refused(m.into()));
+    if limits.post_max_size > 0 && sent.length as i64 > limits.post_max_size {
+        refuse(out, &format!("POST Content-Length of {} bytes exceeds the limit of {} bytes", sent.length, limits.post_max_size));
         return;
     }
+    let body = sent.unread;
     let mut body_parts = limits.max_multipart_body_parts;
     if body_parts < 0 {
-        body_parts = limits.input.variables + limits.max_file_uploads;
+        body_parts = limits.input.variables.wrapping_add(limits.max_file_uploads);
     }
-    let body_parts_limit = body_parts;
+    // (PHP shows it as an int.)
+    let body_parts_limit = body_parts as i32;
     // The boundary.
-    let ct = content_type;
+    let ct = sent.content_type;
     let lower = ct.to_ascii_lowercase();
     let Some(at) = find(ct, b"boundary").or_else(|| find(&lower, b"boundary")) else {
-        warn_startup(out, "Missing boundary in multipart/form-data POST data");
+        refuse(out, "Missing boundary in multipart/form-data POST data");
         return;
     };
     let Some(eq) = ct[at..].iter().position(|&c| c == b'=') else {
-        warn_startup(out, "Missing boundary in multipart/form-data POST data");
+        refuse(out, "Missing boundary in multipart/form-data POST data");
         return;
     };
     let mut boundary = &ct[at + eq + 1..];
@@ -364,7 +463,7 @@ fn multipart(body: &[u8], content_type: &[u8], limits: &Limits, too_big: bool, o
         match boundary.iter().position(|&c| c == b'"') {
             Some(e) => boundary = &boundary[..e],
             None => {
-                warn_startup(out, "Invalid boundary in multipart/form-data POST data");
+                refuse(out, "Invalid boundary in multipart/form-data POST data");
                 return;
             }
         }
@@ -373,9 +472,10 @@ fn multipart(body: &[u8], content_type: &[u8], limits: &Limits, too_big: bool, o
     }
     let boundary = c_str(boundary);
     if boundary.len() > FILLUNIT - 4 {
-        out.warnings.push("Boundary too large in multipart/form-data POST data".into());
+        out.said.push(Said::Plain("Boundary too large in multipart/form-data POST data".into()));
         return;
     }
+    out.took = Took::Gone;
     let first_line = [b"--".as_slice(), boundary].concat();
     let next_boundary = [b"\n--".as_slice(), boundary].concat();
     let tmp_dir = limits.upload_tmp_dir.clone().unwrap_or_else(system_temp_dir);
@@ -438,9 +538,9 @@ fn multipart(body: &[u8], content_type: &[u8], limits: &Limits, too_big: bool, o
         }
         let header = |name: &str| headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name.as_bytes())).map(|(_, v)| v.clone());
         let Some(cd) = header("Content-Disposition") else { continue };
-        body_parts -= 1;
+        body_parts = body_parts.wrapping_sub(1);
         if body_parts < 0 {
-            warn_startup(out, &format!("Multipart body parts limit exceeded {body_parts_limit}. To increase the limit change max_multipart_body_parts in php.ini."));
+            refuse(out, &format!("Multipart body parts limit exceeded {body_parts_limit}. To increase the limit change max_multipart_body_parts in php.ini."));
             break;
         }
         // name= and filename=
@@ -482,10 +582,10 @@ fn multipart(body: &[u8], content_type: &[u8], limits: &Limits, too_big: bool, o
                 if !uploads.protected.contains(&normalize_protected(param))
                     && let Err(o) = register_variable(&mut out.post, param, text(data), false, limits.input.nesting)
                 {
-                    say(o, limits, &mut out.warnings);
+                    say(o, limits, &mut out.said);
                 }
             } else if count == limits.input.variables + 1 {
-                say(Over::Variables(limits.input.variables), limits, &mut out.warnings);
+                refuse(out, &Over::Variables(limits.input.variables).to_string());
             }
             if param.eq_ignore_ascii_case(b"MAX_FILE_SIZE") {
                 let t = String::from_utf8_lossy(data);
@@ -501,11 +601,11 @@ fn multipart(body: &[u8], content_type: &[u8], limits: &Limits, too_big: bool, o
             skip = true;
             if upload_cnt == 0 {
                 upload_cnt -= 1;
-                warn_startup(out, "Maximum number of allowable file uploads has been exceeded");
+                refuse(out, "Maximum number of allowable file uploads has been exceeded");
             }
         }
         if param.is_none() && filename.is_none() {
-            warn_startup(out, "File Upload Mime headers garbled");
+            refuse(out, "File Upload Mime headers garbled");
             break;
         }
         let param = param.unwrap_or_else(|| {
@@ -547,7 +647,7 @@ fn multipart(body: &[u8], content_type: &[u8], limits: &Limits, too_big: bool, o
             match temp_file(&tmp_dir) {
                 None => {
                     upload_cnt -= 1;
-                    warn_startup(out, "File upload error - unable to create a temporary file");
+                    refuse(out, "File upload error - unable to create a temporary file");
                     cancel = UPLOAD_ERR_NO_TMP_DIR;
                 }
                 Some((mut file, path)) => {
@@ -594,7 +694,7 @@ fn multipart(body: &[u8], content_type: &[u8], limits: &Limits, too_big: bool, o
             v
         };
         let files = &mut out.files;
-        let w = &mut out.warnings;
+        let w = &mut out.said;
         uploads.register(files, &field("name"), text(ap_basename(&filename)), false, limits, w);
         uploads.register(files, &field("full_path"), text(&filename), false, limits, w);
         let ctype = if cancel != 0 {
@@ -639,4 +739,104 @@ pub fn base64_decode(s: &[u8]) -> Option<Vec<u8>> {
         }
     }
     Some(out)
+}
+
+// ---- request_parse_body() ---------------------------------------------------
+
+/// The temporary files of a web request's uploads, as context state: those
+/// not moved go when the request ends.
+pub const UPLOADED: &str = "rfc1867_uploaded_files";
+
+pub static BUILTINS: &[Builtin] = &[Builtin { name: "request_parse_body", run: request_parse_body, by_ref: &[] }];
+
+pub static CLASSES: &[ClassSpec] =
+    &[ClassSpec { name: "RequestParseBodyException", parent: Some("Exception"), interfaces: &[], flags: 0, properties: &[], methods: &[], constants: &[], debug_info: None }];
+
+/// Set what `$options` gives, for this call (cache_request_parse_body_options).
+fn set_options(ctx: &mut dyn Ctx, options: &PhpArray, limits: &mut Limits) -> Result<(), Throw> {
+    for (key, value) in options.iter() {
+        let Key::Str(name) = &key else {
+            return Err(ctx.throw("ValueError", "Invalid integer key in $options argument".into()));
+        };
+        if name.is_empty() {
+            return Err(ctx.throw("ValueError", "Invalid empty string key in $options argument".into()));
+        }
+        let setting = match name.as_bytes().to_ascii_lowercase().as_slice() {
+            b"max_file_uploads" => &mut limits.max_file_uploads,
+            b"max_input_vars" => &mut limits.input.variables,
+            b"max_multipart_body_parts" => &mut limits.max_multipart_body_parts,
+            b"post_max_size" => &mut limits.post_max_size,
+            b"upload_max_filesize" => &mut limits.upload_max_filesize,
+            _ => return Err(ctx.throw("ValueError", format!("Invalid key \"{}\" in $options argument", String::from_utf8_lossy(name.as_bytes())))),
+        };
+        let value = value.deref();
+        *setting = match value.kind() {
+            Kind::Int => value.to_int(),
+            Kind::Str => {
+                let (n, warning) = p8_runtime::ini::read_quantity(value.as_str().expect("a string").as_bytes());
+                if let Some(warning) = warning {
+                    ctx.warn(&warning);
+                }
+                n
+            }
+            _ => {
+                let given = p8_runtime::args::value_name(&value).into_owned();
+                return Err(ctx.throw("ValueError", format!("Invalid {given} value in $options argument")));
+            }
+        };
+    }
+    Ok(())
+}
+
+/// request_parse_body(?array $options = null): array: the request's body
+/// as `[$post, $files]`, whatever its method.
+fn request_parse_body(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
+    const REFUSED: &str = "RequestParseBodyException";
+    let mut limits = Limits::of(ctx);
+    if let Some(options) = arg(args, 0).as_array() {
+        set_options(ctx, options, &mut limits)?;
+    }
+    let body = ctx.request_body();
+    let Some(content_type) = &body.content_type else {
+        return Err(ctx.throw(REFUSED, "Request does not provide a content type".into()));
+    };
+    let mut out = Parsed::default();
+    // (What php://input or an earlier parse took is not there again.)
+    let supported = body.parse(|unread, read| {
+        let supported = post(&Sent { unread, read, length: body.length, content_type, post: body.post }, &limits, &mut out);
+        (out.took, supported)
+    });
+    // (Kept until the request ends, with those of its start.)
+    if !out.uploads.is_empty() {
+        let kept = ctx.state(UPLOADED);
+        let mut all = std::mem::take(kept).into_array().map(std::rc::Rc::unwrap_or_clone).unwrap_or_default();
+        for path in &out.uploads {
+            let _ = all.push(text(path.to_string_lossy().as_bytes()));
+        }
+        *ctx.state(UPLOADED) = Value::array(all);
+    }
+    // Every refusal is an exception, each the previous one's of the next.
+    let mut refused: Option<Throw> = None;
+    let class = ctx.class_load(REFUSED.as_bytes())?;
+    for said in out.said {
+        match said {
+            Said::Refused(message) => {
+                let previous = match refused.take() {
+                    Some(Throw::Object(o)) => Value::object(o),
+                    _ => Value::NULL,
+                };
+                let Some(class) = &class else { return Err(ctx.throw("Error", message)) };
+                refused = Some(Throw::Object(ctx.new_instance(class, &mut [text(message.as_bytes()), Value::int(0), previous], true)?));
+            }
+            Said::Warned(message) | Said::Unread(message) => ctx.warn(&format!("request_parse_body(): {message}")),
+            Said::Plain(message) => ctx.warn(&message),
+        }
+    }
+    if !supported {
+        return Err(ctx.throw(REFUSED, format!("Content-Type \"{}\" is not supported", String::from_utf8_lossy(content_type))));
+    }
+    match refused {
+        Some(thrown) => Err(thrown),
+        None => Ok(Value::array(PhpArray::from_list(vec![Value::array(out.post), Value::array(out.files)]))),
+    }
 }

@@ -485,6 +485,11 @@ impl Context<'_> {
         self.ext_state.insert(key, value);
     }
 
+    /// The web request's body (see [`Ctx::request_body`]).
+    pub fn set_request_body(&mut self, body: Rc<p8_runtime::body::Body>) {
+        self.request_body = Some(body);
+    }
+
     /// The response being built so far.
     pub fn response(&self) -> &p8_runtime::ext::Response {
         &self.out.response
@@ -2889,11 +2894,10 @@ impl Context<'_> {
             Some(word) => word,
             None => {
                 let site = &clo.code.sites[method as usize];
-                let m = self.method_lookup(&target, Some(site.sym), site.display.as_bytes(), false)?;
+                let m = self.method_frame(&target, Some(site.sym), site.display.as_bytes())?;
                 match target.as_object() {
                     // (The site's full entry is the call's to leave,
-                    // `method_call_ops`: what PHP reports as the call is
-                    // made is reported there the first time.)
+                    // `method_call_ops`.)
                     Some(o) => self.callee_word(slot, o, &m),
                     None => 0,
                 }
@@ -5183,6 +5187,7 @@ impl Context<'_> {
                     properties: Vec::new(),
                     slots: p8_runtime::object::Slots::default(),
                     methods: p8_runtime::object::Methods::new(&self.isolate.names),
+                    deprecated_methods: Vec::new(),
                     constants: p8_runtime::object::Constants::default(),
                     statics: Default::default(),
                     property_order: Vec::new(),
@@ -5262,6 +5267,9 @@ impl Context<'_> {
         let Some(scope) = scope.filter(|_| name.as_bytes().first() != Some(&b'$')) else {
             return self.run_native(native, this, args);
         };
+        if !scope.deprecated_methods.is_empty() {
+            self.method_deprecated(scope, name)?;
+        }
         let method = Some((name.clone(), scope.name.clone(), this.cloned()));
         self.push_native("", method, args, false);
         let r = self.run_native(native, this, args);
@@ -6993,6 +7001,10 @@ impl Ctx for Context<'_> {
             self.header_callback_set = true;
         }
         self.ext_state.entry(key).or_insert(Value::NULL)
+    }
+
+    fn request_body(&self) -> Rc<p8_runtime::body::Body> {
+        self.request_body.clone().unwrap_or_default()
     }
 
     fn new_resource(&mut self, resource: p8_runtime::stream::Resource) -> Value {
