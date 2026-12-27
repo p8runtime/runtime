@@ -4658,9 +4658,52 @@ impl<'src> Compiler<'src> {
         }
         let (full, fallback) = self.ns_name(self.text(*name), &self.use_functions, true);
         let n = args.len();
-        let const_arg = |e: &Expr| self.literal(e).or_else(|| self.foldable(e).then(|| self.const_value(e).ok()).flatten());
+        // Parser-folded AST literal for defined() (Zend checks ZEND_AST_ZVAL
+        // without running zend_eval_const_expr, so only literals and literal
+        // string concats qualify; not -1, 1+2, __LINE__, true, or null).
+        fn defined_literal(this: &Compiler, e: &Expr) -> Option<Frozen> {
+            match e {
+                Expr::Integer { .. } | Expr::Float { .. } | Expr::String { .. } => this.literal(e),
+                Expr::Binary { left, op: BinaryOp::Concat, right, .. } => {
+                    let (Frozen::Str(a), Frozen::Str(b)) = (defined_literal(this, left)?, defined_literal(this, right)?) else { return None };
+                    let mut joined = a.as_bytes().to_vec();
+                    joined.extend_from_slice(b.as_bytes());
+                    Some(Frozen::Str(Text::from(joined.as_slice())))
+                }
+                _ => None,
+            }
+        }
+        // Full compile-time constant expression evaluation for sprintf/printf
+        // (matching zend_eval_const_expr, including ternary/coalesce/concats).
+        fn fold_const(this: &Compiler, e: &Expr) -> Option<Frozen> {
+            if let Ok(v) = this.const_value(e) {
+                return Some(v);
+            }
+            match e {
+                Expr::Ternary { condition, if_true, if_false, .. } => {
+                    let cond = fold_const(this, condition)?;
+                    if cond.to_value().to_bool() {
+                        match if_true {
+                            Some(t) => fold_const(this, t),
+                            None => Some(cond),
+                        }
+                    } else {
+                        fold_const(this, if_false)
+                    }
+                }
+                Expr::Binary { left, op: BinaryOp::Concat, right, .. } => {
+                    let (a, b) = (fold_const(this, left)?.to_value(), fold_const(this, right)?.to_value());
+                    let mut diags = Vec::new();
+                    match p8_runtime::ops::binary(BinOp::Concat, &a, &b, &mut diags) {
+                        Ok(v) if diags.is_empty() && v.is_str() => Some(Frozen::Str(Text::from(v.as_str()?.as_bytes()))),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
+        }
         let special_sprintf = || -> bool {
-            let Some(Frozen::Str(fmt)) = args.first().and_then(|a| const_arg(a.value)) else { return false };
+            let Some(Frozen::Str(fmt)) = args.first().and_then(|a| fold_const(self, a.value)) else { return false };
             let b = fmt.as_bytes();
             if b.len() >= 256 {
                 return false;
@@ -4688,8 +4731,7 @@ impl<'src> Compiler<'src> {
                 | b"count" | b"sizeof" | b"gettype" | b"is_numeric" | b"dechex" | b"strtolower" | b"strtoupper" | b"clone" => n == 1,
                 b"defined" => {
                     n == 1
-                        && !matches!(args[0].value, Expr::Boolean { .. } | Expr::Null { .. })
-                        && match const_arg(args[0].value) {
+                        && match defined_literal(self, args[0].value) {
                             Some(Frozen::Str(s)) => !s.as_bytes().iter().any(|&b| b == b'\\' || b == b':'),
                             Some(Frozen::Int(_) | Frozen::Float(_)) => true,
                             _ => false,
@@ -4697,7 +4739,7 @@ impl<'src> Compiler<'src> {
                 }
                 b"sprintf" => n >= 1 && special_sprintf(),
                 b"printf" => {
-                    (n == 1 && matches!(const_arg(args[0].value), Some(Frozen::Str(fmt)) if !fmt.as_bytes().contains(&b'%')))
+                    (n == 1 && matches!(fold_const(self, args[0].value), Some(Frozen::Str(fmt)) if !fmt.as_bytes().contains(&b'%')))
                         || (n >= 1 && special_sprintf())
                 }
                 b"func_num_args" | b"func_get_args" | b"get_called_class" => n == 0,
@@ -4799,7 +4841,7 @@ impl<'src> Compiler<'src> {
                     None
                 };
                 class = if self.is_word(c) { None } else { self.keep(f, c)? };
-                if !steps.is_empty() {
+                if !steps.is_empty() && !self.is_word(c) {
                     let cr = self.class_ref(f, read_class.as_ref().or(class.as_ref()).unwrap_or(c))?;
                     f.emit(Instr::rare(Rare::ResolveClass, 0, 0, 0, cr));
                 }

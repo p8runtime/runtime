@@ -180,9 +180,11 @@ fn the_compile_errors_of_a_coalesce_assignment_are_phps() {
         ("defined('A' . 'B')[0] ??= 1;", BUILTIN),
         ("sprintf('%s', 'a')[0] ??= 1;", BUILTIN),
         ("sprintf('%' . 's', 'a')[0] ??= 1;", BUILTIN),
+        ("sprintf(1 ? '%s' : '%d', 'a')[0] ??= 1;", BUILTIN),
         ("sprintf('%d', 1)[0] ??= 1;", BUILTIN),
         ("printf('hi')[0] ??= 1;", BUILTIN),
         ("printf('h' . 'i')[0] ??= 1;", BUILTIN),
+        ("printf(1 ? 'hi' : 'no')[0] ??= 1;", BUILTIN),
         ("printf('%s', 'a')[0] ??= 1;", BUILTIN),
         ("\"abc\"[0] ??= 1;", "Cannot use temporary expression in write context"),
     ] {

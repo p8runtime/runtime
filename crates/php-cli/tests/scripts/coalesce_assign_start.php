@@ -35,9 +35,10 @@ class SB { public static $a = []; public static $u = []; }
 $c = SA::class; echo ($c::$a[$c = SB::class] ??= 7), '|', json_encode(SB::$a), "\n";
 $c = SA::class; echo ($c::$u[$c = SB::class] ??= 7), '|', json_encode(SA::$u), '|', json_encode(SB::$u), "\n";
 // Non-specialized defined()/sprintf() forms still compile in write context.
-$x = 'MISSING'; @(\defined($x)[0] ??= 1); @(\defined('A::B')[0] ??= 1); @(\defined(true)[0] ??= 1); @(\defined(null)[0] ??= 1); echo (\sprintf('%x', 1)[0] ??= 'z'), "\n";
-// Class resolution happens before key evaluation (ZEND_FETCH_CLASS), while missing static prop fails after keys.
+$x = 'MISSING'; @(\defined($x)[0] ??= 1); @(\defined('A::B')[0] ??= 1); @(\defined(true)[0] ??= 1); @(\defined(null)[0] ??= 1); @(\defined(-1)[0] ??= 1); @(\defined(__LINE__)[0] ??= 1); @(\defined(1 + 2)[0] ??= 1); echo (\sprintf('%x', 1)[0] ??= 'z'), "\n";
+// Dynamic class resolution happens before key evaluation, while literal class names and missing static props resolve after keys.
 $c = null; $i = 0; try { $c::$a[$i++] ??= 7; } catch (\Error $e) { echo $e->getMessage(), '|'; } echo $i, "\n";
+$i = 0; try { Missing745::$a[$i++] ??= 7; } catch (\Error $e) { echo $e->getMessage(), '|'; } echo $i, "\n";
 $c = SA::class; $i = 0; try { $c::$missing[$i++] ??= 7; } catch (\Error $e) { echo $e->getMessage(), '|'; } echo $i, "\n";
 \spl_autoload_register(function ($cl) { echo "auto($cl) "; if ($cl === 'N\\Auto745') { eval('namespace N; class Auto745 { public static $a = []; }'); } });
 $c = 'N\\Auto745'; echo ($c::$a[print('key ')] ??= 7), "\n";
