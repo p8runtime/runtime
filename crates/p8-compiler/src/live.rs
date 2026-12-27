@@ -35,6 +35,9 @@ struct Ops {
     plain: u64,
     /// Left empty by it (moved out, consumed by a call, freed).
     clean: u64,
+    /// Written (maybe with a counted value) when it jumps, and left as it
+    /// was when it does not.
+    jumped: u64,
     /// Goes on to the next instruction.
     falls: bool,
     /// A jump's target (`NO_TARGET`: none).
@@ -202,11 +205,11 @@ impl Frame<'_> {
             | JumpNotIdentical { a, b: y, .. } => u!(a, y),
             Jump { .. } | ReturnNull | ArgDefault { .. } | DeclareClass { .. } | DeclareFunction { .. } => {}
             JumpIf { cond, .. } | JumpIfNot { cond, .. } => u!(cond),
-            // dst is written only when the jump is taken (`empty()` reads
-            // the null it held before when it is not).
+            // (`empty()` reads the null dst held before when it does not
+            // jump: live on that way only.)
             JumpIfSet { src, dst, .. } => {
-                u!(src, dst);
-                w!(dst);
+                u!(src);
+                o.jumped |= b(dst);
             }
             NewArray { dst, .. } => def!(dst),
             ArrayPush { arr, val, take } => {
@@ -616,7 +619,7 @@ pub(crate) fn free_temps(
         for (pc, o) in s.ops.iter().enumerate().rev() {
             let mut out = if o.falls { s.live[pc + 1] } else { 0 };
             if o.target != NO_TARGET {
-                out |= s.live[o.target as usize];
+                out |= s.live[o.target as usize] & !o.jumped;
             }
             // What a handler's code needs is live wherever it may be
             // entered from (the instruction may throw before it writes
@@ -687,9 +690,10 @@ pub(crate) fn free_temps(
                 merge(pc + 1, out);
             }
             if o.target != NO_TARGET {
-                merge(o.target as usize, out);
+                merge(o.target as usize, out | o.jumped);
             }
             // An exception may leave it anywhere between its start and its end.
+            let out = out | o.jumped;
             if has_handlers && e | out != 0 {
                 for h in handlers.iter().filter(|h| h.start as usize <= pc && pc < h.end as usize) {
                     merge(h.target as usize, e | out);
