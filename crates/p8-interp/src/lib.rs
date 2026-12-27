@@ -6584,6 +6584,7 @@ impl Ctx for Context<'_> {
                 let t = text.as_bytes().to_ascii_lowercase();
                 self.display_errors = !matches!(t.as_slice(), b"" | b"0" | b"off" | b"no" | b"false" | b"stderr");
             }
+            b"open_basedir" => self.open_basedir_active = !text.is_empty(),
             b"memory_limit" => {
                 if let Some(limit) = &self.frames.limit {
                     limit.bytes.set(limit_bytes(text.as_bytes()));
@@ -7147,6 +7148,14 @@ impl Ctx for Context<'_> {
 
     fn ext_data(&mut self, key: &'static str) -> &mut Option<Box<dyn std::any::Any>> {
         self.ext_data.entry(key).or_default()
+    }
+
+    fn ext_data_ref(&self, key: &'static str) -> Option<&dyn std::any::Any> {
+        self.ext_data.get(key).and_then(Option::as_deref)
+    }
+
+    fn ext_data_mut(&mut self, key: &'static str) -> Option<&mut dyn std::any::Any> {
+        self.ext_data.get_mut(key).and_then(Option::as_deref_mut)
     }
 
     fn global_cell(&mut self, name: &[u8]) -> Rc<RefCell<Value>> {

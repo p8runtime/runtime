@@ -349,6 +349,16 @@ pub trait Ctx {
     /// Typed state an extension keeps for the request (dropped with it):
     /// the slot for `key`, empty until the extension fills it.
     fn ext_data(&mut self, key: &'static str) -> &mut Option<Box<dyn std::any::Any>>;
+    /// Non-mutating read of `ext_data(key)`: returns `None` without allocating
+    /// the backing map when `key` has not been set in this request.
+    fn ext_data_ref(&self, _key: &'static str) -> Option<&dyn std::any::Any> {
+        None
+    }
+    /// Non-inserting mutable read of `ext_data(key)`: returns `None` without
+    /// allocating the backing map when `key` has not been set in this request.
+    fn ext_data_mut(&mut self, _key: &'static str) -> Option<&mut dyn std::any::Any> {
+        None
+    }
     /// The cell of global variable `name`, made (null) when the global is
     /// not set: what a reference to the global shares (for a builtin
     /// marked as reentering: the registers are lent to the context then).

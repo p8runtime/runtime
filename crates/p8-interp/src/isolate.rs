@@ -251,6 +251,13 @@ pub struct Isolate {
     /// Backing storage for `Context::const_sites`, cleared between requests
     /// with capacity reused.
     pub(crate) const_sites: Vec<Value>,
+    /// Reusable folder-cache table (entries cleared at every request end so
+    /// directories are re-verified per request; bucket capacity is reused).
+    pub(crate) folders: crate::folders::Folders,
+    /// Reusable `Context::included` set (cleared between requests, capped).
+    pub(crate) included: p8_runtime::fast::HashSet<std::path::PathBuf>,
+    /// Reusable `Context::included_order` list (cleared between requests, capped).
+    pub(crate) included_order: Vec<String>,
 }
 
 /// The names of classes the engine makes objects of itself (a closure, a
@@ -298,6 +305,9 @@ impl Isolate {
             native: None,
             kept: Default::default(),
             const_sites: Vec::new(),
+            folders: crate::folders::Folders::default(),
+            included: p8_runtime::fast::HashSet::default(),
+            included_order: Vec::new(),
             registry,
         }
     }
@@ -442,6 +452,10 @@ impl Isolate {
         let user_call_twins = user_calls.map(|i| self.registry.twin(i).unwrap_or(usize::MAX));
         let closures = self.kept.take_closures(&self.unbuilt);
         let const_sites = std::mem::take(&mut self.const_sites);
+        let folders = std::mem::take(&mut self.folders);
+        let included = std::mem::take(&mut self.included);
+        let included_order = std::mem::take(&mut self.included_order);
+        let open_basedir_active = default(b"open_basedir").is_some_and(|v| !v.is_empty());
         Context {
             stop,
             isolate: self,
@@ -462,6 +476,7 @@ impl Isolate {
             ini: HashMap::default(),
             error_level: E_DEFAULT,
             display_errors: true,
+            open_basedir_active,
             pc: 0,
             classes,
             failed_call: None,
@@ -474,9 +489,9 @@ impl Isolate {
             linking: Vec::new(),
             binding_file: None,
             loader: None,
-            included: p8_runtime::fast::HashSet::default(),
-            included_order: Vec::new(),
-            folders: crate::folders::Folders::default(),
+            included,
+            included_order,
+            folders,
             ids,
             native_class: None,
             ext_state: HashMap::default(),
@@ -583,6 +598,9 @@ pub struct Context<'i> {
     pub(crate) error_level: i64,
     /// display_errors: whether diagnostics are shown at all.
     pub(crate) display_errors: bool,
+    /// Whether `open_basedir` is currently non-empty (kept beside `ini` for
+    /// the include fast path).
+    pub(crate) open_basedir_active: bool,
     /// The running frame's pc (Frame.pc is written when it calls out).
     pub(crate) pc: usize,
     /// Linked classes by (lowercase) name.
@@ -807,6 +825,16 @@ impl Drop for Context<'_> {
         self.const_sites.clear();
         if self.const_sites.capacity() <= KEPT_REGS {
             self.isolate.const_sites = std::mem::take(&mut self.const_sites);
+        }
+        self.folders.reset_for_reuse();
+        self.isolate.folders = std::mem::take(&mut self.folders);
+        self.included.clear();
+        if self.included.capacity() <= 2048 {
+            self.isolate.included = std::mem::take(&mut self.included);
+        }
+        self.included_order.clear();
+        if self.included_order.capacity() <= 2048 {
+            self.isolate.included_order = std::mem::take(&mut self.included_order);
         }
         if self.isolate.kept.keep {
             let closures = std::mem::take(&mut self.closures);

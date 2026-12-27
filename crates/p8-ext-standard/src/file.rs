@@ -1314,6 +1314,7 @@ fn chmod(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
         return Ok(done);
     }
     user_stream::clear_stat_cache(ctx);
+    ctx.folders_changed(false);
     let mode = arg(args, 1).to_int() as u32;
     let r = p8_runtime::os::set_mode(at(ctx, &p), mode);
     Ok(match r {

@@ -1314,6 +1314,46 @@ fn an_edit_right_after_a_request_is_seen() {
     }
 }
 
+/// Same-second same-size in-place edits of an *included* absolute file
+/// (`require __DIR__ . '/lib.php'`) on 1 worker are seen immediately.
+#[test]
+fn an_included_file_edited_right_after_a_request_is_seen() {
+    let lib = |n: usize| format!("<?php return {n};");
+    let dir = site("included_edited_at_once", &[("index.php", "<?php echo require __DIR__ . '/lib.php';"), ("lib.php", &lib(1000))]);
+    let serve = Serve::start_with(&dir, &["--workers", "1"]);
+    for n in 1001..1101 {
+        std::fs::write(dir.join("lib.php"), lib(n)).expect("edit");
+        assert_eq!(fetch(serve.port, "/").1, n.to_string());
+    }
+}
+
+/// `--package-check trust` serves packaged files from the package without
+/// re-reading while still detecting immediate edits to unpackaged files.
+#[test]
+fn trust_package_keeps_packaged_and_sees_unpackaged_edits() {
+    let dir = site(
+        "trust_mixed",
+        &[
+            ("index.php", "<?php echo (require __DIR__ . '/pkg.php'), ':', (require __DIR__ . '/dyn.php');"),
+            ("pkg.php", "<?php return 'pkg1';"),
+        ],
+    );
+    let out = run(env!("CARGO_BIN_EXE_p8"), &["compile", dir.to_str().expect("utf-8")]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    std::fs::write(dir.join("dyn.php"), "<?php return 'dyn1';").expect("write dyn");
+
+    let serve = Serve::start_with(&dir, &["--workers", "1", "--package-check", "trust"]);
+    assert_eq!(fetch(serve.port, "/").1, "pkg1:dyn1");
+
+    // Edit both in place: packaged file stays pkg1 under trust; unpackaged file sees dyn2 immediately.
+    std::fs::write(dir.join("pkg.php"), "<?php return 'pkg2';").expect("edit pkg");
+    std::fs::write(dir.join("dyn.php"), "<?php return 'dyn2';").expect("edit dyn");
+    assert_eq!(fetch(serve.port, "/").1, "pkg1:dyn2");
+
+    std::fs::write(dir.join("dyn.php"), "<?php return 'dyn3';").expect("edit dyn");
+    assert_eq!(fetch(serve.port, "/").1, "pkg1:dyn3");
+}
+
 /// A deploy: the link a site is reached through is switched to another
 /// folder, whose files have the size and the times of the old ones.
 #[cfg(unix)]
