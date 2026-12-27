@@ -206,7 +206,8 @@ pub struct Stream {
     /// stream_set_blocking(false): a read does not wait (sockets, pipes).
     pub nonblocking: bool,
     /// stream_set_chunk_size(): what it was set to (8192 to begin with);
-    /// reads take what they ask for, so it is only reported back.
+    /// reads take what they ask for, so it is only reported back (but for
+    /// php://input, whose reads others notice).
     pub chunk_size: i64,
 }
 
@@ -280,7 +281,7 @@ impl Stream {
                 out
             }
             Target::Input(input) => {
-                let (out, ended) = input.read(self.pos, n);
+                let (out, ended) = input.read(self.pos, n, usize::try_from(self.chunk_size).unwrap_or(usize::MAX));
                 self.pos += out.len();
                 self.eof |= ended;
                 out
@@ -402,8 +403,10 @@ impl Stream {
             if self.buffer.len() >= max {
                 return Some(self.buffer.drain(..max).collect());
             }
-            let more = self.fill(8192);
-            if more.len() < 8192 && self.short_read_is_end() {
+            // (php://input: what was read ahead goes first.)
+            let want = if let Target::Input(input) = &self.target { input.ahead(self.pos).max(1) } else { 8192 };
+            let more = self.fill(want);
+            if more.len() < want && self.short_read_is_end() {
                 self.eof = true;
             }
             if more.is_empty() {

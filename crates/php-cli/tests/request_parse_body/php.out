@@ -164,8 +164,40 @@ RequestParseBodyException: Multipart body parts limit exceeded 999. To increase 
 [{"a":{"k":"one"},"b":"two"},{"f":{"name":"n.txt","full_path":"n.txt","type":"","tmp_name":"","error":1,"size":0}}]
 == PUT multipart/form-data; boundary=XX do=parse&opts={"post_max_size":10}
 RequestParseBodyException: POST Content-Length of 226 bytes exceeds the limit of 10 bytes
+== PUT application/x-www-form-urlencoded do=open,mix,parse&body=line
+"\n"
+[{"z":"2"},[]]
+== PUT application/x-www-form-urlencoded do=open,line,more,parse&body=line
+4 at 4
+8191 at 8195 0
+[[],[]]
+== PUT application/x-www-form-urlencoded do=open,four,some,parse,input
+8192
+"x=1"
+[[],[]]
+""
+== PUT application/x-www-form-urlencoded do=open,four,more,more,more,parse
+8192
+4 at 4 0
+4 at 8 0
+4 at 12 0
+[{"]":"3 4","z":{"1":"&"}},[]]
+== PUT application/x-www-form-urlencoded do=open,more,four,more,parse&body=20000
+8192 at 8192 0
+8192
+8192 at 16384 0
+[{"3612 bytes":"","z":"2"},[]]
+== PUT application/x-www-form-urlencoded do=open,one,line,parse&body=line
+8192
+4 at 4
+[{"8189 bytes":"2"},[]]
+== PUT application/x-www-form-urlencoded do=open,one,more,more,parse&body=20000
+8192
+20000 at 20000 0
+0 eof at 20000 0
+[[],[]]
 == PUT multipart/form-data; boundary=XX do=move
-[true,false,"file data","644"]
+[true,false,"file data"]
 == GET text/plain do=last
 true
 == PUT multipart/form-data; boundary=XX do=fatal
@@ -180,10 +212,10 @@ false
 "010" 8
 "0x10" 16
 "1.5M" <br />
-<b>Warning</b>:  Invalid quantity "1.5M", interpreting as "1M" for backwards compatibility in <b>PAGE</b> on line <b>28</b><br />
+<b>Warning</b>:  Invalid quantity "1.5M", interpreting as "1M" for backwards compatibility in <b>PAGE</b> on line <b>34</b><br />
 1048576
 "9223372036854775808" <br />
-<b>Warning</b>:  Invalid quantity "9223372036854775808": value is out of range, using overflow result for backwards compatibility in <b>PAGE</b> on line <b>28</b><br />
+<b>Warning</b>:  Invalid quantity "9223372036854775808": value is out of range, using overflow result for backwards compatibility in <b>PAGE</b> on line <b>34</b><br />
 -9223372036854775808
 "-1" -1
 "" 0
@@ -192,16 +224,16 @@ false
 "0b11" 3
 "0o17" 15
 "1x" <br />
-<b>Warning</b>:  Invalid quantity "1x": unknown multiplier "x", interpreting as "1" for backwards compatibility in <b>PAGE</b> on line <b>28</b><br />
+<b>Warning</b>:  Invalid quantity "1x": unknown multiplier "x", interpreting as "1" for backwards compatibility in <b>PAGE</b> on line <b>34</b><br />
 1
 "M" <br />
-<b>Warning</b>:  Invalid quantity "M": no valid leading digits, interpreting as "0" for backwards compatibility in <b>PAGE</b> on line <b>28</b><br />
+<b>Warning</b>:  Invalid quantity "M": no valid leading digits, interpreting as "0" for backwards compatibility in <b>PAGE</b> on line <b>34</b><br />
 0
 "0z1" <br />
-<b>Warning</b>:  Invalid prefix "0z", interpreting as "0" for backwards compatibility in <b>PAGE</b> on line <b>28</b><br />
+<b>Warning</b>:  Invalid prefix "0z", interpreting as "0" for backwards compatibility in <b>PAGE</b> on line <b>34</b><br />
 0
 "8589934592G" <br />
-<b>Warning</b>:  Invalid quantity "8589934592G": value is out of range, using overflow result for backwards compatibility in <b>PAGE</b> on line <b>28</b><br />
+<b>Warning</b>:  Invalid quantity "8589934592G": value is out of range, using overflow result for backwards compatibility in <b>PAGE</b> on line <b>34</b><br />
 -9223372036854775808
 === enable_post_data_reading=0
 == POST application/x-www-form-urlencoded do=globals,parse,input
@@ -220,3 +252,38 @@ RequestParseBodyException: Content-Type "application/json" is not supported
 [[],[]]
 [{"a":{"k":"one"},"b":"two"},{"f":{"name":"n.txt","full_path":"n.txt","type":"text\/plain","tmp_name":"file data","error":0,"size":9}}]
 ""
+=== router.php
+== PUT application/x-www-form-urlencoded do=parse,input
+[{"x":"1","y":["2","3 4"],"z":{"1":"&"}},[]]
+"x=1&y[]=2&y[]=3+4&z%5B1%5D=%26"
+== PUT application/x-www-form-urlencoded do=parse,input&router=parse
+[[],[]]
+""
+== PUT application/x-www-form-urlencoded do=parse,input&router=some
+[[],[]]
+""
+== PUT application/x-www-form-urlencoded do=parse,input&router=some&body=20000
+[{"11804 bytes":"","z":"2"},[]]
+"11808 bytes"
+== POST application/x-www-form-urlencoded do=globals,input,parse&router=post
+[{"x":"from the router","y":["2","3 4"],"z":{"1":"&"}},[]]
+"x=1&y[]=2&y[]=3+4&z%5B1%5D=%26"
+[[],[]]
+== PUT multipart/form-data; boundary=XX do=parse,input&router=parse
+[[],[]]
+""
+== POST multipart/form-data; boundary=XX do=globals,up
+[{"a":{"k":"one"},"b":"two"},["f"]]
+[0,true,true,true,"file data"]
+== POST multipart/form-data; boundary=XX do=note
+true
+== GET text/plain do=last
+false
+== PUT multipart/form-data; boundary=XX do=last&router=upload
+true
+== GET text/plain do=last
+false
+== POST multipart/form-data; boundary=XX router=note&to=plain.txt
+plain
+== GET text/plain do=last
+false

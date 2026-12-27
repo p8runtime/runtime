@@ -486,8 +486,8 @@ impl Context<'_> {
     }
 
     /// The web request's body (see [`Ctx::request_body`]).
-    pub fn set_request_body(&mut self, body: p8_runtime::body::Body) {
-        self.request_body = Some(Rc::new(body));
+    pub fn set_request_body(&mut self, body: Rc<p8_runtime::body::Body>) {
+        self.request_body = Some(body);
     }
 
     /// The response being built so far.

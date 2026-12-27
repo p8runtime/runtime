@@ -1045,24 +1045,6 @@ fn is_uploaded_file(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Thro
     Ok(Value::bool(is_upload(ctx, &str_arg(args, 0))))
 }
 
-/// The permissions a new file gets (0666 less the process's umask, which
-/// only making one tells): of one made beside `path` and removed.
-#[cfg(unix)]
-fn new_file_mode(path: &std::path::Path) -> Option<u32> {
-    use std::os::unix::fs::PermissionsExt;
-    let mut beside = path.as_os_str().to_owned();
-    beside.push(".mode");
-    let file = std::fs::File::create_new(&beside).ok()?;
-    let mode = file.metadata().ok().map(|m| m.permissions().mode() & 0o777);
-    let _ = std::fs::remove_file(&beside);
-    mode
-}
-
-#[cfg(not(unix))]
-fn new_file_mode(_path: &std::path::Path) -> Option<u32> {
-    None
-}
-
 /// move_uploaded_file(string $from, string $to): an upload moves, anything
 /// else does not.
 fn move_uploaded_file(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Throw> {
@@ -1072,13 +1054,7 @@ fn move_uploaded_file(ctx: &mut dyn Ctx, args: &mut [Value]) -> Result<Value, Th
     }
     let (from_text, to_text) = (text(&from), text(&to));
     let (from_os, to_os) = (at(ctx, &from_text), at(ctx, &to_text));
-    // (An upload is its owner's alone; moved, it is as any new file.)
-    let mode = new_file_mode(&from_os);
-    let renamed = std::fs::rename(&from_os, &to_os).is_ok();
-    if renamed && let Some(mode) = mode && let Err(e) = p8_runtime::os::set_mode(&to_os, mode) {
-        ctx.warn(&format!("move_uploaded_file(): {}", os_error(&e)));
-    }
-    let moved = renamed || std::fs::copy(&from_os, &to_os).is_ok() && std::fs::remove_file(&from_os).is_ok();
+    let moved = std::fs::rename(&from_os, &to_os).is_ok() || std::fs::copy(&from_os, &to_os).is_ok() && std::fs::remove_file(&from_os).is_ok();
     if !moved {
         ctx.warn(&format!("move_uploaded_file(): Unable to move \"{from_text}\" to \"{to_text}\""));
         return Ok(Value::FALSE);

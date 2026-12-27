@@ -831,11 +831,14 @@ pub struct Context<'i> {
 impl Drop for Context<'_> {
     fn drop(&mut self) {
         // The uploads' temporary files, those the script did not move.
-        if let Some(kept) = Ctx::state(&mut self.inner, p8_ext_standard::request::UPLOADED).as_array() {
-            for path in kept.values().filter_map(Value::to_php_string) {
-                let _ = std::fs::remove_file(String::from_utf8_lossy(path.as_bytes()).as_ref());
-            }
-        }
+        remove_uploads(Ctx::state(&mut self.inner, p8_ext_standard::request::UPLOADED));
+    }
+}
+
+/// Delete the files a request's state lists as its uploads.
+fn remove_uploads(uploads: &Value) {
+    for path in uploads.as_array().into_iter().flat_map(|a| a.values()).filter_map(Value::to_php_string) {
+        let _ = std::fs::remove_file(String::from_utf8_lossy(path.as_bytes()).as_ref());
     }
 }
 
@@ -886,7 +889,11 @@ impl Context<'_> {
         let limits = Limits::of(&self.inner);
         let header = |name: &str| request.headers.iter().find(|(k, _)| k == name.as_bytes()).map(|(_, v)| v.as_slice());
         let content_type = header("content-type");
-        let mut parsed = request::parse(&Input { method: &request.method, query: request.query.as_deref(), cookie: header("cookie"), content_type, body: &request.body }, &limits);
+        // (A router that declined the request had it parsed, once.)
+        let mut parsed = match &carried {
+            Some(_) => request::Parsed::default(),
+            None => request::parse(&Input { method: &request.method, query: request.query.as_deref(), cookie: header("cookie"), content_type, body: &request.body }, &limits),
+        };
         self.warnings = parsed.take_warnings();
 
         // $_SERVER: the host's variables, the authentication ones, the time, argv.
@@ -928,19 +935,27 @@ impl Context<'_> {
             server.insert(Key::Str(PhpStr::from("argc")), Value::int(argc));
         }
         let mut globals = p8_interp::RequestGlobals { server, get: parsed.get, post: parsed.post, cookie: parsed.cookie, files: parsed.files, request: parsed.request };
-        // A router that declined the request left its arrays as they were.
-        if let Some(Carried(old)) = carried {
-            globals = old;
-        }
-
-        self.inner.set_request_body(p8_runtime::body::Body::new(content_type.map(<[u8]>::to_vec), request.method == "POST", &request.body, parsed.took));
+        // The body and the uploads: this request's, or as a router that
+        // declined it left them, with its arrays.
+        let (body, uploads) = match carried {
+            Some(mut left) => {
+                if let Some(old) = left.globals.take() {
+                    globals = old;
+                }
+                (Rc::clone(&left.body), std::mem::replace(&mut left.uploads, Value::NULL))
+            }
+            None => (
+                Rc::new(p8_runtime::body::Body::new(content_type.map(<[u8]>::to_vec), request.method == "POST", &request.body, parsed.took)),
+                Value::array(PhpArray::from_list(parsed.uploads.iter().map(|p| Value::str(PhpStr::from(p.to_string_lossy().as_ref()))).collect())),
+            ),
+        };
+        self.inner.set_request_body(body);
+        self.inner.set_state(request::UPLOADED, uploads);
         let mut headers = PhpArray::new();
         for (name, value) in &request.headers_original {
             headers.insert(Key::from_string(PhpStr::from(name.as_slice())), Value::str(PhpStr::from(value.as_slice())));
         }
         self.inner.set_state(p8_ext_standard::server::REQUEST_HEADERS, Value::array(headers));
-        let uploaded: Vec<Value> = parsed.uploads.iter().map(|p| Value::str(PhpStr::from(p.to_string_lossy().as_ref()))).collect();
-        self.inner.set_state(request::UPLOADED, Value::array(PhpArray::from_list(uploaded)));
 
         let mut headers = Vec::new();
         if ini(&self.inner, "expose_php").is_none_or(|v| request::flag(v.as_bytes())) {
@@ -952,10 +967,13 @@ impl Context<'_> {
     }
 
     /// Whether the router script run ([`Context::run_router`]) returned
-    /// `false`, declining the request: the request arrays it left, for the
-    /// script that serves the request instead ([`Context::serve`]).
+    /// `false`, declining the request: the request arrays it left, the
+    /// uploads and what nobody read of the body, for the script that serves
+    /// the request instead ([`Context::serve`]).
     pub fn declined(&mut self) -> Option<Carried> {
-        self.inner.take_carry().map(Carried)
+        let globals = Some(self.inner.take_carry()?);
+        let uploads = std::mem::replace(Ctx::state(&mut self.inner, p8_ext_standard::request::UPLOADED), Value::NULL);
+        Some(Carried { globals, body: Ctx::request_body(&self.inner), uploads })
     }
 
     /// The last error that reached PHP's default handler: type, message,
@@ -1040,7 +1058,18 @@ pub struct Request {
     pub body: Vec<u8>,
 }
 
-/// What a router script that declined a request left of the request's
-/// variables: the script that serves the request then sees them as they
-/// were left ([`Context::serve`]).
-pub struct Carried(p8_interp::RequestGlobals);
+/// What a router script that declined a request left of the request: its
+/// variables, its body and its uploads. The script that serves the request
+/// then sees them as they were left ([`Context::serve`]); when none does,
+/// the uploads go with this.
+pub struct Carried {
+    globals: Option<p8_interp::RequestGlobals>,
+    body: Rc<p8_runtime::body::Body>,
+    uploads: Value,
+}
+
+impl Drop for Carried {
+    fn drop(&mut self) {
+        remove_uploads(&self.uploads);
+    }
+}
