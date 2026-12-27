@@ -5927,12 +5927,11 @@ impl<'src> Compiler<'src> {
                     _ => b"$",
                 };
                 if text.starts_with(b"$") {
-                    // `C::$m()`: resolve dynamic class before method expr,
+                    // `C::$m()`: resolve dynamic class before method expr (via
+                    // `ClassConst("class")` so it stays on the fast loop),
                     // validate static method before args, and preserve
                     // self/parent/static keywords for LSB forwarding.
-                    let class = self.resolved_class_ref(f, class_expr)?;
-                    let m = self.expr(f, method)?;
-                    f.emit(Instr::rare(Rare::CheckMethod, 0, m, 1, class));
+                    let mut class = self.class_ref(f, class_expr)?;
                     let keyword = match class_expr {
                         Expr::Variable { name, .. } if !self.text(*name).starts_with(b"$") => {
                             let low = self.text(*name).to_ascii_lowercase();
@@ -5949,6 +5948,13 @@ impl<'src> Compiler<'src> {
                                 f.constant(Frozen::Str(display))
                             }
                             _ => {
+                                if let ClassRef::Dynamic(r) = f.classes[class as usize]
+                                    && r >> KIND_SHIFT == CV
+                                {
+                                    let t = f.temp();
+                                    f.emit(Instr::Move { dst: t, src: r });
+                                    class = f.class_ref(ClassRef::Dynamic(t));
+                                }
                                 let dst = f.temp();
                                 let class_const = f.constant(Frozen::Str(Text::from("class")));
                                 f.emit(Instr::ClassConst { dst, class, name: class_const });
@@ -5956,6 +5962,8 @@ impl<'src> Compiler<'src> {
                             }
                         }
                     };
+                    let m = self.expr(f, method)?;
+                    f.emit(Instr::rare(Rare::CheckMethod, 0, m, 1, class));
                     return self.call_pair(f, name, m, args, hint, mark);
                 }
                 let class = self.class_ref(f, class_expr)?;
