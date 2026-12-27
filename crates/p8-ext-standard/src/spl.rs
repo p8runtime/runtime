@@ -1112,7 +1112,16 @@ fn spl_restore_members(ctx: &mut dyn Ctx, o: &Object, own: &[u8], members: &PhpA
         };
         let v = p8_runtime::array::dup(v);
         match spl_member_slot(ctx, o, own, &raw)? {
-            Some(i) => crate::serial::set_slot(ctx, o, i, v)?,
+            Some(i) => {
+                let p = &o.class.properties[i];
+                if p.hooks & p8_runtime::object::HOOK_VIRTUAL != 0 {
+                    return Err(ctx.throw(
+                        "Error",
+                        format!("Cannot unserialize value for virtual property {}::${}", String::from_utf8_lossy(p.declaring_name.as_bytes()), String::from_utf8_lossy(p.name.as_bytes())),
+                    ));
+                }
+                crate::serial::set_slot(ctx, o, i, v)?;
+            }
             None => {
                 let name = p8_runtime::object::unmangled(&raw).1;
                 if o.class.flags & p8_runtime::object::CLASS_ALLOW_DYNAMIC == 0 && !o.dynamic().contains_key(&k) {

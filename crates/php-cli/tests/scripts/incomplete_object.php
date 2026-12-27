@@ -78,3 +78,4 @@ u('known again', fn() => get_class(unserialize(serialize($mk(new Chi)))));
 foreach (['write' => fn($o) => $o->u = 1, '++' => fn($o) => $o->u++, '[]' => function ($o) { $o->u[] = 1; }, '??=' => fn($o) => $o->zz ??= 1, 'unset' => function ($o) { unset($o->u); }, 'reference' => function ($o) { $r = &$o->u; }] as $what => $f)
     u("$what, then the object", function () use ($mk, $f) { $o = $mk(new Par); try { $f($o); } catch (Error $e) { echo $e->getMessage(), "\n"; } return serialize($o) === serialize(new Par); });
 u('first-class callable', fn() => $mk(new Par)->m(...));
+u('foreach two private same name', function () use ($mk) { $pairs = []; foreach ($mk(new Chi) as $k => $v) $pairs[] = "$k=>$v"; return $pairs; });

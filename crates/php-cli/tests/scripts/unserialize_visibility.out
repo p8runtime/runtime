@@ -744,3 +744,7 @@ AoIntPro ~AoPri~x i:7; {"~*~x":0,"~AoPri~x":7}
 AoIntPro ~AoPri~x s:1:"7"; {"~*~x":0,"~AoPri~x":"7"}
 AoIntPro ~Gone~x i:7; {"~*~x":7}
 AoIntPro ~Gone~x s:1:"7"; TypeError: Cannot assign string to property AoIntPro::$x of type int
+AoVirt Error: Cannot unserialize value for virtual property AoVirt::$v
+  [8] Illegal member variable name
+  [2] unserialize(): Error at offset 29 of 34 bytes
+bool(false)

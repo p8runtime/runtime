@@ -291,3 +291,18 @@ The script tried to modify a property on an incomplete object. Please ensure tha
 bool(true)
 -- first-class callable
 Error: The script tried to call a method on an incomplete object. Please ensure that the class definition "Par" of the object you are trying to operate on was loaded _before_ unserialize() gets called or provide an autoloader to load the class definition
+-- foreach two private same name
+array(6) {
+  [0]=>
+  string(32) "__PHP_Incomplete_Class_Name=>Chi"
+  [1]=>
+  string(4) "s=>7"
+  [2]=>
+  string(4) "p=>8"
+  [3]=>
+  string(4) "u=>9"
+  [4]=>
+  string(3) "o=>"
+  [5]=>
+  string(4) "s=>1"
+}

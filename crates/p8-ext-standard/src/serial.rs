@@ -902,7 +902,7 @@ fn declared_slot(ctx: &mut dyn Ctx, class: &Class, key: &mut Key) -> Result<Opti
     if same.is_some() {
         return Ok(same);
     }
-    if raw.first() == Some(&0) && (saved.is_none_or(<[u8]>::is_empty) || name.is_empty()) && !(class.statics.is_empty() && props.iter().all(Property::is_internal)) {
+    if raw.first() == Some(&0) && (raw.get(1) == Some(&0) || saved.is_none_or(<[u8]>::is_empty) || name.is_empty()) && !(class.statics.is_empty() && props.iter().all(Property::is_internal)) {
         ctx.notice(if raw.len() < 3 || raw[1] == 0 { "Illegal member variable name" } else { "Corrupt member variable name" });
         return Err(());
     }

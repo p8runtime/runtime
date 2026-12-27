@@ -98,3 +98,8 @@ foreach (['AoPub', 'AoPro', 'AoPri', 'AoFromPri', 'AoOverPri', 'AoWider', 'AoInt
             try { echo members(unserialize('O:' . strlen($c) . ":\"$c\":4:{i:0;i:0;i:1;a:0:{}i:2;a:1:{s:" . strlen($k) . ":\"$k\";{$v}}i:3;N;}")), "\n"; }
             catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
         }
+class AoVirt extends ArrayObject { public int $v { get => 42; } }
+try { (new AoVirt)->__unserialize([0, [], ['v' => 99], null]); echo "AoVirt ok\n"; }
+catch (Throwable $e) { echo 'AoVirt ', get_class($e), ': ', $e->getMessage(), "\n"; }
+class HasProp { public $y = 1; }
+var_dump(@unserialize("O:7:\"HasProp\":1:{s:5:\"\0\0a\0x\";i:1;}"));
